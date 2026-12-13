@@ -7,11 +7,13 @@ import { execFile, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { findTailscale } from './remote.js';
 import { MESH_PORT, MESH_VERSION, pathStyle, tailnet, identifyPeer, hello, peerRequest, checkPath, listFolder, packTar, unpackTar, mergeTar, validEntry, signature, publicPipe, claudeProjectDir, mapPath, rewriteTranscript, PROJECT_EXCLUDES } from './mesh.js';
+import { listArtifacts, resolveInside, sendFile } from './files.js';
+import { changes as gitChanges, fileDiff, branchChanges, branchFileDiff } from './git.js';
 import { refusal, depthFor, messagePrompt, describe, MAX_DEPTH, HOURLY_LIMIT } from './exchanges.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // What a Windows (or Linux) device needs to run the Shed agent: only the mesh code, no npm packages.
-export const AGENT_FILES = ['package.json', 'server/mesh-agent.js', 'server/mesh-api.js', 'server/mesh.js', 'server/exchanges.js', 'server/remote.js', 'bin/shed', 'bin/install-windows.ps1'];
+export const AGENT_FILES = ['package.json', 'server/mesh-agent.js', 'server/mesh-api.js', 'server/mesh.js', 'server/exchanges.js', 'server/remote.js', 'server/files.js', 'server/git.js', 'server/worktree-config.js', 'bin/shed', 'bin/install-windows.ps1'];
 const HARNESS_PREFIX = /^(claude|codex|gemini|pi|opencode|antigravity):/;
 const DEVICE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const err = (message, status = 400) => Object.assign(new Error(message), { status });
@@ -240,7 +242,9 @@ export function createMesh(ctx) {
     if (!message) throw err('Say what to send.');
     const f = input.from || {};
     const from = { id:`${fromDevice}:${String(f.id || '').slice(0, 120)}`, harness:String(f.harness || 'agent').slice(0, 20), cwd:String(f.cwd || '').slice(0, 500), title:String(f.title || '').slice(0, 200), device:fromDevice, liveState:'open' };
-    const to = ctx.sessions(true).find(s => s.id === input.to);
+    const found = ctx.sessions(true).find(s => s.id === input.to);
+    // On a headless agent any session can take a message (it is resumed in the background), not only running ones.
+    const to = found && ctx.kind === 'agent' && found.liveState === 'history' ? { ...found, liveState:'open' } : found;
     const open = ctx.exchanges.open();
     const recent = (sentFrom.get(fromDevice) || []).filter(t => Date.now() - t < 3600000);
     const depth = Math.max(Number(input.depth) || 0, depthFor(from.id, open));
@@ -341,6 +345,8 @@ export function createMesh(ctx) {
         res.writeHead(200, { 'Content-Type':'application/x-tar', 'Cache-Control':'no-store' });
         return child.stdout.pipe(res);
       }
+      const extra = p.match(/^\/mesh\/v1\/s\/([^/]+)\/(files|file|changes|diff|end)$/);
+      if (extra) return await sessionExtra(req, res, decodeURIComponent(extra[1]), extra[2], url.searchParams);
       if (p === '/mesh/v1/sessions' && req.method === 'GET') return json(res, 200, { sessions:localSessions() });
       if (p.startsWith('/mesh/v1/sessions/') && req.method === 'GET') return json(res, 200, localSession(decodeURIComponent(p.slice('/mesh/v1/sessions/'.length))));
       if (p === '/mesh/v1/sessions/import' && req.method === 'PUT') return json(res, 201, await importSession(req, url.searchParams, peer.name));
@@ -402,6 +408,39 @@ export function createMesh(ctx) {
 
   // --- This device's own pages: /api/mesh ----------------------------------------------------------------------------
   // Each /api/mesh/d/<device>/... call is answered here for this device, or relayed to that device's Shed.
+  // The same Files, Changes and End session the Mac's own pages have, for a session on this device, asked by another.
+  async function sessionExtra(req, res, id, kind, query) {
+    const session = ctx.sessions().find(s => s.id === id);
+    if (!session) throw err('Session not found.', 404);
+    if (kind === 'end') {
+      if (req.method !== 'POST') throw err('Not allowed.', 405);
+      if (!ctx.endSession) throw err('End it on that device.', 405);
+      return json(res, 200, await ctx.endSession(session));
+    }
+    if (req.method !== 'GET') throw err('Not allowed.', 405);
+    if (!session.cwd || !fs.existsSync(session.cwd)) throw err('This session has no project folder on this device.', 404);
+    const { abs } = checkPath(session.cwd, { roots:store.roots() });
+    const scope = query.get('scope') === 'branch' ? 'branch' : 'uncommitted';
+    const slashes = p => String(p).split(path.sep).join('/');
+    if (kind === 'files') { const found = listArtifacts(abs); return json(res, 200, { root:path.basename(abs), ...found, files:found.files.map(f => ({ ...f, path:slashes(f.path) })) }); }
+    if (kind === 'file') {
+      const file = resolveInside(abs, query.get('path'));
+      if (!file) throw err('That file is not available.', 404);
+      return sendFile(req, res, file, query.get('download') === '1');
+    }
+    if (kind === 'changes') return json(res, 200, scope === 'branch' ? await branchChanges(abs) : await gitChanges(abs));
+    return json(res, 200, scope === 'branch' ? await branchFileDiff(abs, String(query.get('path') || '')) : await fileDiff(abs, String(query.get('path') || '')));
+  }
+  // The Mac's pages asking for that, for a session on another device: answered by streaming that device's reply through.
+  async function proxySession(req, res, device, id, kind, search) {
+    const target = await requireShed(device);
+    const route = `/mesh/v1/s/${encodeURIComponent(id)}/${kind}${search || ''}`;
+    const r = await peerRequest(target, route, { method:req.method, raw:true, json:req.method === 'POST' ? {} : undefined, headers:req.headers.range ? { Range:req.headers.range } : {}, timeout:60000 });
+    if (!r.stream) { res.writeHead(200, { 'Content-Type':'application/json; charset=utf-8', 'Cache-Control':'no-store' }); return res.end(JSON.stringify(r)); }
+    const pass = ['content-type', 'content-length', 'content-range', 'accept-ranges', 'content-disposition', 'content-security-policy', 'x-content-type-options'];
+    res.writeHead(r.status, Object.fromEntries(pass.filter(h => r.headers[h]).map(h => [h, r.headers[h]])));
+    r.stream.pipe(res);
+  }
   async function onDevice(name, local, remote) {
     const device = await requireShed(name);
     return device.self ? local() : remote(device);
@@ -499,5 +538,5 @@ export function createMesh(ctx) {
     } catch (error) { return send(res, error.status && error.status < 600 ? error.status : 400, { error:error.message || 'Failed.' }); }
   }
 
-  return { start, devices, resolve, uiRoute, agentRoute, forwardAsk, forwardExchange, splitDevice, transfer, handoffPush, runPipe, listener, peerRoute, ensureListening };
+  return { start, devices, resolve, proxySession, uiRoute, agentRoute, forwardAsk, forwardExchange, splitDevice, transfer, handoffPush, runPipe, listener, peerRoute, ensureListening };
 }

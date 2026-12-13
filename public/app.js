@@ -919,8 +919,8 @@ async function loadChanges(quiet = false) {
     const count = c.data.repo ? c.data.files.length : 0;
     $('#changes-count').textContent = count; $('#changes-count').classList.toggle('hidden', !count);
     if (state.pane === 'changes' && (!data.same || !box.dataset.drawn)) { renderChanges(); for (const file of c.open) loadDiff(file); }
-    if (state.pane === 'changes' && c.data.repo && (!c.pr || Date.now() - c.pr.at > 20000)) loadPr();
-    if (state.pane === 'changes' && !quiet) { loadCheckpoints(); loadScripts(); }
+    if (state.pane === 'changes' && c.data.repo && !session.remote && (!c.pr || Date.now() - c.pr.at > 20000)) loadPr();
+    if (state.pane === 'changes' && !quiet && !session.remote) { loadCheckpoints(); loadScripts(); }
   } catch (error) { if (!quiet) box.innerHTML = `<div class="files-empty">${escapeHtml(error.message)}</div>`; }
 }
 async function loadPr(fresh = false) {
@@ -1426,12 +1426,25 @@ async function openRemoteSession(remote, silent = false) {
     state.selectedSession = session; state.selectedTask = null; state.selectedComparison = null; state.sessionMessages = messages;
     if (!silent) { state.login = null; $('#detail-drawer').classList.remove('login-mode'); $('#followup-prompt').value = ''; }
     $('#detail-drawer').classList.add('remote-mode');
-    ['#end-session', '#hide-session', '#open-talk', '#followup-permissions', '#followup-preview', '#followup-queue', '#followup-skip-wrap', '#drawer-tabs'].forEach(sel => $(sel)?.classList.add('hidden'));
+    ['#hide-session', '#open-talk', '#followup-permissions', '#followup-preview', '#followup-queue', '#followup-skip-wrap'].forEach(sel => $(sel)?.classList.add('hidden'));
+    $('#end-session').textContent = 'End session';
+    $('#end-session').classList.toggle('hidden', !session.canEnd);
+    // Files and Changes come from that device. Its Terminal cannot be shown: Shed's agent there runs in the background,
+    // outside your desktop, so it cannot read a terminal window open on that device.
+    $('#drawer-tabs').classList.toggle('hidden', !session.cwd);
+    $('#drawer-tabs [data-pane=terminal]').classList.add('hidden');
+    $('#drawer-tabs [data-pane=files]').classList.toggle('hidden', !session.cwd);
+    $('#drawer-tabs [data-pane=changes]').classList.toggle('hidden', !session.cwd);
     $('#drawer-voice-btn')?.classList.add('hidden');
     const status = session.liveState === 'history' ? 'HISTORY' : session.liveState === 'working' ? 'WORKING NOW' : `OPEN ON ${session.device.toUpperCase()}`;
     $('#drawer-harness').innerHTML = `${symbol(session.harness)} <span style="vertical-align:middle;margin-left:7px">${escapeHtml(session.harness.toUpperCase())} · ${escapeHtml(status)}</span>`;
     const changed = setDrawerContent(`<header class="chat-head"><h2 class="drawer-title">${escapeHtml(projectName(session.cwd) || 'Untitled project')}</h2><p class="chat-topic" title="${escapeHtml(session.title)}">${escapeHtml(topicLine(session.title))}</p><div class="drawer-path">On ${escapeHtml(session.device)} · ${escapeHtml(session.cwd || 'Unknown folder')} · updated ${relative(session.updatedAt)}</div></header>${messages.length ? messages.map((m, idx) => messageHtml(m, session, idx)).join('') : '<div class="table-empty">No messages found in this session record.</div>'}`, !silent);
-    showPane('conversation');
+    if (!silent) {
+      state.files = { key:'', list:[] };
+      state.changes = { id:session.id, v:'', scope:'uncommitted', data:null, open:new Set(), diffs:new Map(), notes:[], activeLine:null, checkpoints:[], cpDiff:null, scripts:[], scriptRuns:{}, activeScriptId:'', runningScriptId:'' };
+      $('#changes-count').classList.add('hidden'); showPane('conversation');
+      if (session.cwd) { loadChanges(true); fetchFiles(`/api/sessions/${encodeURIComponent(session.id)}`).then(() => { state.remotePrint = ''; openRemoteSession(session, true); }); }
+    } else if (state.pane === 'terminal') showPane('conversation');
     $('.drawer-composer').classList.remove('hidden');
     $('#followup-send').disabled = false;
     $('#followup-send').textContent = session.liveState === 'working' ? 'Queue ↗' : 'Send ↗';

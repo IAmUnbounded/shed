@@ -1043,3 +1043,4 @@ img.brand-mark { background: none; image-rendering: pixelated; }
 .mesh-install code { display: block; margin: 6px 0; padding: 8px; background: #f2f0e9; border-radius: 6px; font: 11px/1.5 var(--mono); overflow-wrap: anywhere; }
 .session-row .sub .device-tag { margin-left: 8px; padding: 1px 6px; border-radius: 4px; background: rgba(127,140,160,.14); color: var(--quiet); }
 .detail-drawer.remote-mode #followup-route, .detail-drawer.remote-mode #followup-model, .detail-drawer.remote-mode #followup-mode, .detail-drawer.remote-mode [data-attach="followup"], .detail-drawer.remote-mode #followup-steer { display: none; }
+.detail-drawer.remote-mode .review-bar, .detail-drawer.remote-mode .scripts-bar, .detail-drawer.remote-mode #ship-box, .detail-drawer.remote-mode #pr-line, .detail-drawer.remote-mode [data-diff-scope="checkpoints"] { display: none; }

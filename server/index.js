@@ -1803,6 +1803,13 @@ const server = http.createServer(async (req, res) => {
       settings = { ...settings, notify:{ finished:input.finished !== false, asking:input.asking !== false } }; saveSettings();
       return send(res, 200, { prefs:notifyPrefs() });
     }
+    // A session on another device ("<device>:<harness>:<id>"): its files, changes and End session come from that device.
+    const remoteExtra = pathname.match(/^\/api\/sessions\/([^/]+)\/(files|file|changes|diff|end)$/);
+    if (remoteExtra && mesh.splitDevice(decodeURIComponent(remoteExtra[1])).device) {
+      const { device, id } = mesh.splitDevice(decodeURIComponent(remoteExtra[1]));
+      try { return await mesh.proxySession(req, res, device, id, remoteExtra[2], new URL(req.url, 'http://x').search.replace(/([?&])v=[^&]*&?/, '$1').replace(/[?&]$/, '')); }
+      catch (error) { return send(res, error.status && error.status < 600 ? error.status : 502, { error:error.message }); }
+    }
     // Files an agent made in its project folder: listed for a session or task, streamed only from inside that folder.
     const filesMatch = pathname.match(/^\/api\/(sessions|tasks)\/(.+)\/(files|file)$/);
     if (filesMatch && req.method === 'GET') {

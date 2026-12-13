@@ -90,7 +90,7 @@ function claudeRunning() {
     try {
       const x = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
       const pid = Number(x.pid || name.split('.')[0]);
-      if (x.sessionId && Number.isInteger(pid) && pid > 0 && pidAlive(pid)) live.set(`claude:${x.sessionId}`, x.status === 'busy' ? 'working' : 'open');
+      if (x.sessionId && Number.isInteger(pid) && pid > 0 && pidAlive(pid)) live.set(`claude:${x.sessionId}`, { state:x.status === 'busy' ? 'working' : 'open', pid });
     } catch {}
   }
   return live;
@@ -101,21 +101,37 @@ function sessions(force = false) {
   const list = [];
   for (const file of walk(roots.claude, f => f.endsWith('.jsonl'), 1)) { try { const r = record(file, 'claude'); if (r) list.push(r); } catch {} }
   for (const file of walk(roots.codex, f => f.endsWith('.jsonl'), 4)) { try { const r = record(file, 'codex'); if (r) list.push(r); } catch {} }
-  // Open means: Claude Code is running it right now (its ~/.claude/sessions/<pid>.json says so, busy or idle), or Shed ran
-  // it here headless in the last day (so other sessions can still message it). Codex leaves no such file: used in the
-  // last hour counts as open.
-  const running = new Set(tasks.filter(t => t.status === 'running' && t.sessionId).map(t => t.sessionId));
-  const recentShed = new Set(tasks.filter(t => t.sessionId && Date.now() - Date.parse(t.updatedAt || t.createdAt || 0) < 86400000).map(t => t.sessionId));
+  // Open means Claude Code is running it right now (its ~/.claude/sessions/<pid>.json says so, busy or idle), or Shed is
+  // running it headless. Codex leaves no such file: used in the last hour counts as open.
+  const busy = new Set(tasks.filter(t => t.status === 'running' && t.sessionId).map(t => t.sessionId));
   const live = claudeRunning();
-  const state = s => running.has(s.id) ? 'working'
-    : live.has(s.id) ? live.get(s.id)
-    : recentShed.has(s.id) ? 'open'
+  const state = s => busy.has(s.id) ? 'working'
+    : live.has(s.id) ? live.get(s.id).state
     : s.harness === 'codex' && Date.now() - Date.parse(s.updatedAt) < 3600000 ? 'open'
     : 'history';
-  cache = { at:Date.now(), list:list.map(s => ({ ...s, liveState:state(s) })).sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)) };
+  cache = { at:Date.now(), list:list.map(s => ({ ...s, liveState:state(s), pid:live.get(s.id)?.pid || 0, canEnd:busy.has(s.id) || live.has(s.id) })).sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)) };
   return cache.list;
 }
-const publicSession = ({ file, nativeId, ...rest }) => rest;
+const publicSession = ({ file, nativeId, pid, ...rest }) => rest;
+// Stops a session: its Claude Code process (with what it started) and any headless run of it by Shed. On Windows a
+// process tree only goes with taskkill /T; the terminal window it ran in stays open at its prompt.
+function killTree(pid) {
+  if (!pid) return;
+  if (process.platform === 'win32') spawnSync(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe'), ['/PID', String(pid), '/T', '/F'], { windowsHide:true, timeout:10000 });
+  else { try { process.kill(pid, 'SIGTERM'); } catch {} }
+}
+async function endSession(session) {
+  const fresh = sessions(true).find(s => s.id === session.id) || session;
+  let stopped = 0;
+  if (fresh.pid) { killTree(fresh.pid); stopped++; }
+  for (const task of tasks.filter(t => t.status === 'running' && t.sessionId === session.id)) {
+    const child = running.get(task.id);
+    if (child) { task.status = 'cancelling'; killTree(child.pid); stopped++; }
+  }
+  saveTasks(); setTimeout(() => sessions(true), 1500);
+  if (!stopped) throw Object.assign(new Error('That session is not running.'), { status:409 });
+  return { ok:true, ended:true };
+}
 function sessionMessages(session) {
   let text;
   try { const size = fs.statSync(session.file).size; text = size > 8 * 1024 * 1024 ? (() => { const fd = fs.openSync(session.file, 'r'); const buf = Buffer.alloc(4 * 1024 * 1024); fs.readSync(fd, buf, 0, buf.length, size - buf.length); fs.closeSync(fd); return buf.toString('utf8'); })() : fs.readFileSync(session.file, 'utf8'); } catch { return []; }
@@ -235,7 +251,7 @@ setInterval(() => exchanges.sync(id => tasks.find(t => t.id === id)), 3000).unre
 const shedCli = win ? 'shed' : `node ${JSON.stringify(path.join(root, 'bin', 'shed'))}`;
 const mesh = createMesh({
   kind:'agent', store:meshStore(dataDir), label, shedCli, talkers:HARNESSES, exchanges,
-  sessions, publicSession, sessionMessages, createTask, sendExchange, refreshQueuedTasks:() => {}, syncExchanges:() => exchanges.sync(id => tasks.find(t => t.id === id)), broadcast:() => {},
+  sessions, publicSession, sessionMessages, endSession, createTask, sendExchange, refreshQueuedTasks:() => {}, syncExchanges:() => exchanges.sync(id => tasks.find(t => t.id === id)), broadcast:() => {},
   task:id => tasks.find(t => t.id === id), publicTask, markTask:(id, patch) => { const t = tasks.find(x => x.id === id); if (t) { Object.assign(t, patch); saveTasks(); } },
   readyHarnesses:() => HARNESSES.filter(h => installed[h]),
 });
