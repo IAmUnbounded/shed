@@ -1,5 +1,5 @@
 import { renderMarkdown } from './markdown.js';
-import { initDevices, showDevices } from './devices.js';
+import { initDevices, showDevices, openDeviceSession } from './devices.js';
 import { cleanTextForSpeech, splitSpeechChunks, mergeTranscript, pickPreferredVoice, detectSpeechSupport, loadVoicePrefs, saveVoicePrefs } from './voice.js';
 const state = { sessions: [], tasks: [], comparisons: [], available: {}, health: {}, view: 'inbox', filter: 'all', selectedSession: null, selectedTask: null, selectedComparison: null, sessionMessages: [], composerMode: 'single', runMode: 'build', compareHarnesses: new Set(), queueItems: [], previewTimer: null };
 // Messages sent from Shed, shown in the conversation until the session's transcript records them.
@@ -213,7 +213,7 @@ function permissionTag(session) {
   const mode = PERMISSIONS[session.permissions];
   return mode?.[0] && ['claude', 'codex', 'antigravity'].includes(session.harness) ? ` · <span class="permission-tag ${escapeHtml(session.permissions)}">${escapeHtml(mode[0])}</span>` : '';
 }
-function sessionRow(s) { const live = s.liveState !== 'history'; return `<button class="session-row ${live ? 'is-live' : ''}" data-session="${escapeHtml(s.id)}">${symbol(s.harness)}<div><div class="title"><span class="title-copy">${escapeHtml(s.title)}</span>${live ? `<span class="live-pill ${escapeHtml(s.liveState)}">${s.liveState === 'working' ? 'WORKING' : 'OPEN'}</span>` : ''}${s.permissions === 'skip' ? '<span class="live-pill skip" title="Permissions skipped: acts without asking">SKIPS PERMISSIONS</span>' : ''}${s.hidden ? '<span class="live-pill cleared">CLEARED</span>' : s.cleanup ? `<span class="live-pill clutter" title="Clear up clutter on the Sessions page">${escapeHtml(s.cleanup.toUpperCase())}</span>` : ''}</div><div class="sub" title="${escapeHtml(s.cwd || '')}">${escapeHtml(projectName(s.cwd))}${state.device ? `<span class="device-tag">on ${escapeHtml(state.device)}</span>` : ''}</div></div><span class="harness-name">${escapeHtml(harnessNames[s.harness] || s.harness)}</span><span class="time">${relative(s.updatedAt)}</span><span class="arrow">↗</span></button>`; }
+function sessionRow(s) { const live = s.liveState !== 'history'; return `<button class="session-row ${live ? 'is-live' : ''}" data-session="${escapeHtml(s.id)}">${symbol(s.harness)}<div><div class="title"><span class="title-copy">${escapeHtml(s.title)}</span>${live ? `<span class="live-pill ${escapeHtml(s.liveState)}">${s.liveState === 'working' ? 'WORKING' : 'OPEN'}</span>` : ''}${s.permissions === 'skip' ? '<span class="live-pill skip" title="Permissions skipped: acts without asking">SKIPS PERMISSIONS</span>' : ''}${s.hidden ? '<span class="live-pill cleared">CLEARED</span>' : s.cleanup ? `<span class="live-pill clutter" title="Clear up clutter on the Sessions page">${escapeHtml(s.cleanup.toUpperCase())}</span>` : ''}</div><div class="sub" title="${escapeHtml(s.cwd || '')}">${escapeHtml(projectName(s.cwd))}${s.device || state.device ? `<span class="device-tag">on ${escapeHtml(s.device || state.device)}</span>` : ''}</div></div><span class="harness-name">${escapeHtml(harnessNames[s.harness] || s.harness)}</span><span class="time">${relative(s.updatedAt)}</span><span class="arrow">↗</span></button>`; }
 function taskCard(t) { return `<div class="task-card" data-task="${escapeHtml(t.id)}"><div class="task-card-top">${symbol(t.harness)}<span>${escapeHtml(harnessNames[t.harness] || t.harness)} · ${escapeHtml(t.model || 'default model')}</span><span class="badge ${escapeHtml(t.status)}" style="margin-left:auto">${escapeHtml(t.status)}</span></div><div class="task-card-title">${escapeHtml(t.title)}</div><div class="task-card-meta"><span>${escapeHtml(projectName(t.cwd))}</span><span>${relative(t.createdAt)} ↗</span></div></div>`; }
 // Live sessions are pixel agents, one per harness, in the spirit of Claude Code's Clawd:
 // they type on a laptop while working, sip coffee while waiting, and hold up a sign when they need your OK.
@@ -392,16 +392,30 @@ function agentCard(session, index) {
   const [mood, status] = agentMoods[session.liveState] || agentMoods.open;
   return `<button class="agent ${mood}" data-session="${escapeHtml(session.id)}" style="--d:${(index * 0.83) % 4}s" aria-label="${escapeHtml(`${harnessNames[session.harness] || session.harness} in ${projectName(session.cwd) || 'a project'}: ${status}. ${session.title}`)}">
     <span class="agent-stage"><span class="agent-harness">${escapeHtml(harnessNames[session.harness] || session.harness)}</span>${agentSvg(session.harness, mood)}</span>
-    <span class="agent-name">${escapeHtml(projectName(session.cwd) || 'Untitled project')}</span>
+    <span class="agent-name">${escapeHtml(projectName(session.cwd) || 'Untitled project')}${session.device ? ` · ${escapeHtml(session.device)}` : ''}</span>
     <span class="agent-status"><i></i>${status}</span>${talkBadge(session)}
     <span class="agent-title">${escapeHtml(session.title)}</span>
   </button>`;
 }
+// Sessions on your other devices (from their Shed, through /api/mesh), shown with this Mac's in every list.
+const allSessions = () => [...state.sessions, ...(state.remoteSessions || [])];
+async function loadRemoteSessions() {
+  if (document.hidden || state.remoteLoading) return;
+  state.remoteLoading = true;
+  try {
+    const mesh = await api('/api/mesh', { timeout:20000 });
+    const peers = (mesh.peers || []).filter(p => p.shed && p.online !== false);
+    const lists = await Promise.all(peers.map(p => api(`/api/mesh/d/${encodeURIComponent(p.name)}/sessions`, { timeout:20000 }).then(r => (r.sessions || []).map(x => ({ ...x, id:`${p.name}:${x.id}`, remoteId:x.id, device:p.name, remote:true }))).catch(() => (state.remoteSessions || []).filter(x => x.device === p.name))));
+    const next = lists.flat();
+    if (JSON.stringify(next) !== JSON.stringify(state.remoteSessions || [])) { state.remoteSessions = next; render(); }
+  } catch { /* Devices off or Tailscale down: keep what was shown. */ }
+  finally { state.remoteLoading = false; }
+}
 function render() {
-  const shown = state.sessions.filter(s => !s.hidden);
+  const shown = allSessions().filter(s => !s.hidden);
   $('#nav-session-count').textContent = shown.length;
   const urgency = s => ({ asking:0, working:1 })[s.liveState] ?? 2;
-  const live = state.sessions.filter(s => s.liveState !== 'history').sort((a,b) => urgency(a) - urgency(b) || Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+  const live = allSessions().filter(s => s.liveState !== 'history').sort((a,b) => urgency(a) - urgency(b) || Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
   $('#active-count').textContent = live.length;
   const desk = live.length ? live.map(agentCard).join('') : `<div class="agent-empty">${agentSvg('pi', 'open')}<div><strong>No agents at their desks</strong><p>Start a session from the sidebar's + and it will show up here.</p></div></div>`;
   const deskPrint = fingerprint(desk);
@@ -447,7 +461,7 @@ $('#session-search').addEventListener('input', () => { state.sessionLimit = 60; 
 function renderSessionList() {
   const query = $('#session-search').value.trim().toLowerCase();
   renderCleanup();
-  const filtered = state.sessions.filter(s => Boolean(s.hidden) === Boolean(state.showCleared) && (state.filter === 'all' || (state.filter === 'live' ? s.liveState !== 'history' : s.harness === state.filter)) && (!query || `${s.title} ${s.lastPrompt} ${s.cwd} ${s.harness}`.toLowerCase().includes(query)))
+  const filtered = allSessions().filter(s => Boolean(s.hidden) === Boolean(state.showCleared) && (state.filter === 'all' || (state.filter === 'live' ? s.liveState !== 'history' : s.harness === state.filter)) && (!query || `${s.title} ${s.lastPrompt} ${s.cwd} ${s.harness}`.toLowerCase().includes(query)))
     .sort((a,b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
   $('#session-results').textContent = `${filtered.length} session${filtered.length === 1 ? '' : 's'}`;
  $('#all-sessions').innerHTML = (filtered.slice(0, state.sessionLimit).map(sessionRow).join('') || '<div class="table-empty">No sessions match this search.</div>') + (filtered.length > state.sessionLimit ? `<button class="pill show-more" id="show-more-sessions" type="button">Show ${Math.min(60, filtered.length - state.sessionLimit)} more of ${filtered.length - state.sessionLimit}</button>` : '');
@@ -514,7 +528,7 @@ async function init() {
     const boot = await api('/api/bootstrap');
     applyBoot(boot);
     try { localStorage.setItem(BOOT_CACHE, JSON.stringify(boot)); } catch { /* Full or private: the next open just waits for the Mac. */ }
-    loadConnect(); setupPush(); loadDevices(); loadRemote(); connectEvents(); openFromUrl(location.href);
+    loadConnect(); setupPush(); loadDevices(); loadRemote(); loadRemoteSessions(); connectEvents(); openFromUrl(location.href);
     $('#phone-message').classList.toggle('hidden', state.view !== 'inbox');
     const requestedView = new URL(location.href).searchParams.get('view'); if (['sessions','activity','devices','settings'].includes(requestedView)) setView(requestedView);
   } catch (error) { if (error.message === 'Authentication required.') { forgetBoot(); showAuth(); } else showFeedback(error.message); }
@@ -1330,6 +1344,8 @@ function topicLine(text, max = 160) {
   return `${cut.slice(0, Math.max(cut.lastIndexOf(' '), max * 0.6)).replace(/[\s,;:.-]+$/, '')}…`;
 }
 async function openSession(id, silent = false) {
+  const remote = (state.remoteSessions || []).find(s => s.id === id);
+  if (remote) { if (!silent) { setView('devices'); openDeviceSession(remote.device, remote.remoteId); } return; }
   try {
     const known = state.sessionV?.id === id ? state.sessionV.v : '';
     let data = await api(`/api/sessions/${encodeURIComponent(id)}?v=${silent ? known : ''}`);
@@ -2460,4 +2476,4 @@ document.addEventListener('click', e => {
 document.addEventListener('keydown', e => { if (e.key === 'Escape') { if (voice.open) closeVoiceMode(); else closeDrawer(); } if ((e.metaKey || e.ctrlKey) && ['1','2','3'].includes(e.key)) { e.preventDefault(); setView(({1:'inbox',2:'sessions',3:'activity'})[e.key]); } });
 function updateClock() { $('#clock').textContent = new Date().toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}); }
 initDevices({ api, escapeHtml, relative, renderMarkdown, symbol, harnessNames, projectName, showFeedback });
-updateClock(); setInterval(updateClock, 30000); setInterval(() => { if ($('#auth-screen').classList.contains('hidden')) refresh(); }, 5000); setInterval(() => { if ($('#auth-screen').classList.contains('hidden')) refreshHarnessHealth(); }, 30000); init();
+updateClock(); setInterval(updateClock, 30000); setInterval(() => { if ($('#auth-screen').classList.contains('hidden')) loadRemoteSessions(); }, 15000); setInterval(() => { if ($('#auth-screen').classList.contains('hidden')) refresh(); }, 5000); setInterval(() => { if ($('#auth-screen').classList.contains('hidden')) refreshHarnessHealth(); }, 30000); init();

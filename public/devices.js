@@ -29,6 +29,15 @@ export function showDevices(on) {
   ui.timers.push(setInterval(() => !document.hidden && ui.session && loadConversation(), 3000));
 }
 
+// Opens one session of another device (from the main Sessions list): selects the device, then the conversation.
+export async function openDeviceSession(device, id) {
+  if (!h) return;
+  if (!ui.mesh) await loadMesh(true);
+  if (!ui.mesh) return;
+  selectDevice(device);
+  await openSession(id);
+}
+
 const esc = v => h.escapeHtml(v);
 const osLabel = os => ({ macOS:'Mac', darwin:'Mac', windows:'Windows', win32:'Windows', linux:'Linux', iOS:'iPhone/iPad', android:'Android' })[os] || os || 'device';
 const shedDevices = () => ui.mesh ? [ui.mesh.self && { ...ui.mesh.self, isSelf:true }, ...ui.mesh.peers.filter(p => p.shed)].filter(Boolean) : [];
