@@ -30,7 +30,7 @@ import { parseMenu, keysToChoose } from './menu.js';
 import { extractUrl, fetchShared, sharePrompt, signedShortcut } from './share.js';
 import { cleanupSuggestions } from './cleanup.js';
 import { trustShedWorkspace } from './trust.js';
-import { meshStore, tailnet, deviceName as tailnetName } from './mesh.js';
+import { meshStore, tailnet, whois, isTailnetIp, deviceName as tailnetName } from './mesh.js';
 import { createMesh } from './mesh-api.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -685,6 +685,19 @@ function isAuthorized(req) {
   if (!device || device.status !== 'approved') return false;
   if (Date.now() - Date.parse(device.lastSeenAt) > 5 * 60 * 1000 || device.lastIp !== clientIp(req)) { device.lastSeenAt = new Date().toISOString(); device.lastIp = clientIp(req); saveSettings(); }
   return true;
+}
+// New devices are approved on the Mac, or from another device that is already signed in and reaches Shed through
+// Tailscale from a machine your Tailscale account owns. A session used through the Cloudflare tunnel (or a stolen
+// cookie used from anywhere else) still cannot let more devices in.
+async function canApproveFrom(req) {
+  if (isLocalRequest(req)) return true;
+  if (!LOOPBACK.includes(req.socket.remoteAddress) || req.headers['cf-connecting-ip'] !== undefined || req.headers['cf-ray'] !== undefined) return false;
+  const device = deviceFor(req);
+  if (!device || device.status !== 'approved') return false;
+  const ip = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  if (!isTailnetIp(ip)) return false;
+  const [net, who] = await Promise.all([tailnet().catch(() => null), whois(ip).catch(() => null)]);
+  return Boolean(net?.self && who && who.userId !== undefined && who.userId === net.self.userId && !(who.tags || []).length);
 }
 const publicDevice = (d, current) => ({ id:d.id, name:d.name, status:d.status, createdAt:d.createdAt, lastSeenAt:d.lastSeenAt, lastIp:d.lastIp, local:Boolean(d.local), current:d.id === current?.id });
 function checkOrigin(req) {
@@ -1393,7 +1406,7 @@ const server = http.createServer(async (req, res) => {
       const paired = !local && usePairingCode(input.pairCode);
       const { device, key } = createDevice(req, local || paired ? 'approved' : 'pending');
       if (!local && !settings.phoneConnectedAt) { settings = { ...settings, phoneConnectedAt:new Date().toISOString() }; saveSettings(); }
-      if (device.status === 'pending') notify({ title:'New device wants to use Shed', body:`${device.name} from ${device.lastIp}. Approve it on your Mac, or ignore this to keep it out.`, url:'/?view=settings', tag:`device-${device.id}` }).catch(() => {});
+      if (device.status === 'pending') notify({ title:'New device wants to use Shed', body:`${device.name} from ${device.lastIp}. Approve it on your Mac or another signed-in device, or ignore this to keep it out.`, url:'/?view=settings', tag:`device-${device.id}` }).catch(() => {});
       broadcast('devices', {});
       return send(res, device.status === 'approved' ? 200 : 202, { ok:true, status:device.status, device:publicDevice(device, device) }, { 'Set-Cookie':sessionCookie(req, key) });
     }
@@ -1556,15 +1569,15 @@ const server = http.createServer(async (req, res) => {
     }
     if (pathname === '/api/devices' && req.method === 'GET') {
       const current = deviceFor(req);
-      return send(res, 200, { devices:devices().filter(d => Date.now() - Date.parse(d.lastSeenAt) < SESSION_IDLE_MS).map(d => publicDevice(d, current)), canApprove:isLocalRequest(req) });
+      return send(res, 200, { devices:devices().filter(d => Date.now() - Date.parse(d.lastSeenAt) < SESSION_IDLE_MS).map(d => publicDevice(d, current)), canApprove:await canApproveFrom(req) });
     }
     const deviceMatch = pathname.match(/^\/api\/devices\/([\w-]+)\/(approve|revoke)$/);
     if (deviceMatch && req.method === 'POST') {
       const device = devices().find(d => d.id === deviceMatch[1]);
       if (!device) return send(res, 404, { error:'That device is no longer listed.' });
-      // Approving is only possible on the Mac itself, so a stolen phone session cannot let in more devices.
+      // Approving needs the Mac, or another signed-in device of yours on Tailscale (see canApproveFrom).
       if (deviceMatch[2] === 'approve') {
-        if (!isLocalRequest(req)) return send(res, 403, { error:'Approve new devices on the Mac.' });
+        if (!(await canApproveFrom(req))) return send(res, 403, { error:'Approve new devices on the Mac, or from a signed-in device of yours on Tailscale.' });
         device.status = 'approved'; device.approvedAt = new Date().toISOString();
       } else settings = { ...settings, devices:devices().filter(d => d.id !== device.id) };
       saveSettings();
