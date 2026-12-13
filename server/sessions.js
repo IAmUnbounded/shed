@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { liveSessionStates } from './live.js';
 
 let DatabaseSync = null;
@@ -73,11 +73,16 @@ function contentText(content) {
   return content.filter(c => c?.type !== 'tool_result').map(c => typeof c === 'string' ? c : c.text || c.content || '').filter(x => typeof x === 'string' && x).join('\n\n');
 }
 
-function isUsefulPrompt(text) {
+// A user row the person actually typed, however short ("ok", "yo", "Checking"), and not one the agent wrote itself.
+function isTypedMessage(text) {
   const value = clean(text, 1000);
   // Claude Code writes slash commands, their output and system reminders as user rows; check the raw text since clean() strips the tags.
   if (/^\s*<(command-name|command-message|local-command-stdout|local-command-caveat|system-reminder)>/i.test(String(text || ''))) return false;
-  return value.length > 8 && !/^(# AGENTS\.md instructions|<environment_context>|<permissions instructions>|You are Codex,)/i.test(value);
+  return value.length > 0 && !/^(# AGENTS\.md instructions|<environment_context>|<permissions instructions>|You are Codex,)/i.test(value);
+}
+// Good enough to title a session in the list: very short messages make poor titles.
+function isUsefulPrompt(text) {
+  return isTypedMessage(text) && clean(text, 1000).length > 8;
 }
 
 // Transcripts record the model on each turn; the last one in the tail is what a resume will continue with.
@@ -169,16 +174,23 @@ function piRecord(file) {
 }
 
 // Asking the OpenCode CLI for its sessions takes about half a second, so its list is reused for a minute.
-let opencodeCache = { at:0, rows:[] };
+// It is refreshed in the background: on a busy Mac the CLI can take 10s+, which used to freeze the server for the whole wait.
+let opencodeCache = { at:0, rows:[], busy:false };
 function opencodeCached() {
-  if (Date.now() - opencodeCache.at > 60000) opencodeCache = { at:Date.now(), rows:opencodeRecords() };
+  if (Date.now() - opencodeCache.at > 60000 && !opencodeCache.busy) {
+    opencodeCache.busy = true;
+    execFile('opencode', ['session', 'list', '--format', 'json'], { encoding:'utf8', timeout:30000, maxBuffer:4 * 1024 * 1024 }, (error, stdout) => {
+      const rows = error ? null : opencodeRecords(stdout);
+      opencodeCache = { at:Date.now(), rows:rows || opencodeCache.rows, busy:false };
+    });
+  }
   return opencodeCache.rows;
 }
-function opencodeRecords() {
-  const result = spawnSync('opencode', ['session', 'list', '--format', 'json'], { encoding:'utf8', timeout:5000, maxBuffer:4 * 1024 * 1024 });
-  if (result.status !== 0) return [];
+// Changes whenever a background source (the OpenCode list) brings new data, so cached session lists know to rebuild.
+export function sessionSourcesVersion() { return opencodeCache.at; }
+function opencodeRecords(stdout) {
   let rows;
-  try { rows = JSON.parse(result.stdout); } catch { return []; }
+  try { rows = JSON.parse(stdout); } catch { return []; }
   if (!Array.isArray(rows)) rows = rows.sessions;
   if (!Array.isArray(rows)) return [];
   return rows.flatMap(row => {
@@ -423,11 +435,11 @@ export function sessionMessages(session) {
   for (const row of rows) {
     if (session.harness === 'codex' && row.type === 'response_item' && row.payload?.type === 'message' && ['user', 'assistant'].includes(row.payload.role)) {
       const text = displayText(contentText(row.payload.content));
-      if (text && !(row.payload.role === 'user' && !isUsefulPrompt(text))) messages.push({ role: row.payload.role, text, at: row.timestamp });
+      if (text && !(row.payload.role === 'user' && !isTypedMessage(text))) messages.push({ role: row.payload.role, text, at: row.timestamp });
     }
     if (session.harness === 'claude' && ['user', 'assistant'].includes(row.type) && !row.isSidechain) {
       const raw = contentText(row.message?.content), text = displayText(raw);
-      if (text && !(row.type === 'user' && !isUsefulPrompt(raw))) messages.push({ role: row.type, text, at: row.timestamp });
+      if (text && !(row.type === 'user' && !isTypedMessage(raw))) messages.push({ role: row.type, text, at: row.timestamp });
     }
     if (session.harness === 'pi' && row.type === 'message' && ['user', 'assistant'].includes(row.message?.role)) {
       const text = displayText(contentText(row.message.content));
@@ -504,7 +516,7 @@ export function claudeTerminalProgress(task) {
         if (!scan.foundAt) {
           if (row.type !== 'user' || Date.parse(row.timestamp || '') < Date.parse(task.createdAt) - 5000) continue;
           const raw = contentText(row.message?.content);
-          if (isUsefulPrompt(raw) && clean(raw, 20000).startsWith(expected)) scan.foundAt = Date.parse(row.timestamp);
+          if (isTypedMessage(raw) && clean(raw, 20000).startsWith(expected)) scan.foundAt = Date.parse(row.timestamp);
           continue;
         }
         if (row.type === 'assistant') {

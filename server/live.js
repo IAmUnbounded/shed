@@ -1,8 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { claudeLiveSessions, ttyOf, readTerminalAsync, canSkipPermissions } from './terminal.js';
 import { parseMenu } from './menu.js';
+import { procs, parseOpenFiles, watchAgents, startProcWatch } from './procs.js';
+
+export { parseOpenFiles };
 
 // Approval prompts and menus end with these lines; a session showing one is waiting on the user.
 // Note: Antigravity CLI shows "esc to cancel" in its footer while *actively running* (the equivalent of Claude's
@@ -88,6 +91,8 @@ export function claudeLiveState(info) {
 }
 
 const processHarness = { codex:'codex', claude:'claude', gemini:'gemini', pi:'pi', opencode:'opencode', agy:'antigravity', antigravity:'antigravity' };
+watchAgents(name => Boolean(processHarness[name]));
+startProcWatch();
 
 export function antigravityLiveState(session, running, now = Date.now()) {
   if (!running || !session?.agStatus) return '';
@@ -112,6 +117,8 @@ export function parseAntigravityArgs(output) {
 }
 
 function antigravityArgsPids() {
+  const snap = procs();
+  if (snap) return parseAntigravityArgs([...snap.byPid.values()].map(row => `${row.pid} ${row.args}`).join('\n'));
   const result = spawnSync('/bin/ps', ['-axo', 'pid=,args='], { encoding:'utf8', timeout:2000, maxBuffer:2 * 1024 * 1024 });
   return result.status === 0 ? parseAntigravityArgs(result.stdout) : new Map();
 }
@@ -155,21 +162,22 @@ export function antigravityConversationForPid(pid) {
     if (id && priority > bestPriority) { chosen = id; bestPriority = priority; }
   }
   if (chosen) return chosen;
+  const cached = procs()?.byPid.get(pid);
+  if (cached) return cached.args.match(/--conversation(?:=|\s+)([0-9a-f-]{8,64})/i)?.[1] || '';
   const result = spawnSync('/bin/ps', ['-o', 'args=', '-p', String(pid)], { encoding:'utf8', timeout:2000 });
   return (result.stdout || '').match(/--conversation(?:=|\s+)([0-9a-f-]{8,64})/i)?.[1] || '';
 }
 
-export function parseOpenFiles(output) {
-  const files = new Map();
-  let pid = null;
-  for (const line of output.split('\n')) {
-    if (line.startsWith('p')) pid = Number(line.slice(1));
-    if (line.startsWith('n') && pid && path.isAbsolute(line.slice(1))) files.set(line.slice(1), pid);
-  }
-  return files;
-}
-
 function agentPids() {
+  const snap = procs();
+  if (snap) {
+    const processes = new Map();
+    for (const row of snap.byPid.values()) {
+      const harness = processHarness[path.basename(row.comm).toLowerCase()];
+      if (harness) processes.set(row.pid, harness);
+    }
+    return processes;
+  }
   const result = spawnSync('/bin/ps', ['-axo', 'pid=,comm='], { encoding:'utf8', timeout:3000, maxBuffer:2 * 1024 * 1024 });
   if (result.status !== 0) return new Map();
   const processes = new Map();
@@ -184,6 +192,11 @@ function agentPids() {
 
 function openFiles(pids) {
   if (!pids.length) return new Map();
+  const snap = procs();
+  if (snap && pids.every(pid => snap.filesFor.has(pid))) {
+    const wanted = new Set(pids);
+    return new Map([...snap.files].filter(([, pid]) => wanted.has(pid)));
+  }
   const result = spawnSync('/usr/sbin/lsof', ['-nP', '-F', 'pn', '-p', pids.join(',')], { encoding:'utf8', timeout:5000, maxBuffer:8 * 1024 * 1024 });
   return parseOpenFiles(result.stdout || '');
 }
@@ -211,23 +224,36 @@ export function codexWorkState(file) {
   } catch { return 'open'; }
 }
 
-function opencodeStatuses(processes) {
-  if (![...processes.values()].includes('opencode')) return new Map();
-  const pids = [...processes].filter(([, name]) => name === 'opencode').map(([pid]) => pid);
-  const listeners = spawnSync('/usr/sbin/lsof', ['-nP', '-a', '-iTCP', '-sTCP:LISTEN', '-F', 'n', '-p', pids.join(',')], { encoding:'utf8', timeout:3000, maxBuffer:1024 * 1024 });
-  const ports = [...new Set((listeners.stdout || '').split('\n').flatMap(line => {
+// Asked in the background (lsof, then OpenCode's local HTTP server) so a slow answer never holds up the server;
+// callers get the last answer, at most a couple of refreshes old.
+let opencodeState = { key:'', statuses:new Map(), busy:false };
+async function fetchOpencodeStatuses(pids) {
+  const listeners = await new Promise(resolve => execFile('/usr/sbin/lsof', ['-nP', '-a', '-iTCP', '-sTCP:LISTEN', '-F', 'n', '-p', pids.join(',')], { encoding:'utf8', timeout:3000, maxBuffer:1024 * 1024 }, (error, stdout) => resolve(String(stdout || ''))));
+  const ports = [...new Set(listeners.split('\n').flatMap(line => {
     const match = line.match(/^n(?:127\.0\.0\.1|\[::1\]):(\d+)$/);
     return match ? [Number(match[1])] : [];
   }))];
   for (const port of ports) for (const endpoint of ['/session/status', '/api/session/status']) {
-    const response = spawnSync('/usr/bin/curl', ['-fsS', '--noproxy', '*', '--max-time', '2', `http://127.0.0.1:${port}${endpoint}`], { encoding:'utf8', timeout:3000, maxBuffer:1024 * 1024 });
-    if (response.status !== 0) continue;
     try {
-      const data = JSON.parse(response.stdout);
+      const response = await fetch(`http://127.0.0.1:${port}${endpoint}`, { signal:AbortSignal.timeout(2000) });
+      if (!response.ok) continue;
+      const data = await response.json();
       if (data && typeof data === 'object' && !Array.isArray(data)) return new Map(Object.entries(data));
     } catch { /* Try another local OpenCode endpoint. */ }
   }
   return new Map();
+}
+function opencodeStatuses(processes) {
+  const pids = [...processes].filter(([, name]) => name === 'opencode').map(([pid]) => pid);
+  if (!pids.length) { opencodeState = { key:'', statuses:new Map(), busy:false }; return new Map(); }
+  const key = pids.join(',');
+  if (!opencodeState.busy) {
+    opencodeState.busy = true;
+    fetchOpencodeStatuses(pids)
+      .then(statuses => { opencodeState = { key, statuses, busy:false }; })
+      .catch(() => { opencodeState.busy = false; });
+  }
+  return opencodeState.key === key ? opencodeState.statuses : new Map();
 }
 
 export function liveSessionStates(sessions) {

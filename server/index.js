@@ -7,7 +7,7 @@ import zlib from 'node:zlib';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import QRCode from 'qrcode';
-import { discoverSessions, publicSession, sessionMessages, codexQueuedProgress, claudeTerminalProgress, findCodexTranscript, antigravityCliTranscriptPath, antigravityRunStatus, antigravityTerminalProgress, findAntigravityTranscript } from './sessions.js';
+import { discoverSessions, sessionSourcesVersion, publicSession, sessionMessages, codexQueuedProgress, claudeTerminalProgress, findCodexTranscript, antigravityCliTranscriptPath, antigravityRunStatus, antigravityTerminalProgress, findAntigravityTranscript } from './sessions.js';
 import { codexWorkState, terminalIsAsking, terminalState, parseTerminalScreen, claudeLiveState, footerMode, activeOnScreen, antigravityLiveState, antigravityConversationForPid } from './live.js';
 import { claudeLiveSessions, typeIntoTerminal, readTerminal, openTerminal, pidOnTty, agentInForeground, typeIntoTerminalAsync, readTerminalAsync, openTerminalAsync, stopAgent, closeTerminalTab, ttyOf, processStartMs, runInTab, canSkipPermissions } from './terminal.js';
 import { autoClosePrefs, idleSessions } from './idle.js';
@@ -162,13 +162,13 @@ function saveSettings() {
 // Every session, with whether it was cleared from the list and, if not, why it looks like clutter. Clearing only hides a
 // session in Shed; one that comes back to life (resumed on the Mac or from Shed) is back in the list.
 function sessions(force = false) {
-  if (force || Date.now() - cached.at > 10000) {
+  if (force || Date.now() - cached.at > 10000 || cached.sources !== sessionSourcesVersion()) {
     const list = withTrackedTerminals(discoverSessions());
     const hidden = new Set(settings.hiddenSessions || []);
     const revived = list.filter(s => s.liveState !== 'history' && hidden.has(s.id));
     if (revived.length) { for (const s of revived) hidden.delete(s.id); settings = { ...settings, hiddenSessions:[...hidden] }; saveSettings(); }
     const clutter = cleanupSuggestions(list.filter(s => !hidden.has(s.id)));
-    cached = { at: Date.now(), sessions: list.map(s => ({ ...s, hidden:hidden.has(s.id), cleanup:clutter.get(s.id) || '' })) };
+    cached = { at: Date.now(), sources:sessionSourcesVersion(), sessions: list.map(s => ({ ...s, hidden:hidden.has(s.id), cleanup:clutter.get(s.id) || '' })) };
   }
   return cached.sessions;
 }

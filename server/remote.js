@@ -94,6 +94,42 @@ export function resetTailscaleCache() {
   tailscaleCache = { at:0, value:null };
 }
 
+// The Tailscale address is <machine name>.<tailnet>. Unless the name is pinned, Tailscale takes it
+// from the Mac's hostname at the time, which comes from DHCP ("mac.lan") once Wi-Fi is up but falls
+// back to the LocalHostName ("Sukhads-Mac-mini") when tailscaled starts first at boot. That moved the
+// phone's saved address on 2026-12-01, so Shed pins the name: it restores the one the phone last
+// used (same tailnet), or freezes the current one. A name already pinned, or set in the admin
+// console, is left alone.
+const tailscaleNameFile = dataDir => path.join(dataDir, 'tailscale-name.json');
+
+export function rememberedTailscaleName(dataDir) {
+  try { return cleanHostname(JSON.parse(fs.readFileSync(tailscaleNameFile(dataDir), 'utf8')).hostname); }
+  catch { return ''; }
+}
+
+export function rememberTailscaleName(dataDir, hostname) {
+  const host = cleanHostname(hostname);
+  if (!host || host === rememberedTailscaleName(dataDir)) return;
+  fs.mkdirSync(dataDir, { recursive:true, mode:0o700 });
+  fs.writeFileSync(tailscaleNameFile(dataDir), JSON.stringify({ hostname:host, at:new Date().toISOString() }), { mode:0o600 });
+}
+
+export async function pinTailscaleName(ts, { dataDir, bin = findTailscale(), run = execAsync } = {}) {
+  const current = cleanHostname(ts?.hostname || '');
+  if (!bin || !current) return { pinned:false, reason:'Tailscale is not running.' };
+  const prefs = await run(bin, ['debug', 'prefs'], 3500);
+  let pinnedName;
+  try { pinnedName = String(JSON.parse(prefs.stdout).Hostname ?? ''); } catch { pinnedName = null; }
+  if (!prefs.ok || pinnedName === null) return { pinned:false, reason:'Could not read Tailscale prefs.' };
+  if (pinnedName) return { pinned:false, reason:`already pinned to "${pinnedName}"` };
+  const saved = rememberedTailscaleName(dataDir);
+  const suffix = current.slice(current.indexOf('.'));
+  const want = (saved && saved.endsWith(suffix) ? saved : current).split('.')[0];
+  const set = await run(bin, ['set', `--hostname=${want}`], 5000);
+  if (!set.ok) return { pinned:false, reason:(set.stderr || set.stdout || set.error?.message || 'tailscale set failed').trim().split('\n')[0] };
+  return { pinned:true, name:want, hostname:`${want}${suffix}`, moved:`${want}${suffix}` !== current };
+}
+
 export function processAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 1) return false;
   try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; }

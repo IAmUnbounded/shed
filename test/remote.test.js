@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { cleanHostname, cleanHttpsUrl, cleanToken, effectiveMode, probeTailscale, resetTailscaleCache, remoteStore } from '../server/remote.js';
+import { cleanHostname, cleanHttpsUrl, cleanToken, effectiveMode, probeTailscale, resetTailscaleCache, remoteStore, pinTailscaleName, rememberTailscaleName, rememberedTailscaleName } from '../server/remote.js';
 
 test('hostname, https url, and token validation reject unsafe values', () => {
   assert.equal(cleanHostname('https://Shed.Example.com/path'), 'shed.example.com');
@@ -84,6 +84,61 @@ test('remoteStore saves config, hides tokens in publicConfig, supports env overr
     const envStore = remoteStore(dir, { env:{ SHED_PUBLIC_URL:'https://env.example.com' } });
     assert.equal(envStore.publicConfig().envOverride, true);
     assert.equal(envStore.url(), 'https://env.example.com');
+  } finally {
+    fs.rmSync(dir, { recursive:true, force:true });
+  }
+});
+
+test('pinTailscaleName restores the name the phone last used, or freezes the current one', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shed-tsname-'));
+  const fake = (hostnamePref, { prefsOk = true, setOk = true } = {}) => {
+    const calls = [];
+    const run = async (_bin, args) => {
+      calls.push(args.join(' '));
+      if (args[0] === 'debug') return { ok:prefsOk, stdout:prefsOk ? JSON.stringify({ Hostname:hostnamePref }) : '', stderr:'' };
+      if (args[0] === 'set') return { ok:setOk, stdout:'', stderr:setOk ? '' : 'Access denied: prefs write access denied' };
+      return { ok:false, stdout:'', stderr:'' };
+    };
+    return { run, calls };
+  };
+  const booted = { hostname:'sukhads-mac-mini.tail1234.ts.net' };
+  try {
+    // First connect, nothing remembered: freeze the current name.
+    let f = fake('');
+    let res = await pinTailscaleName(booted, { dataDir:dir, bin:'/x/tailscale', run:f.run });
+    assert.deepEqual(f.calls, ['debug prefs', 'set --hostname=sukhads-mac-mini']);
+    assert.equal(res.pinned, true);
+    assert.equal(res.moved, false);
+
+    // Boot fell back to the LocalHostName: restore the remembered name on the same tailnet.
+    rememberTailscaleName(dir, 'mac.tail1234.ts.net');
+    assert.equal(rememberedTailscaleName(dir), 'mac.tail1234.ts.net');
+    f = fake('');
+    res = await pinTailscaleName(booted, { dataDir:dir, bin:'/x/tailscale', run:f.run });
+    assert.deepEqual(f.calls, ['debug prefs', 'set --hostname=mac']);
+    assert.equal(res.hostname, 'mac.tail1234.ts.net');
+    assert.equal(res.moved, true);
+
+    // A different tailnet: the remembered name does not apply.
+    f = fake('');
+    await pinTailscaleName({ hostname:'sukhads-mac-mini.other99.ts.net' }, { dataDir:dir, bin:'/x/tailscale', run:f.run });
+    assert.deepEqual(f.calls, ['debug prefs', 'set --hostname=sukhads-mac-mini']);
+
+    // Already pinned (by us, `tailscale set`, or the user): never touched.
+    f = fake('mac');
+    res = await pinTailscaleName(booted, { dataDir:dir, bin:'/x/tailscale', run:f.run });
+    assert.deepEqual(f.calls, ['debug prefs']);
+    assert.equal(res.pinned, false);
+
+    // Prefs unreadable or the set is refused: report, don't throw.
+    f = fake('', { prefsOk:false });
+    res = await pinTailscaleName(booted, { dataDir:dir, bin:'/x/tailscale', run:f.run });
+    assert.deepEqual(f.calls, ['debug prefs']);
+    assert.equal(res.pinned, false);
+    f = fake('', { setOk:false });
+    res = await pinTailscaleName(booted, { dataDir:dir, bin:'/x/tailscale', run:f.run });
+    assert.equal(res.pinned, false);
+    assert.match(res.reason, /denied/);
   } finally {
     fs.rmSync(dir, { recursive:true, force:true });
   }

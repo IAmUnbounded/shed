@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { terminalCall } from './terminal-worker.js';
+import { procs } from './procs.js';
 
 // Claude Code writes ~/.claude/sessions/<pid>.json for each running interactive session, with its session ID and busy/idle status.
 export function claudeLiveSessions() {
@@ -29,6 +30,8 @@ const ttyCache = new Map();
 export function ttyOf(pid) {
   const hit = ttyCache.get(pid);
   if (hit && Date.now() - hit.at < 60000) return hit.tty;
+  const cached = procs()?.byPid.get(pid);
+  if (cached) { ttyCache.set(pid, { at:Date.now(), tty:cached.tty }); return cached.tty; }
   const result = spawnSync('/bin/ps', ['-o', 'tty=', '-p', String(pid)], { encoding:'utf8', timeout:2000 });
   const name = (result.stdout || '').trim();
   const tty = /^ttys\d+$/.test(name) ? `/dev/${name}` : '';
@@ -42,6 +45,8 @@ export function processStartMs(pid) {
   if (!pid) return 0;
   const hit = startCache.get(pid);
   if (hit && Date.now() - hit.at < 60000) return hit.ms;
+  const cached = procs()?.byPid.get(pid);
+  if (cached?.startMs) { startCache.set(pid, { at:Date.now(), ms:cached.startMs }); return cached.startMs; }
   const result = spawnSync('/bin/ps', ['-o', 'lstart=', '-p', String(pid)], { encoding:'utf8', timeout:2000 });
   const ms = Date.parse((result.stdout || '').trim()) || 0;
   startCache.set(pid, { at:Date.now(), ms });
@@ -62,6 +67,11 @@ export function agentInForeground(tty, command) {
 export function pidOnTty(tty, command) {
   if (!tty) return null;
   const names = Array.isArray(command) ? command : [command];
+  const snap = procs();
+  if (snap) {
+    for (const row of snap.byPid.values()) if (row.tty === tty && names.includes(path.basename(row.comm))) return row.pid;
+    return null;
+  }
   const result = spawnSync('/bin/ps', ['-t', tty.replace('/dev/', ''), '-o', 'pid=,comm='], { encoding:'utf8', timeout:2000 });
   for (const line of (result.stdout || '').split('\n')) {
     const match = line.trim().match(/^(\d+)\s+(.+)$/);
@@ -277,7 +287,8 @@ end run`, [tty]);
 // Whether a running Claude was started with skipping permissions on, or offered in its Shift+Tab cycle.
 export function canSkipPermissions(pid) {
   if (!pid) return false;
-  const args = spawnSync('/bin/ps', ['-o', 'args=', '-p', String(pid)], { encoding:'utf8', timeout:2000 }).stdout || '';
+  const cached = procs()?.byPid.get(pid);
+  const args = cached ? cached.args : spawnSync('/bin/ps', ['-o', 'args=', '-p', String(pid)], { encoding:'utf8', timeout:2000 }).stdout || '';
   return /(^|\s)--(allow-)?dangerously-skip-permissions(\s|$)/.test(args);
 }
 // Starts a command in a tab whose agent has just ended (to restart it with other flags). Typed only while nothing but

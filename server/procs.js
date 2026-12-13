@@ -1,0 +1,89 @@
+import path from 'node:path';
+import { execFile, spawnSync } from 'node:child_process';
+
+// The status loops ask about processes (which agents run, their TTYs, start times, arguments, open files) every few
+// seconds. Running `ps`/`lsof` synchronously for that froze the whole server whenever the Mac was busy: a loaded machine
+// makes each call take seconds, and requests (the phone included) timed out meanwhile. Instead one snapshot is taken in
+// the background with async calls and the loops read from it. A snapshot is at most a few seconds old, which is fine
+// for status; checks that guard typing into a terminal still ask `ps` directly.
+
+const REFRESH_MS = 2000;
+const STALE_MS = 30000;
+
+let snapshot = null; // { at, byPid: Map<pid, {pid, tty, startMs, comm, args}>, files: Map<path, pid>, filesFor: Set<pid> }
+let refreshing = null;
+let agentFilter = () => false;
+
+function run(file, args, timeout, maxBuffer = 8 * 1024 * 1024) {
+  return new Promise(resolve => {
+    execFile(file, args, { encoding:'utf8', timeout, maxBuffer }, (error, stdout) => resolve(error && !stdout ? '' : String(stdout || '')));
+  });
+}
+
+// `ps -o pid=,tty=,lstart=,comm=`: lstart is always five words ("Sat Dec 12 01:13:45 2026"); comm may contain spaces.
+export function parsePsInfo(output) {
+  const rows = new Map();
+  for (const line of String(output || '').split('\n')) {
+    const m = line.trim().match(/^(\d+)\s+(\S+)\s+(\S+\s+\S+\s+\d+\s+[\d:]+\s+\d+)\s+(.+)$/);
+    if (!m) continue;
+    const pid = Number(m[1]);
+    rows.set(pid, { pid, tty:/^ttys\d+$/.test(m[2]) ? `/dev/${m[2]}` : '', startMs:Date.parse(m[3]) || 0, comm:m[4], args:'' });
+  }
+  return rows;
+}
+
+export function parsePsArgs(output, rows) {
+  for (const line of String(output || '').split('\n')) {
+    const m = line.trim().match(/^(\d+)\s+(.+)$/);
+    if (m && rows.has(Number(m[1]))) rows.get(Number(m[1])).args = m[2];
+  }
+  return rows;
+}
+
+export function parseOpenFiles(output) {
+  const files = new Map();
+  let pid = null;
+  for (const line of String(output || '').split('\n')) {
+    if (line.startsWith('p')) pid = Number(line.slice(1));
+    if (line.startsWith('n') && pid && path.isAbsolute(line.slice(1))) files.set(line.slice(1), pid);
+  }
+  return files;
+}
+
+// `isAgent(basename)` says which processes' open files are worth listing (lsof is the slow part).
+export function watchAgents(isAgent) { agentFilter = isAgent; }
+
+export function refreshProcs() {
+  if (refreshing) return refreshing;
+  refreshing = (async () => {
+    const [info, args] = await Promise.all([
+      run('/bin/ps', ['-axww', '-o', 'pid=,tty=,lstart=,comm='], 5000),
+      run('/bin/ps', ['-axww', '-o', 'pid=,args='], 5000),
+    ]);
+    if (!info) return snapshot;
+    const byPid = parsePsArgs(args, parsePsInfo(info));
+    const agentPids = [...byPid.values()].filter(row => agentFilter(path.basename(row.comm).toLowerCase())).map(row => row.pid);
+    const files = agentPids.length ? parseOpenFiles(await run('/usr/sbin/lsof', ['-nP', '-F', 'pn', '-p', agentPids.join(',')], 8000)) : new Map();
+    snapshot = { at:Date.now(), byPid, files, filesFor:new Set(agentPids) };
+    return snapshot;
+  })().finally(() => { refreshing = null; });
+  return refreshing;
+}
+
+// The current snapshot, or null when there is none yet or it is too old to trust (then callers ask `ps` directly).
+export function procs() {
+  return snapshot && Date.now() - snapshot.at < STALE_MS ? snapshot : null;
+}
+
+let timer = null;
+export function startProcWatch() {
+  if (timer) return;
+  refreshProcs().catch(() => {});
+  timer = setInterval(() => refreshProcs().catch(() => {}), REFRESH_MS);
+  timer.unref();
+}
+
+// Synchronous fallbacks for when no snapshot is available (startup, or a refresh that keeps failing).
+export function psSync(args, timeout = 2000) {
+  return spawnSync('/bin/ps', args, { encoding:'utf8', timeout, maxBuffer:4 * 1024 * 1024 }).stdout || '';
+}

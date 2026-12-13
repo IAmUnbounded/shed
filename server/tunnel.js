@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import https from 'node:https';
 import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { remoteStore, probeTailscale, findCloudflared, findTailscale, effectiveMode, cleanHttpsUrl } from './remote.js';
+import { remoteStore, probeTailscale, findCloudflared, findTailscale, effectiveMode, cleanHttpsUrl, pinTailscaleName, rememberTailscaleName } from './remote.js';
 
 // Gives Shed its HTTPS remote address. Supports:
 //   - tailscale:  free private permanent HTTPS via `tailscale serve` (WireGuard E2EE)
@@ -66,14 +67,54 @@ function scheduleRetry(gen, ms = backoffMs) {
   backoffMs = Math.min(backoffMs * 2, 30000);
 }
 
+const log = message => console.log(`${new Date().toISOString()} ${message}`);
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+// Keep the phone's saved address: pin the Tailscale machine name before serving (see pinTailscaleName).
+async function holdTailscaleName(gen, ts) {
+  const res = await pinTailscaleName(ts, { dataDir });
+  if (!res.pinned) {
+    if (!/already pinned/.test(res.reason || '')) log(`Tailscale name not pinned: ${res.reason}`);
+    return ts;
+  }
+  log(`Pinned Tailscale name to "${res.name}"${res.moved ? ` (was ${ts.hostname}; restoring ${res.hostname})` : ''}.`);
+  if (!res.moved) return ts;
+  for (let i = 0; i < 15 && gen === generation; i++) {
+    await sleep(1000);
+    const now = await probeTailscale({ fresh:true });
+    if (now.running && now.hostname === res.hostname) return now;
+  }
+  log(`Tailscale still reports ${ts.hostname}; serving that for now.`);
+  return probeTailscale({ fresh:true });
+}
+
+// tailscaled fetches a name's HTTPS certificate on the first TLS handshake, which takes ~35s, long
+// enough for a phone to give up. One request from the Mac to its own address gets it first.
+async function warmCertificate(url) {
+  const t0 = Date.now();
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const ok = await new Promise(resolve => {
+      const req = https.get(url, { timeout:90000 }, res => { res.resume(); resolve(true); });
+      req.on('timeout', () => req.destroy(new Error('timeout')));
+      req.on('error', () => resolve(false));
+    });
+    if (ok) return log(`HTTPS certificate ready for ${url} (${Math.round((Date.now() - t0) / 1000)}s).`);
+    await sleep(5000);
+  }
+  log(`Could not reach ${url} from this Mac to fetch its certificate; the first phone visit may be slow.`);
+}
+
 async function startTailscale(gen, fallbackToQuick) {
-  const ts = await probeTailscale({ fresh:true });
+  let ts = await probeTailscale({ fresh:true });
   if (gen !== generation) return;
   if (!ts.installed || !ts.running || !ts.hostname) {
     if (fallbackToQuick) return startCloudflareQuick(gen);
     store.writeStatus({ mode:'tailscale', state:'error', url:'', permanent:true, detail:ts.detail });
     return scheduleRetry(gen, 15000);
   }
+  ts = await holdTailscaleName(gen, ts);
+  if (gen !== generation) return;
+  if (!ts.running || !ts.hostname) return scheduleRetry(gen, 15000);
   store.writeStatus({ mode:'tailscale', state:'connecting', url:'', permanent:true, detail:`Configuring Tailscale HTTPS for ${ts.hostname}…` });
   const serve = await runTailscale(['serve', '--bg', '--https=443', `http://127.0.0.1:${port}`], 15000);
   if (gen !== generation) return;
@@ -90,11 +131,23 @@ async function startTailscale(gen, fallbackToQuick) {
   activeMode = 'tailscale';
   backoffMs = 2000;
   store.writeStatus({ mode:'tailscale', state:'connected', url:ts.url, permanent:true, detail:`Private permanent HTTPS via Tailscale (${ts.hostname}).` });
+  rememberTailscaleName(dataDir, ts.hostname);
+  warmCertificate(ts.url);
+  let servedHost = ts.hostname;
   healthTimer = setInterval(async () => {
     if (gen !== generation || stopping) return;
     const now = await probeTailscale({ fresh:true });
     if (gen !== generation) return;
     if (now.running && now.url) {
+      if (now.hostname !== servedHost) {
+        // Renamed while running (admin console): follow it, and get its certificate ready.
+        log(`Tailscale address changed: ${servedHost} -> ${now.hostname}.`);
+        servedHost = now.hostname;
+        await runTailscale(['serve', '--bg', '--https=443', `http://127.0.0.1:${port}`], 15000);
+        if (gen !== generation) return;
+        rememberTailscaleName(dataDir, now.hostname);
+        warmCertificate(now.url);
+      }
       store.writeStatus({ mode:'tailscale', state:'connected', url:now.url, permanent:true, detail:`Private permanent HTTPS via Tailscale (${now.hostname}).` });
     } else {
       store.writeStatus({ mode:'tailscale', state:'error', url:'', permanent:true, detail:now.detail });

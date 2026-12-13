@@ -38,6 +38,23 @@ test('a message typed into a Claude terminal is tracked through its transcript',
   assert.equal(progress.output, 'PING again');
 });
 
+test('a short message like "Checking" or "yo" is tracked and shown like any other', async () => {
+  const { claudeTerminalProgress, sessionMessages } = await import('../server/sessions.js');
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'laya-terminal-')), 'session.jsonl');
+  const row = x => JSON.stringify(x) + '\n';
+  fs.writeFileSync(file, [
+    row({ type:'user', timestamp:'2026-12-02T03:13:01.442Z', message:{ content:'Checking' } }),
+    row({ type:'user', timestamp:'2026-12-02T03:13:02.000Z', message:{ content:'<system-reminder>noise</system-reminder>' } }),
+    row({ type:'assistant', timestamp:'2026-12-02T03:13:06.000Z', message:{ content:[{ type:'text', text:'The reboot test passed.' }] } }),
+    row({ type:'user', timestamp:'2026-12-02T03:14:00.000Z', message:{ content:'yo' } }),
+  ].join(''));
+  const progress = claudeTerminalProgress({ id:'short-msg', transcriptFile:file, prompt:'Checking', createdAt:'2026-12-02T03:13:01.345Z' });
+  assert.equal(progress.found, true);
+  assert.equal(progress.output, 'The reboot test passed.');
+  const users = sessionMessages({ harness:'claude', file }).filter(m => m.role === 'user').map(m => m.text);
+  assert.deepEqual(users, ['Checking', 'yo'], 'short messages appear in the conversation; agent-written rows do not');
+});
+
 test('a typed message is still found after megabytes of image data, and the reply is read as it grows', async () => {
   const { claudeTerminalProgress } = await import('../server/sessions.js');
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'laya-terminal-')), 'session.jsonl');
