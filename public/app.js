@@ -1,5 +1,5 @@
 import { renderMarkdown } from './markdown.js';
-import { initDevices, showDevices, openDeviceSession } from './devices.js';
+import { initDevices, showDevices } from './devices.js';
 import { cleanTextForSpeech, splitSpeechChunks, mergeTranscript, pickPreferredVoice, detectSpeechSupport, loadVoicePrefs, saveVoicePrefs } from './voice.js';
 const state = { sessions: [], tasks: [], comparisons: [], available: {}, health: {}, view: 'inbox', filter: 'all', selectedSession: null, selectedTask: null, selectedComparison: null, sessionMessages: [], composerMode: 'single', runMode: 'build', compareHarnesses: new Set(), queueItems: [], previewTimer: null };
 // Messages sent from Shed, shown in the conversation until the session's transcript records them.
@@ -1344,8 +1344,9 @@ function topicLine(text, max = 160) {
   return `${cut.slice(0, Math.max(cut.lastIndexOf(' '), max * 0.6)).replace(/[\s,;:.-]+$/, '')}…`;
 }
 async function openSession(id, silent = false) {
-  const remote = (state.remoteSessions || []).find(s => s.id === id);
-  if (remote) { if (!silent) { setView('devices'); openDeviceSession(remote.device, remote.remoteId); } return; }
+  const remote = (state.remoteSessions || []).find(s => s.id === id) || (state.selectedSession?.remote && state.selectedSession.id === id ? state.selectedSession : null);
+  if (remote) return openRemoteSession(remote, silent);
+  $('#detail-drawer').classList.remove('remote-mode');
   try {
     const known = state.sessionV?.id === id ? state.sessionV.v : '';
     let data = await api(`/api/sessions/${encodeURIComponent(id)}?v=${silent ? known : ''}`);
@@ -1409,7 +1410,52 @@ async function openSession(id, silent = false) {
     }
   } catch (error) { if (!silent) showFeedback(error.message); }
 }
+// A session on another device: the same chat screen, read from that device's Shed. Replies run there (headless on a
+// Windows or Linux agent). Terminal, files, changes and ending it are Mac-only, so those controls are hidden.
+async function openRemoteSession(remote, silent = false) {
+  try {
+    const data = await api(`/api/mesh/d/${encodeURIComponent(remote.device)}/sessions/${encodeURIComponent(remote.remoteId)}`, { timeout:20000 });
+    if (silent && state.selectedSession?.id !== remote.id) return;
+    const session = { ...data.session, id:remote.id, remoteId:remote.remoteId, device:remote.device, remote:true };
+    const messages = data.messages || [];
+    const print = JSON.stringify([session.liveState, messages.length, messages.at(-1)?.text?.length]);
+    if (silent && state.remotePrint === print) return;
+    state.remotePrint = print;
+    const content = $('#drawer-content');
+    const stickToBottom = content.scrollHeight - content.scrollTop - content.clientHeight < 80;
+    state.selectedSession = session; state.selectedTask = null; state.selectedComparison = null; state.sessionMessages = messages;
+    if (!silent) { state.login = null; $('#detail-drawer').classList.remove('login-mode'); $('#followup-prompt').value = ''; }
+    $('#detail-drawer').classList.add('remote-mode');
+    ['#end-session', '#hide-session', '#open-talk', '#followup-permissions', '#followup-preview', '#followup-queue', '#followup-skip-wrap', '#drawer-tabs'].forEach(sel => $(sel)?.classList.add('hidden'));
+    $('#drawer-voice-btn')?.classList.add('hidden');
+    const status = session.liveState === 'history' ? 'HISTORY' : session.liveState === 'working' ? 'WORKING NOW' : `OPEN ON ${session.device.toUpperCase()}`;
+    $('#drawer-harness').innerHTML = `${symbol(session.harness)} <span style="vertical-align:middle;margin-left:7px">${escapeHtml(session.harness.toUpperCase())} · ${escapeHtml(status)}</span>`;
+    const changed = setDrawerContent(`<header class="chat-head"><h2 class="drawer-title">${escapeHtml(projectName(session.cwd) || 'Untitled project')}</h2><p class="chat-topic" title="${escapeHtml(session.title)}">${escapeHtml(topicLine(session.title))}</p><div class="drawer-path">On ${escapeHtml(session.device)} · ${escapeHtml(session.cwd || 'Unknown folder')} · updated ${relative(session.updatedAt)}</div></header>${messages.length ? messages.map((m, idx) => messageHtml(m, session, idx)).join('') : '<div class="table-empty">No messages found in this session record.</div>'}`, !silent);
+    showPane('conversation');
+    $('.drawer-composer').classList.remove('hidden');
+    $('#followup-send').disabled = false;
+    $('#followup-send').textContent = session.liveState === 'working' ? 'Queue ↗' : 'Send ↗';
+    $('#followup-prompt').disabled = false;
+    $('#followup-prompt').placeholder = `Reply; it runs on ${session.device} in the background…`;
+    if (silent) { if (changed && stickToBottom) content.scrollTop = content.scrollHeight; }
+    else { openDrawer(); state.pinBottom = true; const toBottom = () => { if (state.selectedSession?.id === session.id) content.scrollTop = content.scrollHeight; }; requestAnimationFrame(toBottom); [350, 1000].forEach(ms => setTimeout(toBottom, ms)); }
+  } catch (error) { if (!silent) showFeedback(error.message); }
+}
+async function sendRemoteFollowup(session) {
+  const text = $('#followup-prompt').value.trim();
+  if (!text) return;
+  const button = $('#followup-send'); button.disabled = true;
+  try {
+    const res = await api(`/api/mesh/d/${encodeURIComponent(session.device)}/tasks`, { method:'POST', body:JSON.stringify({ prompt:text, sessionId:session.remoteId }), timeout:70000 });
+    $('#followup-prompt').value = ''; fitComposer();
+    showFeedback(res.queued ? `Queued on ${session.device}: it is still working on the last message.` : `Sent to ${session.device}.`);
+    state.remotePrint = '';
+    [1500, 5000].forEach(ms => setTimeout(() => state.selectedSession?.id === session.id && openRemoteSession(session, true), ms));
+  } catch (error) { showFeedback(error.message); }
+  finally { button.disabled = false; }
+}
 async function openTask(id, silent = false) {
+  $('#detail-drawer').classList.remove('remote-mode');
   const known = state.taskDetail?.id === id ? state.taskDetail : null;
   try {
     const data = await api(`/api/tasks/${encodeURIComponent(id)}?v=${known?.v || ''}`);
@@ -1696,7 +1742,7 @@ $('#attach-input').addEventListener('change', e => {
   e.target.value = '';
 });
 function followupMode() { return $('#followup-route').value; }
-function sendFollowup() { if (state.selectedSession) sendTask($('#followup-prompt').value, { sessionId:state.selectedSession.id, followup:followupMode() }); }
+function sendFollowup() { if (state.selectedSession?.remote) return sendRemoteFollowup(state.selectedSession); if (state.selectedSession) sendTask($('#followup-prompt').value, { sessionId:state.selectedSession.id, followup:followupMode() }); }
 $('#followup-send').addEventListener('click', sendFollowup);
 $('#followup-route').addEventListener('change', () => { $('#followup-model').value = ''; renderModelChoices(); if (state.selectedSession) openSession(state.selectedSession.id, true); previewFollowup(); });
 $('#followup-model').addEventListener('change', previewFollowup);
@@ -2475,5 +2521,5 @@ document.addEventListener('click', e => {
 
 document.addEventListener('keydown', e => { if (e.key === 'Escape') { if (voice.open) closeVoiceMode(); else closeDrawer(); } if ((e.metaKey || e.ctrlKey) && ['1','2','3'].includes(e.key)) { e.preventDefault(); setView(({1:'inbox',2:'sessions',3:'activity'})[e.key]); } });
 function updateClock() { $('#clock').textContent = new Date().toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}); }
-initDevices({ api, escapeHtml, relative, renderMarkdown, symbol, harnessNames, projectName, showFeedback });
+initDevices({ api, escapeHtml, relative, renderMarkdown, symbol, harnessNames, projectName, showFeedback, openSession:(device, id, isSelf) => isSelf ? openSession(id) : openRemoteSession({ id:`${device}:${id}`, remoteId:id, device }) });
 updateClock(); setInterval(updateClock, 30000); setInterval(() => { if ($('#auth-screen').classList.contains('hidden')) loadRemoteSessions(); }, 15000); setInterval(() => { if ($('#auth-screen').classList.contains('hidden')) refresh(); }, 5000); setInterval(() => { if ($('#auth-screen').classList.contains('hidden')) refreshHarnessHealth(); }, 30000); init();

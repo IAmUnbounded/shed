@@ -29,15 +29,6 @@ export function showDevices(on) {
   ui.timers.push(setInterval(() => !document.hidden && ui.session && loadConversation(), 3000));
 }
 
-// Opens one session of another device (from the main Sessions list): selects the device, then the conversation.
-export async function openDeviceSession(device, id) {
-  if (!h) return;
-  if (!ui.mesh) await loadMesh(true);
-  if (!ui.mesh) return;
-  selectDevice(device);
-  await openSession(id);
-}
-
 const esc = v => h.escapeHtml(v);
 const osLabel = os => ({ macOS:'Mac', darwin:'Mac', windows:'Windows', win32:'Windows', linux:'Linux', iOS:'iPhone/iPad', android:'Android' })[os] || os || 'device';
 const shedDevices = () => ui.mesh ? [ui.mesh.self && { ...ui.mesh.self, isSelf:true }, ...ui.mesh.peers.filter(p => p.shed)].filter(Boolean) : [];
@@ -268,7 +259,7 @@ async function onClick(e) {
     if (act === 'copy') { await navigator.clipboard.writeText(el.dataset.text); h.showFeedback('Copied.'); }
     else if (act === 'device') selectDevice(el.dataset.name);
     else if (act === 'trust') { if (el.dataset.on === '1' && !confirm(`Let ${el.dataset.name} start sessions and read and write files on this device? It is not signed in to your Tailscale account.`)) return; await h.api('/api/mesh/trust', { method:'POST', body:JSON.stringify({ name:el.dataset.name, trusted:el.dataset.on === '1' }) }); loadMesh(true); }
-    else if (act === 'session') openSession(el.dataset.id);
+    else if (act === 'session') h.openSession(ui.device, el.dataset.id, ui.device === ui.mesh?.self?.name);
     else if (act === 'close-session') { ui.session = null; $('#mesh-conversation').classList.add('hidden'); renderSessions(); }
     else if (act === 'move-open') moveDialog(el.dataset.id);
     else if (act === 'browse-to') { ui.browse.path = el.dataset.path; browse(); }
