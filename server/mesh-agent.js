@@ -79,15 +79,40 @@ function record(file, harness) {
   parsed.set(file, { key, item });
   return item;
 }
+// Claude Code writes ~/.claude/sessions/<pid>.json for each running session (id, folder, busy or idle) and leaves it
+// behind if it crashes, so only files whose process is still alive count.
+const pidAlive = pid => { try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; } };
+function claudeRunning() {
+  const live = new Map(), dir = path.join(home, '.claude', 'sessions');
+  let names = [];
+  try { names = fs.readdirSync(dir).filter(n => /^\d+\.json$/.test(n)); } catch { return live; }
+  for (const name of names) {
+    try {
+      const x = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
+      const pid = Number(x.pid || name.split('.')[0]);
+      if (x.sessionId && Number.isInteger(pid) && pid > 0 && pidAlive(pid)) live.set(`claude:${x.sessionId}`, x.status === 'busy' ? 'working' : 'open');
+    } catch {}
+  }
+  return live;
+}
 let cache = { at:0, list:[] };
 function sessions(force = false) {
   if (!force && Date.now() - cache.at < 5000) return cache.list;
   const list = [];
   for (const file of walk(roots.claude, f => f.endsWith('.jsonl'), 1)) { try { const r = record(file, 'claude'); if (r) list.push(r); } catch {} }
   for (const file of walk(roots.codex, f => f.endsWith('.jsonl'), 4)) { try { const r = record(file, 'codex'); if (r) list.push(r); } catch {} }
-  // Headless agents are never "open" in a window; a session that ran in the last day counts as open, so it can take messages.
+  // Open means: Claude Code is running it right now (its ~/.claude/sessions/<pid>.json says so, busy or idle), or Shed ran
+  // it here headless in the last day (so other sessions can still message it). Codex leaves no such file: used in the
+  // last hour counts as open.
   const running = new Set(tasks.filter(t => t.status === 'running' && t.sessionId).map(t => t.sessionId));
-  cache = { at:Date.now(), list:list.map(s => ({ ...s, liveState:running.has(s.id) ? 'working' : Date.now() - Date.parse(s.updatedAt) < 86400000 ? 'open' : 'history' })).sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)) };
+  const recentShed = new Set(tasks.filter(t => t.sessionId && Date.now() - Date.parse(t.updatedAt || t.createdAt || 0) < 86400000).map(t => t.sessionId));
+  const live = claudeRunning();
+  const state = s => running.has(s.id) ? 'working'
+    : live.has(s.id) ? live.get(s.id)
+    : recentShed.has(s.id) ? 'open'
+    : s.harness === 'codex' && Date.now() - Date.parse(s.updatedAt) < 3600000 ? 'open'
+    : 'history';
+  cache = { at:Date.now(), list:list.map(s => ({ ...s, liveState:state(s) })).sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)) };
   return cache.list;
 }
 const publicSession = ({ file, nativeId, ...rest }) => rest;
