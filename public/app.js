@@ -1,4 +1,5 @@
 import { renderMarkdown } from './markdown.js';
+import { initDevices, showDevices } from './devices.js';
 import { cleanTextForSpeech, splitSpeechChunks, mergeTranscript, pickPreferredVoice, detectSpeechSupport, loadVoicePrefs, saveVoicePrefs } from './voice.js';
 const state = { sessions: [], tasks: [], comparisons: [], available: {}, health: {}, view: 'inbox', filter: 'all', selectedSession: null, selectedTask: null, selectedComparison: null, sessionMessages: [], composerMode: 'single', runMode: 'build', compareHarnesses: new Set(), queueItems: [], previewTimer: null };
 // Messages sent from Shed, shown in the conversation until the session's transcript records them.
@@ -19,7 +20,7 @@ let loadedVersion = document.querySelector('meta[name="shed-version"]')?.content
 // The app's files are kept on the phone by the service worker (sw.js) so it opens without waiting for the tunnel.
 // When the Mac runs a newer Shed, every file is fetched fresh first, all of them, then stored together, then the page
 // reloads, so a reload never mixes old and new files.
-const SHELL_CACHE = 'shed-shell-v1', SHELL_FILES = ['/', '/app.js', '/markdown.js', '/voice.js', '/styles.css', '/theme.css', '/logo.svg', '/manifest.webmanifest'];
+const SHELL_CACHE = 'shed-shell-v1', SHELL_FILES = ['/', '/app.js', '/markdown.js', '/voice.js', '/devices.js', '/styles.css', '/theme.css', '/logo.svg', '/manifest.webmanifest'];
 async function reloadFresh() {
   try {
     if (window.caches) {
@@ -87,7 +88,7 @@ async function showAuth() {
   } catch {}
 }
 function hideAuth() { $('#auth-screen').classList.add('hidden'); }
-function setView(view) { state.view = view; if (view === 'settings') { loadRemote(true); loadShareSettings(); prepareShareLink(); loadAutoClose(); loadAutoRoute(); loadBranchSetting(); loadWorktrees(); renderVoiceSettings(); } $('#phone-message').classList.toggle('hidden', view !== 'inbox'); $$('.view').forEach(el => el.classList.toggle('hidden', el.id !== `view-${view}`)); $$('.nav-item').forEach(el => el.classList.toggle('active', el.dataset.view === view)); $('#page-name').textContent = ({ inbox:'Command center', sessions:'Sessions', activity:'Activity', settings:'Settings' })[view]; const url = new URL(location.href); if (view === 'inbox') url.searchParams.delete('view'); else url.searchParams.set('view', view); history.replaceState(null, '', url); document.querySelector('.sidebar').classList.remove('open'); $('#mobile-scrim').classList.add('hidden'); render(); }
+function setView(view) { state.view = view; showDevices(view === 'devices'); if (view === 'settings') { loadRemote(true); loadShareSettings(); prepareShareLink(); loadAutoClose(); loadAutoRoute(); loadBranchSetting(); loadWorktrees(); renderVoiceSettings(); } $('#phone-message').classList.toggle('hidden', view !== 'inbox'); $$('.view').forEach(el => el.classList.toggle('hidden', el.id !== `view-${view}`)); $$('.nav-item').forEach(el => el.classList.toggle('active', el.dataset.view === view)); $('#page-name').textContent = ({ inbox:'Command center', sessions:'Sessions', activity:'Activity', devices:'Devices', settings:'Settings' })[view]; const url = new URL(location.href); if (view === 'inbox') url.searchParams.delete('view'); else url.searchParams.set('view', view); history.replaceState(null, '', url); document.querySelector('.sidebar').classList.remove('open'); $('#mobile-scrim').classList.add('hidden'); render(); }
 function hasHarnessSessions(name) { return state.sessions.some(s => s.harness === name); }
 function renderHarnesses() {
   const names = harnessNames;
@@ -330,6 +331,8 @@ const agentMoods = { working:['working', 'Typing away'], asking:['asking', 'Need
 const TALKERS = ['claude', 'codex'];
 const MESSAGE_MARK = 'Message from another agent session, sent through Shed. It is the ';
 const talkOpen = x => ['sending', 'waiting'].includes(x.status);
+// Ids of sessions on other devices of the tailnet start with the device: "<device>:<harness>:<id>".
+const remoteDevice = id => { const m = String(id || '').match(/^([a-z0-9-]+):(claude|codex|gemini|pi|opencode|antigravity|agent)\b/); return m ? m[1] : ''; };
 function sessionName(id) { const s = state.sessions.find(x => x.id === id); return s ? `${harnessNames[s.harness] || s.harness} · ${projectName(s.cwd)}` : 'a closed session'; }
 function talkBadge(session) {
   const x = (state.exchanges || []).find(e => e.kind === 'ask' && talkOpen(e) && (e.from === session.id || e.to === session.id));
@@ -338,7 +341,7 @@ function talkBadge(session) {
   return `<span class="agent-talk" title="${escapeHtml(x.message)}">↔ ${x.from === session.id ? 'asking' : 'answering'} ${escapeHtml(other)}</span>`;
 }
 function talkRow(x, here = '') {
-  const end = id => { const s = state.sessions.find(v => v.id === id); return `<span class="talk-end">${s ? symbol(s.harness) : ''}<b>${escapeHtml(s ? projectName(s.cwd) : 'closed')}</b></span>`; };
+  const end = id => { const s = state.sessions.find(v => v.id === id); return `<span class="talk-end">${s ? symbol(s.harness) : ''}<b>${escapeHtml(s ? projectName(s.cwd) : remoteDevice(id) ? `on ${remoteDevice(id)}` : x.kind === 'run' && !id ? 'new session' : 'closed')}</b></span>`; };
   const intro = x.kind === 'intro';
   const state_ = x.status === 'answered' ? (intro ? 'introduced' : 'answered') : x.status === 'failed' ? 'did not arrive' : intro ? 'introducing' : x.status === 'sending' ? 'sending' : 'waiting for a reply';
   const said = intro ? (x.message ? `You: ${x.message}` : 'You introduced them.') : x.message;
@@ -358,8 +361,8 @@ function agentMessage(text) {
   text = text.replace(/<\/?pasted_content[^>]*>/g, '').trim(); // Claude records long pastes wrapped in this tag
   if (!text.startsWith(MESSAGE_MARK)) return null;
   const match = text.slice(MESSAGE_MARK.length).match(/^(.+?):\n\n([\s\S]*?)(?:\n\nAnswer in your normal reply[\s\S]*)?$/);
-  const who = match?.[1].match(/^(\S+) session working on (.+?) \(/);
-  return match ? { from:who ? `${who[1]} · ${who[2]}` : match[1], text:match[2] } : null;
+  const who = match?.[1].match(/^(\S+) session(?: on (\S+))? working on (.+?) \(/);
+  return match ? { from:who ? `${who[1]}${who[2] ? ` on ${who[2]}` : ''} · ${who[3]}` : match[1], text:match[2] } : null;
 }
 function messageHtml(m, session, idx = -1) {
   const relayed = m.role === 'user' ? agentMessage(m.text) : null;
@@ -512,7 +515,7 @@ async function init() {
     try { localStorage.setItem(BOOT_CACHE, JSON.stringify(boot)); } catch { /* Full or private: the next open just waits for the Mac. */ }
     loadConnect(); setupPush(); loadDevices(); loadRemote(); connectEvents(); openFromUrl(location.href);
     $('#phone-message').classList.toggle('hidden', state.view !== 'inbox');
-    const requestedView = new URL(location.href).searchParams.get('view'); if (['sessions','activity','settings'].includes(requestedView)) setView(requestedView);
+    const requestedView = new URL(location.href).searchParams.get('view'); if (['sessions','activity','devices','settings'].includes(requestedView)) setView(requestedView);
   } catch (error) { if (error.message === 'Authentication required.') { forgetBoot(); showAuth(); } else showFeedback(error.message); }
 }
 async function previewRoute() { if (state.composerMode === 'compare') { $('#route-preview').classList.add('hidden'); return; } const prompt = $('#prompt').value.trim(); if (prompt.length < 9) { $('#route-preview').classList.add('hidden'); return; } try { const selectedProject = $('#project-select').value; const data = await api('/api/route', { method:'POST', body:JSON.stringify({prompt, harness:$('#harness-select').value, model:$('#model-select').value, cwd:selectedProject === '__new__' ? '' : selectedProject, newWorkspace:selectedProject === '__new__' ? $('#new-workspace').value : '', newSession:true}) }); if ($('#prompt').value.trim() !== prompt) return; const route = data.route; $('#route-preview').innerHTML = `<span class="route-symbol">✦</span><span><b>Local preview:</b> New ${escapeHtml(route.harness)} session · ${escapeHtml(route.reason)} · ${escapeHtml(route.model || 'harness default')} model</span>`; $('#route-preview').classList.remove('hidden'); } catch { $('#route-preview').classList.add('hidden'); } }
@@ -2455,4 +2458,5 @@ document.addEventListener('click', e => {
 
 document.addEventListener('keydown', e => { if (e.key === 'Escape') { if (voice.open) closeVoiceMode(); else closeDrawer(); } if ((e.metaKey || e.ctrlKey) && ['1','2','3'].includes(e.key)) { e.preventDefault(); setView(({1:'inbox',2:'sessions',3:'activity'})[e.key]); } });
 function updateClock() { $('#clock').textContent = new Date().toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}); }
+initDevices({ api, escapeHtml, relative, renderMarkdown, symbol, harnessNames, projectName, showFeedback });
 updateClock(); setInterval(updateClock, 30000); setInterval(() => { if ($('#auth-screen').classList.contains('hidden')) refresh(); }, 5000); setInterval(() => { if ($('#auth-screen').classList.contains('hidden')) refreshHarnessHealth(); }, 30000); init();

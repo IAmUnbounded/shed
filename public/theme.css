@@ -982,3 +982,62 @@ img.brand-mark { background: none; image-rendering: pixelated; }
 @media (prefers-reduced-motion: reduce) {
   .mic-button.recording, .voice-ring, .voice-bars i { animation: none !important; }
 }
+
+/* Devices: Shed on the other devices of the tailnet (devices.js). */
+.mesh-devices { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); gap: 12px; margin: 0 0 17px; }
+.mesh-device { border: 1px solid var(--line); border-radius: 9px; background: var(--surface); padding: 14px 15px; min-width: 0; }
+.mesh-device.active { border-color: #d6b5a5; box-shadow: 0 0 0 2px var(--accent-soft); }
+.mesh-device.offline { opacity: .6; }
+.mesh-device-top { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.mesh-device-top b { font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mesh-device-top small { color: var(--quiet); font: 500 10px var(--mono); white-space: nowrap; }
+.mesh-device p { color: var(--muted); font-size: 12px; margin: 6px 0 10px; }
+.mesh-dot { width: 8px; height: 8px; border-radius: 50%; background: #c9c4b8; flex: none; align-self: center; }
+.mesh-dot.on { background: var(--green); }
+.mesh-dot.idle { background: #c79a3d; }
+.mesh-device-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.mesh-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; }
+.mesh-panel-head h3, .mesh-panel-head h4 { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.mesh-panel-head h4 { font: 600 14px var(--sans); }
+.mesh-row { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; margin: 10px 0 0; }
+.mesh-row .remote-field { margin: 0; }
+.mesh-grow { flex: 1 1 220px; min-width: 0; }
+.mesh-grow input, .mesh-new textarea, .mesh-reply textarea, #mesh-conversation textarea { width: 100%; box-sizing: border-box; }
+.mesh-new textarea, .mesh-reply textarea, #mesh-conversation textarea { border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); padding: 10px; font: 14px/1.45 var(--sans); resize: vertical; }
+.mesh-new { margin: 14px 0 4px; }
+.mesh-list-head { display: flex; justify-content: space-between; align-items: baseline; margin: 22px 0 8px; }
+.mesh-list-head h4 { margin: 0; font: 600 13px var(--sans); }
+.mesh-list-head span { color: var(--quiet); font: 500 10px var(--mono); }
+.mesh-sessions { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; max-height: 420px; overflow-y: auto; }
+.mesh-session { display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--line); padding: 0 10px 0 0; min-width: 0; }
+.mesh-session:last-child { border-bottom: 0; }
+.mesh-session.active { background: var(--accent-soft); }
+.mesh-session-main { flex: 1; min-width: 0; display: flex; gap: 10px; align-items: center; text-align: left; border: 0; background: none; padding: 10px 12px; color: var(--ink); cursor: pointer; }
+.mesh-session-main span { min-width: 0; display: flex; flex-direction: column; }
+.mesh-session-main b { font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mesh-session-main small { color: var(--quiet); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mesh-session-main em { color: var(--accent-dark); font-style: normal; }
+.mesh-move { display: flex; gap: 5px; align-items: center; flex: none; }
+.mesh-move select { max-width: 110px; font-size: 11px; }
+.mesh-conversation { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 14px; }
+.mesh-messages { max-height: 460px; overflow-y: auto; margin: 10px 0; }
+.mesh-reply { display: flex; gap: 8px; align-items: flex-end; }
+.mesh-browser { border: 1px solid var(--line); border-radius: 8px; margin: 10px 0 0; padding: 8px; max-height: 300px; overflow-y: auto; }
+.mesh-browser-head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 6px; }
+.mesh-browser-head code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mesh-entry { display: flex; width: 100%; gap: 6px; border: 0; background: none; text-align: left; padding: 6px 4px; color: var(--ink); font-size: 13px; cursor: pointer; border-radius: 5px; }
+.mesh-entry:hover { background: #f0ede7; }
+.mesh-entry small { margin-left: auto; color: var(--quiet); font: 10px var(--mono); }
+.mesh-pipe { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; align-items: center; }
+.mesh-pipe > div:first-child { min-width: 0; overflow-wrap: anywhere; font-size: 13px; }
+.mesh-pipe small { display: block; color: var(--quiet); font-size: 11px; }
+.mesh-cli { background: #f2f0e9; border-radius: 8px; padding: 12px; font: 12px/1.6 var(--mono); color: #4e5148; overflow-x: auto; }
+.mesh-bad { color: #b2412b !important; }
+@media (max-width: 700px) {
+  .mesh-session { flex-wrap: wrap; padding: 0 10px 10px 0; }
+  .mesh-move { padding-left: 12px; }
+  .mesh-reply { flex-direction: column; align-items: stretch; }
+}
+.mesh-install { margin-top: 10px; font-size: 12px; color: var(--muted); }
+.mesh-install summary { cursor: pointer; color: var(--accent); font-weight: 500; }
+.mesh-install code { display: block; margin: 6px 0; padding: 8px; background: #f2f0e9; border-radius: 6px; font: 11px/1.5 var(--mono); overflow-wrap: anywhere; }

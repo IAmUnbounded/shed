@@ -1,26 +1,44 @@
 #!/usr/bin/env node
-// Lets an agent session talk to the other sessions Shed knows about, from its own shell:
-//   shed sessions                     the open sessions, and which one is you
-//   shed ask <session id> "message"   sends the message, waits for the answer and prints it
-//   shed reply <exchange id>          keeps waiting for an answer that had not come yet
-// Shed works out which session is asking from this process's parents, so only agents running on this Mac can use it.
+// Lets an agent session talk to the other sessions Shed knows about, here and on the other devices of your tailnet:
+//   shed sessions [device]                 the open sessions (here, or on another device), and which one is you
+//   shed ask <[device:]session id> "msg"   sends the message, waits for the answer and prints it
+//   shed reply <exchange id>               keeps waiting for an answer that had not come yet
+//   shed devices                           the devices on your tailnet, and which ones run Shed
+//   shed run <device> "prompt"             starts a new session on that device and waits for its answer
+//   shed send <path> [device:folder]       copies a file or folder to another device (default: its ~/Shed Inbox)
+//   shed fetch <device:path> [folder]      copies a file or folder from another device to this one
+//   shed files <device:path>               lists a folder on another device
+//   shed pipe add <folder> <device:folder> keeps sending what lands in a folder here to a folder on another device
+//   shed pipe list | shed pipe rm <id>
+// Shed works out which session is asking from this process's parents, so only agents running on this device can use it.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dataDir = process.env.LAYA_DATA_DIR || process.env.JEV_DATA_DIR || path.join(root, '.jev-data');
-const usage = 'Usage:\n  shed sessions\n  shed ask <session id> "message" [--wait seconds]\n  shed reply <exchange id> [--wait seconds]';
+const usage = `Usage:
+  shed sessions [device]
+  shed ask <[device:]session id> "message" [--wait seconds]
+  shed reply <exchange id> [--wait seconds]
+  shed devices
+  shed run <device> "prompt" [--cwd folder] [--harness claude|codex|...] [--wait seconds]
+  shed send <path> [device:folder] [--move]
+  shed fetch <device:path> [folder] [--move]
+  shed files <device:path>
+  shed pipe add <folder> <device:folder> [--move] [--every seconds]
+  shed pipe list
+  shed pipe rm <id>`;
 
 function fail(message, code = 1) { process.stderr.write(`${message}\n`); process.exit(code); }
 let agent;
 try { agent = JSON.parse(fs.readFileSync(path.join(dataDir, 'agent.json'), 'utf8')); }
-catch { fail('Shed is not running on this Mac (no agent.json in its data folder).'); }
+catch { fail('Shed is not running on this device (no agent.json in its data folder).'); }
 
-async function call(method, route, payload) {
+async function call(method, route, payload, timeoutMs = 20000) {
   let res;
   try {
-    res = await fetch(`http://127.0.0.1:${agent.port}${route}`, { method, headers:{ Authorization:`Bearer ${agent.key}`, 'Content-Type':'application/json' }, body:payload ? JSON.stringify({ ...payload, pid:process.pid }) : undefined, signal:AbortSignal.timeout(20000) });
+    res = await fetch(`http://127.0.0.1:${agent.port}${route}`, { method, headers:{ Authorization:`Bearer ${agent.key}`, 'Content-Type':'application/json' }, body:payload ? JSON.stringify({ ...payload, pid:process.pid, cwd:process.cwd() }) : undefined, signal:AbortSignal.timeout(timeoutMs) });
   } catch (error) { fail(`Could not reach Shed: ${error.message}. If you run in a sandbox without network access, ask to run this command outside it.`); }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) fail(data.error || `Shed answered ${res.status}.`);
@@ -31,7 +49,7 @@ async function call(method, route, payload) {
 async function wait(id, seconds) {
   const until = Date.now() + seconds * 1000;
   for (;;) {
-    const { exchange } = await call('GET', `/api/agent/exchanges/${encodeURIComponent(id)}?pid=${process.pid}`);
+    const { exchange } = await call('GET', `/api/agent/exchanges/${encodeURIComponent(id).replace(/%3A/gi, ":")}?pid=${process.pid}`);
     if (exchange.status === 'answered') { process.stdout.write(`${exchange.reply || '(It answered with no text.)'}\n`); return; }
     if (exchange.status === 'failed') fail(`The message did not get an answer: ${exchange.error}`);
     if (Date.now() > until) {
@@ -43,11 +61,17 @@ async function wait(id, seconds) {
 }
 
 const args = process.argv.slice(2);
-const waitIndex = args.indexOf('--wait');
-const seconds = waitIndex >= 0 ? Math.max(5, Math.min(3600, Number(args.splice(waitIndex, 2)[1]) || 110)) : 110;
+function option(name, fallback = '') { const i = args.indexOf(name); return i >= 0 ? args.splice(i, 2)[1] ?? fallback : fallback; }
+function flag(name) { const i = args.indexOf(name); if (i >= 0) args.splice(i, 1); return i >= 0; }
+const waitText = option('--wait');
+const seconds = waitText ? Math.max(5, Math.min(3600, Number(waitText) || 110)) : 110;
+const cwdOption = option('--cwd'), harness = option('--harness'), every = option('--every');
+const move = flag('--move');
 const [command, ...rest] = args;
+const size = n => n > 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n > 1e6 ? `${(n / 1e6).toFixed(1)} MB` : n > 1e3 ? `${Math.round(n / 1e3)} KB` : `${n || 0} bytes`;
+
 if (command === 'sessions') {
-  const { sessions } = await call('POST', '/api/agent/sessions', {});
+  const { sessions } = rest[0] ? await call('POST', '/api/agent/remote-sessions', { device:rest[0] }) : await call('POST', '/api/agent/sessions', {});
   if (!sessions.length) process.stdout.write('No other sessions are open.\n');
   for (const s of sessions) process.stdout.write(`${s.id}${s.you ? '  (you)' : ''}\n  ${s.label} · ${s.project} · ${s.state}\n  ${s.title}\n`);
 } else if (command === 'ask') {
@@ -60,4 +84,43 @@ if (command === 'sessions') {
 } else if (command === 'reply') {
   if (!rest[0]) fail(usage, 2);
   await wait(rest[0], seconds);
+} else if (command === 'devices') {
+  const { self, peers, tailscale } = await call('POST', '/api/agent/devices', {});
+  if (!self) fail(tailscale?.detail || 'Tailscale is not running on this device.');
+  process.stdout.write(`${self.name}  (this device) · ${self.os} · Shed ${self.listening ? 'mesh on' : `mesh off${self.listenError ? `: ${self.listenError}` : ''}`}\n`);
+  for (const p of peers) {
+    const state = !p.online ? 'offline' : p.shed ? `Shed · ${p.harnesses.join(', ') || 'no agents ready'}${p.live != null ? ` · ${p.live} open sessions` : ''}` : p.refused ? `Shed refused: ${p.refused}` : 'no Shed (files go by Taildrop)';
+    process.stdout.write(`${p.name} · ${p.os} · ${state}\n`);
+  }
+} else if (command === 'run') {
+  const [device, ...words] = rest;
+  const prompt = words.join(' ').trim() || (!process.stdin.isTTY ? fs.readFileSync(0, 'utf8').trim() : '');
+  if (!device || !prompt) fail(usage, 2);
+  const { exchange } = await call('POST', '/api/agent/run', { device, prompt, folder:cwdOption || undefined, harness:harness || 'auto' }, 90000);
+  process.stderr.write(`Started ${exchange.toLabel} (exchange ${exchange.id}). Waiting for its answer…\n`);
+  await wait(exchange.id, seconds);
+} else if (command === 'send' || command === 'fetch') {
+  const [from, to] = rest;
+  if (!from || (command === 'send' && !to)) fail(usage, 2);
+  const result = await call('POST', '/api/agent/transfer', { from, to:to || (command === 'fetch' ? '~/Shed Inbox' : undefined), move }, 6 * 3600 * 1000);
+  process.stdout.write(`${result.moved ? 'Moved' : 'Copied'} to ${result.device}:${result.path}${result.bytes ? ` (${size(result.bytes)})` : ''}${result.via === 'taildrop' ? ' by Taildrop' : ''}\n`);
+} else if (command === 'files') {
+  const listing = await call('POST', '/api/agent/files', { path:rest[0] || '~' });
+  if (listing.file) process.stdout.write(`${listing.path}  ${size(listing.file.size)}\n`);
+  else { process.stdout.write(`${listing.path}\n`); for (const e of listing.entries) process.stdout.write(`  ${e.name}${e.dir ? '/' : `  ${size(e.size)}`}\n`); }
+} else if (command === 'pipe') {
+  const [action, a, b] = rest;
+  const show = p => `${p.id}  ${p.source} → ${p.target.device}:${p.target.path}  (${p.mode}, every ${p.every}s${p.enabled ? '' : ', paused'}${p.sent ? `, ${p.sent} sent` : ''}${p.lastError ? `, last error: ${p.lastError}` : ''})`;
+  if (action === 'add') {
+    if (!a || !b) fail(usage, 2);
+    const { pipe } = await call('POST', '/api/agent/pipes', { action:'add', source:a, dest:b, move, every:every || undefined }, 30000);
+    process.stdout.write(`Folder link ${show(pipe)}\n`);
+  } else if (action === 'rm' || action === 'remove') {
+    if (!a) fail(usage, 2);
+    await call('POST', '/api/agent/pipes', { action:'remove', id:a });
+    process.stdout.write(`Removed folder link ${a}.\n`);
+  } else {
+    const { pipes } = await call('POST', '/api/agent/pipes', { action:'list' });
+    process.stdout.write(pipes.length ? `${pipes.map(show).join('\n')}\n` : 'No folder links.\n');
+  }
 } else fail(usage, 2);

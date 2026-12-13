@@ -88,6 +88,21 @@ Claude Code and Codex tasks run in a visible Terminal window on the Mac, not in 
 
 Tasks follow the session transcript and finish when Claude goes idle or Codex records the turn as complete. The first time the background service controls Terminal, macOS asks on the Mac for permission (System Settings → Privacy & Security → Automation). Set `LAYA_HEADLESS_CLAUDE=1` or `LAYA_HEADLESS_CODEX=1` to go back to headless `claude -p` or `codex exec` runs.
 
+## Devices on your tailnet
+
+Run Shed on more than one Mac and they find each other through Tailscale. The **Devices** page lets you:
+
+- start a session on any of them, or read and answer one that is already running there;
+- **continue a session on another device**. A Claude session's transcript is copied over, and it resumes there with its full history. Other harnesses start a new session that reads the old transcript first. You can also bring the project folder along (without `node_modules` and similar folders);
+- copy or move files and folders between devices. Devices without Shed, like a phone or a Windows PC, get single files by Taildrop;
+- set up **folder links**: Shed watches a folder and sends what lands in it to a folder on another device, on its own.
+
+Agents can do the same from their shell: `shed devices`, `shed sessions <device>`, `shed ask <device>:<session id> "…"`, `shed run <device> "…"`, `shed send <path> <device>:<folder>`, `shed fetch <device>:<path>`, and `shed pipe add <folder> <device>:<folder> [--move]`.
+
+**Windows (and Linux) PCs** run the Shed agent (`server/mesh-agent.js`, needs only Node 20+). It takes files, folders and folder links, lists its Claude and Codex sessions, and runs them headless: new sessions, follow-ups, sessions moved over from a Mac, and messages from other agents. To install it, open PowerShell as Administrator on the PC and run the command shown on its card in the Devices page (`irm http://<mac tailscale ip>:4380/mesh/v1/install.ps1 | iex`). It installs Node with winget if needed, opens port 4380 to Tailscale addresses only, and runs at startup as a background task. Run it again to update; remove it with `%LOCALAPPDATA%\Shed\uninstall.ps1`.
+
+Each Shed listens for the others on its Tailscale address only (port 4380, `SHED_MESH_PORT`), never on Wi-Fi or through a tunnel. A caller is identified with `tailscale whois`. Only devices signed in to your own Tailscale account get in; another person's or a tagged device needs **Trust** on the Devices page. Other devices can only reach your home folder, and never hidden folders like `~/.ssh`. Turn the mesh off on the Devices page, or with `SHED_MESH=0`.
+
 ## Security
 
 Anyone who can reach your agents can run code on your Mac, so Shed needs both your password and a device you approved.

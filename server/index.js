@@ -30,6 +30,8 @@ import { parseMenu, keysToChoose } from './menu.js';
 import { extractUrl, fetchShared, sharePrompt, signedShortcut } from './share.js';
 import { cleanupSuggestions } from './cleanup.js';
 import { trustShedWorkspace } from './trust.js';
+import { meshStore } from './mesh.js';
+import { createMesh } from './mesh-api.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const publicDir = path.join(root, 'public');
@@ -532,7 +534,8 @@ async function routeInput(input, preview = false) {
   const chosen = input.harness && input.harness !== 'auto';
   const pickable = chosen ? healthyHarnesses : routableHarnesses(healthyHarnesses, autoRoutePrefs(settings.autoRoute, harnesses));
   const all = sessions();
-  let requestedCwd = typeof input.cwd === 'string' && all.some(s => s.cwd === input.cwd) ? input.cwd : '';
+  // anyCwd: a folder another device of the tailnet asked for, already checked against the shared folders (mesh-api.js).
+  let requestedCwd = typeof input.cwd === 'string' && (all.some(s => s.cwd === input.cwd) || (input.anyCwd === true && path.isAbsolute(input.cwd) && fs.existsSync(input.cwd))) ? input.cwd : '';
   if (input.newWorkspace) {
     const name = String(input.newWorkspace).trim();
     if (!/^[a-zA-Z0-9][a-zA-Z0-9 ._-]{0,59}$/.test(name) || name === '.' || name === '..') throw new Error('Workspace names must be 1–60 letters, numbers, spaces, dots, dashes, or underscores.');
@@ -918,14 +921,27 @@ async function agentRoute(req, res, pathname) {
     const message = typeof input.message === 'string' ? input.message.trim().slice(0, 20000) : '';
     if (!message) return send(res, 400, { error:'Say what to send.' });
     const list = sessions(true);
-    const from = callerSession(Number(input.pid)), to = list.find(s => s.id === input.to);
+    const from = callerSession(Number(input.pid));
+    // "<device>:<session id>": a session on another device of the tailnet.
+    if (mesh.splitDevice(input.to).device) {
+      if (!from) return send(res, 409, { error:refusal({ from }) });
+      const forwarded = await mesh.forwardAsk({ from, to:input.to, message, depth:depthFor(from.id, exchanges.open()) }).catch(error => ({ error }));
+      if (forwarded?.error) return send(res, forwarded.error.status || 400, { error:forwarded.error.message });
+      if (forwarded) return send(res, 201, { exchange:forwarded });
+      input.to = mesh.splitDevice(input.to).id;
+    }
+    const to = list.find(s => s.id === input.to);
     const open = exchanges.open();
     const why = refusal({ from, to, open, recent:from ? exchanges.sentWithin(from.id, 3600000) : 0 }) || (TALKERS.includes(to.harness) ? '' : 'Only Claude and Codex sessions can take messages for now.');
     if (why) return send(res, 409, { error:why });
     const { exchange } = await sendExchange({ kind:'ask', from, to, message, prompt:`↔ From ${label[from.harness] || from.harness} · ${projectLabel(from.cwd)}: ${message}`, agentPrompt:messagePrompt(from, message, shedCli), target:to, depth:depthFor(from.id, open) });
     return send(res, 201, { exchange:{ id:exchange.id, toLabel:describe(to) } });
   }
-  const match = pathname.match(/^\/api\/agent\/exchanges\/([\w-]{1,40})$/);
+  const match = pathname.match(/^\/api\/agent\/exchanges\/([\w:-]{1,110})$/);
+  if (match && match[1].includes(':') && req.method === 'GET') {
+    try { const remote = await mesh.forwardExchange(match[1]); if (remote) return send(res, 200, remote); match[1] = mesh.splitDevice(match[1]).id; }
+    catch (error) { return send(res, error.status || 400, { error:error.message }); }
+  }
   if (match && req.method === 'GET') {
     refreshQueuedTasks(); syncExchanges();
     const exchange = exchanges.get(match[1]);
@@ -933,8 +949,19 @@ async function agentRoute(req, res, pathname) {
     const to = sessions().find(s => s.id === exchange.to);
     return send(res, 200, { exchange:{ id:exchange.id, status:exchange.status, reply:exchange.reply || '', error:exchange.error || '', toLabel:to ? describe(to) : 'the other session' } });
   }
+  if (['/api/agent/devices', '/api/agent/remote-sessions', '/api/agent/run', '/api/agent/transfer', '/api/agent/files', '/api/agent/pipes'].includes(pathname) && req.method === 'POST') {
+    const input = await body(req);
+    return mesh.agentRoute(req, res, pathname, input, send, callerSession(Number(input.pid)));
+  }
   return send(res, 404, { error:'Unknown command.' });
 }
+// Shed on the other devices of your tailnet (server/mesh-api.js).
+const mesh = createMesh({
+  store:meshStore(dataDir), label, shedCli, talkers:TALKERS, exchanges,
+  sessions, publicSession, sessionMessages, createTask, sendExchange, refreshQueuedTasks, syncExchanges, broadcast,
+  task:id => tasks.find(t => t.id === id), publicTask, markTask:(id, patch) => { const t = tasks.find(x => x.id === id); if (t) updateTask(t, patch); },
+  readyHarnesses:() => Object.entries(harnessHealth() || {}).filter(([name, h]) => h.state === 'ready' && available[name]).map(([name]) => name),
+});
 function transcriptSize(file) { try { return fs.statSync(file).size; } catch { return 0; } }
 function titleFor(prompt) { return prompt.replace(/\s+/g, ' ').trim().slice(0, 90); }
 function updateTask(task, patch) { Object.assign(task, patch); saveTasks(); }
@@ -1174,6 +1201,45 @@ function startTask(input, route, modelDecision, requestedCwd = '') {
 }
 
 // Who is asking and what this Mac offers: the first thing the app reads.
+// Starts a new session or a follow-up: from this device's pages (/api/tasks) or from another device of the tailnet (mesh).
+async function createTask(input) {
+  const attachmentIds = Array.isArray(input.attachments) ? input.attachments.filter(id => typeof id === 'string' && UPLOAD_ID.test(id)).slice(0, 10) : [];
+  input = { ...input, attachments:attachmentIds, attachmentPaths:[] };
+  if (attachmentIds.length && typeof input.prompt === 'string' && !input.prompt.trim()) input.prompt = attachmentIds.length > 1 ? 'Take a look at these files.' : 'Take a look at this file.';
+  if (typeof input.prompt !== 'string' || !input.prompt.trim() || input.prompt.length > 20000) return { status:400, value:{ error: 'Prompt must be between 1 and 20,000 characters.' } };
+  let { input:planned, route, cwd, model } = await planTask(input);
+  input = planned;
+  // A new session in a git project works on a branch of its own, in its own checkout (continuations/handoffs stay in the original folder).
+  const ownBranch = !route.session && !route.handoffFrom && cwd && input.ownBranch !== false && settings.ownBranch !== false ? await sessionWorktree(cwd, input.prompt) : null;
+  if (ownBranch) cwd = ownBranch.path;
+  if (route.session?.liveState === 'working' && !['codex', 'claude'].includes(route.session.harness) && !(route.session.harness === 'antigravity' && route.session.tty)) {
+    if (input.queueIfBusy) {
+      const item = queue.enqueue({ sessionId:route.session.id, prompt:input.prompt, mode:input.mode, model:input.model, followup:input.followup, attachments:attachmentIds, skipPermissions:Boolean(input.skipPermissions) });
+      broadcast('queue', { sessionId:route.session.id });
+      return { status:202, value:{ queued:true, item:queueSummary(item), items:queue.forSession(route.session.id).map(queueSummary) } };
+    }
+    return { status:409, value:{ error: 'This desktop session is still working. Wait for it to finish before sending a follow-up.' } };
+  }
+  if (route.session && [...active.values()].some(child => child.layaSessionId === route.session.id)) {
+    if (input.queueIfBusy) {
+      const item = queue.enqueue({ sessionId:route.session.id, prompt:input.prompt, mode:input.mode, model:input.model, followup:input.followup, attachments:attachmentIds, skipPermissions:Boolean(input.skipPermissions) });
+      broadcast('queue', { sessionId:route.session.id });
+      return { status:202, value:{ queued:true, item:queueSummary(item), items:queue.forSession(route.session.id).map(queueSummary) } };
+    }
+    return { status:409, value:{ error: 'This session is already running a task.' } };
+  }
+  // Capture an automatic hidden Git checkpoint before a Build-mode turn so the user can rewind in one tap.
+  let preCheckpoint = null;
+  const targetCwd = route.session?.cwd || cwd;
+  if (input.mode !== 'plan' && targetCwd && !ownBranch) {
+    preCheckpoint = await captureCheckpoint(targetCwd, { sessionId:route.session?.id || '', label:`Before: ${titleFor(input.prompt)}`, kind:'pre-turn' }).catch(() => null);
+  }
+  const task = startTask(input, route, model, cwd);
+  if (preCheckpoint) { preCheckpoint.taskId = task.id; checkpoints.add(preCheckpoint); task.preCheckpointId = preCheckpoint.id; saveTasks(); }
+  if (ownBranch) { Object.assign(task, { branch:ownBranch.branch, project:ownBranch.project }); saveTasks(); }
+  if (route.session && active.has(task.id)) active.get(task.id).layaSessionId = route.session.id;
+  return { status:201, value:{ task } };
+}
 function meInfo(req) {
   const status = remoteStatus();
   return { ok:true, local:isLocalRequest(req), lanEnabled, pendingDevices:isLocalRequest(req) ? devices().filter(d => d.status === 'pending' && Date.now() - Date.parse(d.createdAt) < 86400000).map(d => publicDevice(d)) : [], phoneConnectedAt:settings.phoneConnectedAt || null, available, laya:layaStatus(), hostname:os.hostname(), phoneUrl:lanEnabled ? `http://${lanAddress()}:${port}` : '', remoteUrl:status.url, remote:status };
@@ -1371,6 +1437,7 @@ const server = http.createServer(async (req, res) => {
       return agentRoute(req, res, pathname);
     }
     if (!isAuthorized(req)) return send(res, 401, { error: 'Authentication required.' });
+    if (pathname === '/api/mesh' || pathname.startsWith('/api/mesh/')) return mesh.uiRoute(req, res, pathname, req.method === 'POST' ? await body(req) : {}, send);
     // Getting the Shortcut takes two steps: a signed-in request makes a one-time link, and opening that link (a plain
     // download, which iOS hands to the Shortcuts app) makes the key and the signed file.
     if (pathname === '/api/share/shortcut' && req.method === 'POST') {
@@ -2044,45 +2111,7 @@ const server = http.createServer(async (req, res) => {
     }
     const uploadMatch = pathname.match(/^\/api\/uploads\/([\w-]+)$/);
     if (uploadMatch && req.method === 'DELETE') { uploads.discard(uploadMatch[1]); return send(res, 200, { ok:true }); }
-    if (pathname === '/api/tasks' && req.method === 'POST') {
-      let input = await body(req);
-      const attachmentIds = Array.isArray(input.attachments) ? input.attachments.filter(id => typeof id === 'string' && UPLOAD_ID.test(id)).slice(0, 10) : [];
-      input = { ...input, attachments:attachmentIds, attachmentPaths:[] };
-      if (attachmentIds.length && typeof input.prompt === 'string' && !input.prompt.trim()) input.prompt = attachmentIds.length > 1 ? 'Take a look at these files.' : 'Take a look at this file.';
-      if (typeof input.prompt !== 'string' || !input.prompt.trim() || input.prompt.length > 20000) return send(res, 400, { error: 'Prompt must be between 1 and 20,000 characters.' });
-      let { input:planned, route, cwd, model } = await planTask(input);
-      input = planned;
-      // A new session in a git project works on a branch of its own, in its own checkout (continuations/handoffs stay in the original folder).
-      const ownBranch = !route.session && !route.handoffFrom && cwd && input.ownBranch !== false && settings.ownBranch !== false ? await sessionWorktree(cwd, input.prompt) : null;
-      if (ownBranch) cwd = ownBranch.path;
-      if (route.session?.liveState === 'working' && !['codex', 'claude'].includes(route.session.harness) && !(route.session.harness === 'antigravity' && route.session.tty)) {
-        if (input.queueIfBusy) {
-          const item = queue.enqueue({ sessionId:route.session.id, prompt:input.prompt, mode:input.mode, model:input.model, followup:input.followup, attachments:attachmentIds, skipPermissions:Boolean(input.skipPermissions) });
-          broadcast('queue', { sessionId:route.session.id });
-          return send(res, 202, { queued:true, item:queueSummary(item), items:queue.forSession(route.session.id).map(queueSummary) });
-        }
-        return send(res, 409, { error: 'This desktop session is still working. Wait for it to finish before sending a follow-up.' });
-      }
-      if (route.session && [...active.values()].some(child => child.layaSessionId === route.session.id)) {
-        if (input.queueIfBusy) {
-          const item = queue.enqueue({ sessionId:route.session.id, prompt:input.prompt, mode:input.mode, model:input.model, followup:input.followup, attachments:attachmentIds, skipPermissions:Boolean(input.skipPermissions) });
-          broadcast('queue', { sessionId:route.session.id });
-          return send(res, 202, { queued:true, item:queueSummary(item), items:queue.forSession(route.session.id).map(queueSummary) });
-        }
-        return send(res, 409, { error: 'This session is already running a task.' });
-      }
-      // Capture an automatic hidden Git checkpoint before a Build-mode turn so the user can rewind in one tap.
-      let preCheckpoint = null;
-      const targetCwd = route.session?.cwd || cwd;
-      if (input.mode !== 'plan' && targetCwd && !ownBranch) {
-        preCheckpoint = await captureCheckpoint(targetCwd, { sessionId:route.session?.id || '', label:`Before: ${titleFor(input.prompt)}`, kind:'pre-turn' }).catch(() => null);
-      }
-      const task = startTask(input, route, model, cwd);
-      if (preCheckpoint) { preCheckpoint.taskId = task.id; checkpoints.add(preCheckpoint); task.preCheckpointId = preCheckpoint.id; saveTasks(); }
-      if (ownBranch) { Object.assign(task, { branch:ownBranch.branch, project:ownBranch.project }); saveTasks(); }
-      if (route.session && active.has(task.id)) active.get(task.id).layaSessionId = route.session.id;
-      return send(res, 201, { task });
-    }
+    if (pathname === '/api/tasks' && req.method === 'POST') { const { status, value } = await createTask({ ...await body(req), anyCwd:false }); return send(res, status, value); }
     if (pathname.startsWith('/api/tasks/') && req.method === 'GET') {
       refreshQueuedTasks();
       const task = tasks.find(t => t.id === pathname.slice('/api/tasks/'.length));
@@ -2134,4 +2163,5 @@ server.listen(port, host, () => {
     if (key !== lastRemoteKey) { lastRemoteKey = key; broadcast('remote', status); }
   }, 3000).unref();
   setInterval(() => autoCloseIdle().catch(error => console.error(`Auto-close failed: ${error.message}`)), 600000).unref();
+  if (process.env.SHED_MESH !== '0') mesh.start();
 });

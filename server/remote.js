@@ -32,7 +32,7 @@ export function cleanToken(value) {
 
 function findBinary(name, extraPaths = [], envVar = '') {
   if (envVar && process.env[envVar]) return process.env[envVar];
-  const found = spawnSync('which', [name], { encoding:'utf8', timeout:2000 }).stdout?.trim();
+  const found = (spawnSync(process.platform === 'win32' ? 'where.exe' : 'which', [name], { encoding:'utf8', timeout:2000 }).stdout || '').trim().split(/\r?\n/)[0];
   if (found) return found;
   return extraPaths.find(file => fs.existsSync(file)) || '';
 }
@@ -46,6 +46,7 @@ export function findTailscale() {
     '/opt/homebrew/bin/tailscale',
     '/usr/local/bin/tailscale',
     '/Applications/Tailscale.app/Contents/MacOS/Tailscale',
+    'C:\\Program Files\\Tailscale\\tailscale.exe',
   ], 'TAILSCALE');
 }
 
