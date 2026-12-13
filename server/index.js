@@ -30,7 +30,7 @@ import { parseMenu, keysToChoose } from './menu.js';
 import { extractUrl, fetchShared, sharePrompt, signedShortcut } from './share.js';
 import { cleanupSuggestions } from './cleanup.js';
 import { trustShedWorkspace } from './trust.js';
-import { meshStore } from './mesh.js';
+import { meshStore, tailnet, deviceName as tailnetName } from './mesh.js';
 import { createMesh } from './mesh-api.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -1507,7 +1507,8 @@ const server = http.createServer(async (req, res) => {
       refreshQueuedTasks(); syncExchanges(); syncComparisons();
       const sessionList = JSON.stringify({ sessions:sessions().map(publicSession) }), taskList = JSON.stringify({ tasks:tasks.slice(0, 60).map(taskSummary), exchanges:exchanges.all().slice(0, 40).map(exchangeSummary) });
       const cached = harnessHealth(), health = Object.keys(cached || {}).length ? cached : await checkHealth();
-      return writeJson(res, 200, `{"me":${JSON.stringify(meInfo(req))},"sessions":${sessionList.slice(12, -1)},"sessionsV":"${versionOf(sessionList)}","tasks":${taskList.slice(9, taskList.indexOf(',"exchanges":'))},"exchanges":${taskList.slice(taskList.indexOf(',"exchanges":') + 13, -1)},"tasksV":"${versionOf(taskList)}","comparisons":${JSON.stringify(comparisons.all().slice(0, 20).map(compareSummary))},"harnesses":${JSON.stringify(health)},"models":${JSON.stringify(Object.fromEntries(harnesses.map(harness => [harness, modelConfig(harness, settings.modelRouting)])))}}`);
+      const device = (await tailnet().catch(() => null))?.self?.name || tailnetName(os.hostname());
+      return writeJson(res, 200, `{"me":${JSON.stringify(meInfo(req))},"device":${JSON.stringify(device)},"sessions":${sessionList.slice(12, -1)},"sessionsV":"${versionOf(sessionList)}","tasks":${taskList.slice(9, taskList.indexOf(',"exchanges":'))},"exchanges":${taskList.slice(taskList.indexOf(',"exchanges":') + 13, -1)},"tasksV":"${versionOf(taskList)}","comparisons":${JSON.stringify(comparisons.all().slice(0, 20).map(compareSummary))},"harnesses":${JSON.stringify(health)},"models":${JSON.stringify(Object.fromEntries(harnesses.map(harness => [harness, modelConfig(harness, settings.modelRouting)])))}}`);
     }
     if (pathname === '/api/me' && req.method === 'GET') return send(res, 200, meInfo(req));
     // Remote access (Tailscale, own Cloudflare Named Tunnel, Quick Tunnel, custom URL, or local only).

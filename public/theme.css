@@ -1041,3 +1041,4 @@ img.brand-mark { background: none; image-rendering: pixelated; }
 .mesh-install { margin-top: 10px; font-size: 12px; color: var(--muted); }
 .mesh-install summary { cursor: pointer; color: var(--accent); font-weight: 500; }
 .mesh-install code { display: block; margin: 6px 0; padding: 8px; background: #f2f0e9; border-radius: 6px; font: 11px/1.5 var(--mono); overflow-wrap: anywhere; }
+.session-row .sub .device-tag { margin-left: 8px; padding: 1px 6px; border-radius: 4px; background: rgba(127,140,160,.14); color: var(--quiet); }

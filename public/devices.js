@@ -109,7 +109,7 @@ function renderSessions() {
   $('#mesh-session-count').textContent = `${live} open · ${ui.sessions.length - live} recent`;
   const row = s => {
     const move = others.length ? `<span class="mesh-move"><select data-move-target="${esc(s.id)}" aria-label="Continue on">${others.map(d => `<option value="${esc(d.name)}" ${!isSelf && d.isSelf ? 'selected' : ''}>${d.isSelf ? `${esc(d.name)} (here)` : esc(d.name)}</option>`).join('')}</select><button class="pill" type="button" data-act="move-open" data-id="${esc(s.id)}" title="Move this session to another device and continue it there">Continue on ↗</button></span>` : '';
-    return `<div class="mesh-session ${ui.session?.id === s.id ? 'active' : ''}"><button type="button" class="mesh-session-main" data-act="session" data-id="${esc(s.id)}">${h.symbol(s.harness)}<span><b>${esc(s.title)}</b><small>${esc(h.projectName(s.cwd))}${stateLabel(s) ? ` · <em>${esc(stateLabel(s))}</em>` : ''} · ${esc(h.relative(s.updatedAt))}</small></span></button>${move}</div>`;
+    return `<div class="mesh-session ${ui.session?.id === s.id ? 'active' : ''}"><button type="button" class="mesh-session-main" data-act="session" data-id="${esc(s.id)}">${h.symbol(s.harness)}<span><b>${esc(s.title)}</b><small>on ${esc(ui.device)} · ${esc(h.projectName(s.cwd))}${stateLabel(s) ? ` · <em>${esc(stateLabel(s))}</em>` : ''} · ${esc(h.relative(s.updatedAt))}</small></span></button>${move}</div>`;
   };
   const html = ui.sessions.length ? ui.sessions.slice(0, 50).map(row).join('') : '<p class="settings-note">No sessions on this device yet.</p>';
   if ($('#mesh-sessions').dataset.html !== html) {
