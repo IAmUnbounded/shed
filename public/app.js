@@ -496,7 +496,7 @@ function connectEvents(force = false) {
   events.addEventListener('exchanges', () => { markAlive(); refresh(); });
   events.addEventListener('comparisons', () => { markAlive(); refresh(); });
   events.addEventListener('queue', () => { markAlive(); if (state.selectedSession) loadSessionQueue(state.selectedSession.id); });
-  events.addEventListener('devices', () => { markAlive(); if (state.local || state.view === 'settings') loadDevices(); });
+  events.addEventListener('devices', () => { markAlive(); if (state.local || state.canApprove || state.view === 'settings') loadDevices(); });
   events.addEventListener('remote', e => {
     markAlive();
     try {
@@ -572,7 +572,7 @@ function showPane(pane) {
   if (pane === 'files') loadFiles();
   if (pane === 'changes') loadChanges();
 }
-// Devices signed in to Shed. Pending ones can only be approved on the Mac.
+// Devices signed in to Shed. Pending ones can be approved on the Mac or any of your signed-in tailnet devices (canApprove).
 async function loadDevices() {
   try {
     const { devices, canApprove } = await api('/api/devices');
@@ -665,7 +665,7 @@ $('#remote-form').addEventListener('submit', async event => {
   finally { button.disabled = false; }
 });
 $('#revoke-others').addEventListener('click', async () => { try { await api('/api/devices/revoke-others', { method:'POST' }); loadDevices(); } catch (error) { showFeedback(error.message); } });
-setInterval(() => { if ($('#auth-screen').classList.contains('hidden') && (state.local || state.view === 'settings')) loadDevices(); }, 5000);
+setInterval(() => { if ($('#auth-screen').classList.contains('hidden') && (state.local || state.canApprove || state.view === 'settings')) loadDevices(); }, 5000);
 // Share from iPhone: the Shortcut download, which browser's login to borrow for private posts, and the Shortcuts in use.
 async function loadShareSettings() {
   try {
