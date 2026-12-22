@@ -17,10 +17,12 @@ export const AGENT_FILES = ['package.json', 'server/mesh-agent.js', 'server/mesh
 const HARNESS_PREFIX = /^(claude|codex|gemini|pi|opencode|antigravity):/;
 const DEVICE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const err = (message, status = 400) => Object.assign(new Error(message), { status });
+// Prompts have no length limit of their own, so this only stops a runaway request (the same size as an upload may be).
+const MAX_JSON = 100 * 1024 * 1024;
 const readJson = req => new Promise((resolve, reject) => {
   let text = '';
   req.setEncoding('utf8');
-  req.on('data', d => { text += d; if (text.length > 2_000_000) { reject(err('Request too large.', 413)); req.destroy(); } });
+  req.on('data', d => { text += d; if (text.length > MAX_JSON) { reject(err('Request too large.', 413)); req.destroy(); } });
   req.on('end', () => { try { resolve(text ? JSON.parse(text) : {}); } catch { reject(err('Invalid JSON.')); } });
   req.on('error', reject);
 });
@@ -84,8 +86,8 @@ export function createMesh(ctx) {
   // A new session or a follow-up, asked for by `fromDevice` (or by this device's own pages when empty).
   async function localTask(input, fromDevice = '') {
     const clean = {
-      prompt:typeof input.prompt === 'string' ? input.prompt.slice(0, 20000) : '',
-      agentPrompt:typeof input.agentPrompt === 'string' && input.agentPrompt.trim() ? input.agentPrompt.slice(0, 40000) : undefined,
+      prompt:typeof input.prompt === 'string' ? input.prompt : '',
+      agentPrompt:typeof input.agentPrompt === 'string' && input.agentPrompt.trim() ? input.agentPrompt : undefined,
       sessionId:typeof input.sessionId === 'string' ? input.sessionId : undefined,
       harness:typeof input.harness === 'string' ? input.harness : 'auto', model:typeof input.model === 'string' ? input.model : '',
       mode:input.mode === 'plan' ? 'plan' : 'build', followup:'stay', skipPermissions:Boolean(input.skipPermissions),
@@ -238,7 +240,7 @@ export function createMesh(ctx) {
     return peerRequest(target, `/mesh/v1/exchanges/${encodeURIComponent(id)}`);
   }
   async function acceptAsk(input, fromDevice) {
-    const message = typeof input.message === 'string' ? input.message.trim().slice(0, 20000) : '';
+    const message = typeof input.message === 'string' ? input.message.trim() : '';
     if (!message) throw err('Say what to send.');
     const f = input.from || {};
     const from = { id:`${fromDevice}:${String(f.id || '').slice(0, 120)}`, harness:String(f.harness || 'agent').slice(0, 20), cwd:String(f.cwd || '').slice(0, 500), title:String(f.title || '').slice(0, 200), device:fromDevice, liveState:'open' };
@@ -463,7 +465,7 @@ export function createMesh(ctx) {
       }
       if (pathname === '/api/mesh/handoff' && req.method === 'POST') {
         const from = await resolve(input.from || '');
-        const payload = { sessionId:input.sessionId, device:input.to, prompt:String(input.prompt || '').slice(0, 20000), bringFolder:Boolean(input.bringFolder) };
+        const payload = { sessionId:input.sessionId, device:input.to, prompt:String(input.prompt || ''), bringFolder:Boolean(input.bringFolder) };
         return send(res, 201, from.self ? await handoffPush(payload) : await peerRequest(await requireShed(input.from), '/mesh/v1/handoff', { method:'POST', json:payload, timeout:30 * 60 * 1000 }));
       }
       if (pathname === '/api/mesh/transfer' && req.method === 'POST') return send(res, 201, await transfer({ from:input.from, to:input.to, move:Boolean(input.move) }));

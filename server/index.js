@@ -25,13 +25,15 @@ import { queueStore, queueSummary, planModePrompt, steerPrompt } from './queue.j
 import { discoverScripts, scriptResultsFor, runProjectScript } from './scripts.js';
 import { remoteStore, probeTailscale, findCloudflared } from './remote.js';
 import { interruptCodexThread } from './codex-app.js';
-import { uploadStore, attachmentNote, UPLOAD_ID } from './uploads.js';
+import { inlinePrompt, MAX_INLINE_PROMPT } from './long-prompt.js';
+import { uploadStore, attachmentNote, UPLOAD_ID, MAX_UPLOAD_BYTES } from './uploads.js';
 import { parseMenu, keysToChoose } from './menu.js';
 import { extractUrl, fetchShared, sharePrompt, signedShortcut } from './share.js';
 import { cleanupSuggestions } from './cleanup.js';
 import { trustShedWorkspace } from './trust.js';
 import { meshStore, tailnet, whois, isTailnetIp, deviceName as tailnetName } from './mesh.js';
 import { createMesh } from './mesh-api.js';
+import { factoryStore, factorySummary, runSummary, findFactoryAgent, buildOrchestratorPrompt, buildWorkerPrompt, ROLE_PRESETS, STARTER_TEMPLATES } from './factories.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const publicDir = path.join(root, 'public');
@@ -61,6 +63,8 @@ const exchanges = exchangeStore(dataDir);
 const comparisons = compareStore(dataDir);
 const checkpoints = checkpointStore(dataDir);
 const queue = queueStore(dataDir);
+const factoriesDir = process.env.SHED_FACTORIES_DIR || path.join(os.homedir(), 'Shed Workspaces', 'Factories');
+const factories = factoryStore(dataDir, factoriesDir);
 // The `shed` command agents run (bin/shed) finds Shed through agent.json: this port and a key that only works from this Mac.
 const agentKey = crypto.randomBytes(24).toString('base64url');
 fs.writeFileSync(path.join(dataDir, 'agent.json'), JSON.stringify({ port, key:agentKey }), { mode:0o600 });
@@ -705,11 +709,14 @@ function checkOrigin(req) {
   if (!origin) return true;
   try { return new URL(origin).host === req.headers.host; } catch { return false; }
 }
-async function body(req) {
+// Prompts have no length limit of their own; a request carrying one only has to stay under what an upload may be.
+const PROMPT_BODY = MAX_UPLOAD_BYTES;
+async function body(req, limit = 64 * 1024) {
   let data = '';
+  req.setEncoding('utf8'); // a character split across two chunks stays whole
   for await (const chunk of req) {
     data += chunk;
-    if (data.length > 64 * 1024) throw new Error('Request is too large.');
+    if (data.length > limit) throw new Error('Request is too large.');
   }
   try { return data ? JSON.parse(data) : {}; } catch { throw new Error('Invalid JSON.'); }
 }
@@ -844,6 +851,312 @@ async function autoCloseIdle() {
 const TALKERS = ['claude', 'codex'];
 function syncExchanges() { if (exchanges.sync(id => tasks.find(t => t.id === id))) broadcast('exchanges', {}); }
 function syncComparisons() { const list = sessions(); if (comparisons.sync(id => tasks.find(t => t.id === id), id => list.find(s => s.id === id))) broadcast('comparisons', {}); }
+function syncFactories() { const list = sessions(); if (factories.sync(id => tasks.find(t => t.id === id), id => list.find(s => s.id === id))) broadcast('factories', {}); }
+
+async function launchFactoryRun(factory, input) {
+  const prompt = typeof input.prompt === 'string' ? input.prompt.trim() : '';
+  if (!prompt) throw Object.assign(new Error('Describe the task for this factory first.'), { status: 400 });
+  const attachmentIds = Array.isArray(input.attachments) ? input.attachments.filter(id => typeof id === 'string' && UPLOAD_ID.test(id)).slice(0, 10) : [];
+  let baseCwd = typeof input.cwd === 'string' && (sessions().some(s => s.cwd === input.cwd) || (input.anyCwd === true && path.isAbsolute(input.cwd) && fs.existsSync(input.cwd))) ? input.cwd : '';
+  if (input.newWorkspace) {
+    const name = String(input.newWorkspace).trim();
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9 ._-]{0,59}$/.test(name) || name === '.' || name === '..') throw Object.assign(new Error('Workspace names must be 1–60 letters, numbers, spaces, dots, dashes, or underscores.'), { status: 400 });
+    baseCwd = path.join(os.homedir(), 'Shed Workspaces', name);
+    fs.mkdirSync(baseCwd, { recursive: true });
+  }
+  if (!baseCwd) baseCwd = autoWorkspace(`${factory.name} ${prompt}`, false);
+  let runCwd = baseCwd;
+  let branch = '';
+  let project = baseCwd;
+  const isGitRepo = Boolean(await repoRoot(baseCwd).catch(() => null));
+  if (isGitRepo && input.ownBranch !== false && settings.ownBranch !== false) {
+    const wt = await sessionWorktree(baseCwd, `${factory.name} ${prompt}`).catch(() => null);
+    if (wt) { runCwd = wt.path; branch = wt.branch; project = wt.project; }
+  }
+
+  const runId = `run-${crypto.randomUUID().slice(0, 8)}`;
+  const now = new Date().toISOString();
+  const nodes = (factory.nodes || []).map(n => ({ ...n }));
+  const edges = (factory.edges || []).map(e => ({ ...e }));
+  const orch = nodes.find(n => n.isOrchestrator) || nodes[0];
+  if (!orch) throw Object.assign(new Error('This factory has no agents configured.'), { status: 400 });
+
+  const agents = Object.fromEntries(nodes.map(n => [n.id, {
+    nodeId: n.id,
+    name: n.name,
+    role: n.role,
+    harness: n.harness || 'auto',
+    model: n.model || '',
+    isOrchestrator: n.id === orch.id,
+    status: n.id === orch.id ? 'running' : 'standby',
+    liveState: n.id === orch.id ? 'working' : 'standby',
+    taskId: null,
+    sessionId: null,
+    tty: null,
+    output: '',
+    error: '',
+    delegationCount: 0,
+    updatedAt: now,
+  }]));
+
+  const run = {
+    id: runId,
+    factoryId: factory.id,
+    factoryName: factory.name,
+    title: titleFor(prompt),
+    prompt,
+    cwd: runCwd,
+    project,
+    branch,
+    storageDir: '',
+    runStorageDir: '',
+    skipPermissions: Boolean(input.skipPermissions),
+    status: 'running',
+    orchestratorNodeId: orch.id,
+    orchestratorSessionId: null,
+    orchestratorTaskId: null,
+    nodes,
+    edges,
+    agents,
+    delegations: [],
+    logs: [{ id: `log-${crypto.randomUUID().slice(0, 8)}`, at: now, fromNodeId: orch.id, fromName: orch.name, text: `Started factory "${factory.name}" on ${projectLabel(runCwd)}${branch ? ` (${branch})` : ''}.` }],
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  const dirs = factories.initRunStorage(factory, run);
+  run.storageDir = dirs.storageDir;
+  run.runStorageDir = dirs.runStorageDir;
+
+  const orchPrompt = buildOrchestratorPrompt({ factory, run, shedCli });
+  const planned = await planTask({
+    prompt: `[${factory.name}] ${prompt}`,
+    agentPrompt: orchPrompt,
+    harness: orch.harness || 'auto',
+    model: orch.model || '',
+    cwd: runCwd,
+    anyCwd: true,
+    newSession: true,
+    sessionId: null,
+    followup: 'auto',
+    attachments: attachmentIds,
+    attachmentPaths: [],
+    skipPermissions: Boolean(input.skipPermissions || orch.skipPermissions),
+  });
+  const task = startTask({ ...planned.input, agentPrompt: orchPrompt }, planned.route, planned.model, runCwd);
+  Object.assign(task, { factoryRunId: runId, factoryAgentId: orch.id, ...(branch ? { branch, project } : {}) });
+  saveTasks();
+
+  run.orchestratorTaskId = task.id;
+  run.orchestratorSessionId = task.sessionId || null;
+  Object.assign(run.agents[orch.id], { taskId: task.id, sessionId: task.sessionId || null, harness: task.harness, model: task.model || '', status: task.status, liveState: 'working' });
+  factories.addRun(run);
+
+  if (input.startAllWorkers) {
+    for (const worker of nodes.filter(n => n.id !== orch.id)) {
+      try {
+        await delegateFactoryAgent(run, {
+          to: worker.id,
+          fromNode: orch,
+          message: `Stand up for this factory run. Inspect the project (${projectLabel(runCwd)}), read TASK.md and BOARD.md in ${run.runStorageDir}, review your role responsibilities, and reply confirming you are ready with any initial observations.`,
+        });
+      } catch (err) {
+        factories.addLog(run.id, { fromNodeId: worker.id, fromName: worker.name, text: `Could not pre-start worker: ${err.message}` });
+      }
+    }
+  }
+
+  broadcast('factories', { runId });
+  return run;
+}
+
+async function delegateFactoryAgent(run, { to, message, from = '', fromNode = null, pid = 0 }) {
+  const cleanMsg = String(message || '').trim();
+  if (!cleanMsg) throw Object.assign(new Error('Provide instructions or a message to delegate.'), { status: 400 });
+  const targetNode = findFactoryAgent(run, to);
+  if (!targetNode) {
+    const names = (run.nodes || []).map(n => `${n.id} (${n.name} · ${n.role})`).join(', ');
+    throw Object.assign(new Error(`No agent "${to}" in this factory. Available: ${names}`), { status: 404 });
+  }
+
+  let sender = fromNode || (from ? findFactoryAgent(run, from) : null);
+  if (!sender && pid) {
+    const caller = callerSession(Number(pid));
+    if (caller) {
+      const matched = Object.values(run.agents || {}).find(a => a.sessionId === caller.id);
+      if (matched) sender = run.nodes.find(n => n.id === matched.nodeId) || null;
+    }
+  }
+  if (!sender) sender = run.nodes.find(n => n.id === run.orchestratorNodeId) || run.nodes[0];
+  if (sender && targetNode.id === sender.id) throw Object.assign(new Error('An agent cannot delegate to itself.'), { status: 409 });
+
+  const factory = factories.get(run.factoryId) || { id: run.factoryId, name: run.factoryName, nodes: run.nodes, edges: run.edges };
+  const ag = run.agents[targetNode.id] || (run.agents[targetNode.id] = {
+    nodeId: targetNode.id, name: targetNode.name, role: targetNode.role, harness: targetNode.harness || 'auto', model: targetNode.model || '',
+    isOrchestrator: targetNode.id === run.orchestratorNodeId, status: 'standby', liveState: 'standby', taskId: null, sessionId: null, tty: null, output: '', error: '', delegationCount: 0, updatedAt: new Date().toISOString(),
+  });
+
+  const liveList = sessions(true);
+  const existingSession = ag.sessionId ? liveList.find(s => s.id === ag.sessionId) : null;
+  const isFollowup = Boolean(existingSession);
+  const workerPrompt = buildWorkerPrompt({ factory, run, node: targetNode, fromAgent: sender, message: cleanMsg, shedCli, isFollowup });
+
+  const planned = await planTask({
+    prompt: `[${run.factoryName} · ${targetNode.name}] ${cleanMsg}`,
+    agentPrompt: workerPrompt,
+    harness: isFollowup ? 'auto' : (targetNode.harness || 'auto'),
+    model: targetNode.model || '',
+    cwd: run.cwd,
+    anyCwd: true,
+    newSession: !isFollowup,
+    sessionId: isFollowup ? existingSession.id : null,
+    followup: isFollowup ? 'stay' : 'auto',
+    attachments: [],
+    attachmentPaths: [],
+    skipPermissions: Boolean(run.skipPermissions || targetNode.skipPermissions),
+  });
+  const task = startTask({ ...planned.input, agentPrompt: workerPrompt }, planned.route, planned.model, isFollowup ? planned.cwd : run.cwd);
+  Object.assign(task, { factoryRunId: run.id, factoryAgentId: targetNode.id });
+  saveTasks();
+
+  const now = new Date().toISOString();
+  const delegation = {
+    id: `del-${crypto.randomUUID().slice(0, 8)}`,
+    fromNodeId: sender?.id || '',
+    toNodeId: targetNode.id,
+    fromName: sender?.name || 'Orchestrator',
+    toName: targetNode.name,
+    toRole: targetNode.role,
+    message: cleanMsg.slice(0, 4000),
+    taskId: task.id,
+    status: 'running',
+    reply: '',
+    error: '',
+    createdAt: now,
+    finishedAt: null,
+  };
+  Object.assign(ag, {
+    taskId: task.id,
+    sessionId: task.sessionId || ag.sessionId || null,
+    harness: task.harness,
+    model: task.model || ag.model || '',
+    status: 'running',
+    liveState: 'working',
+    error: '',
+    delegationCount: (ag.delegationCount || 0) + 1,
+    updatedAt: now,
+  });
+  run.status = 'running';
+  factories.addDelegation(run.id, delegation);
+  broadcast('factories', { runId: run.id });
+  return { delegation, task, agent: ag };
+}
+
+async function messageFactoryOrchestrator(run, input) {
+  refreshQueuedTasks(); syncFactories();
+  const prompt = typeof input.prompt === 'string' ? input.prompt.trim() : '';
+  const attachmentIds = Array.isArray(input.attachments) ? input.attachments.filter(id => typeof id === 'string' && UPLOAD_ID.test(id)).slice(0, 10) : [];
+  if (!prompt && !attachmentIds.length) throw Object.assign(new Error('Write a message to the orchestrator first.'), { status: 400 });
+  const orch = run.nodes.find(n => n.id === run.orchestratorNodeId) || run.nodes[0];
+  const ag = run.agents[orch.id];
+  const list = sessions(true);
+  const existing = run.orchestratorSessionId ? list.find(s => s.id === run.orchestratorSessionId) : null;
+  const userText = prompt || (attachmentIds.length > 1 ? 'Review these attached files.' : 'Review this attached file.');
+  const mode = input.mode === 'plan' ? 'plan' : 'build';
+
+  if (existing) {
+    // Steer if requested and busy
+    if (input.steer && (existing.liveState === 'working' || tasks.some(t => t.sessionId === existing.id && ['running', 'queued'].includes(t.status)))) {
+      const target = endTarget(existing);
+      if (target) await endAgent(target).catch(() => {});
+      cancelSessionTasks(existing.id, 'Steered by user.');
+    }
+    const { status, value } = await createTask({
+      prompt: input.steer ? steerPrompt(userText) : userText,
+      mode,
+      queueIfBusy: !input.steer,
+      harness: 'auto',
+      model: input.model || '',
+      cwd: existing.cwd,
+      newSession: false,
+      sessionId: existing.id,
+      followup: 'stay',
+      attachments: attachmentIds,
+      skipPermissions: Boolean(run.skipPermissions || orch.skipPermissions),
+    });
+    if (status >= 400) throw Object.assign(new Error(value.error || 'Could not message orchestrator.'), { status });
+    if (value.task) {
+      Object.assign(value.task, { factoryRunId: run.id, factoryAgentId: orch.id });
+      saveTasks();
+      run.orchestratorTaskId = value.task.id;
+      Object.assign(ag, { taskId: value.task.id, status: 'running', liveState: 'working', updatedAt: new Date().toISOString() });
+      run.status = 'running';
+      factories.saveRuns();
+    }
+    factories.addLog(run.id, { fromNodeId: 'user', fromName: 'You', text: `Messaged ${orch.name}: ${userText.slice(0, 160)}` });
+    broadcast('factories', { runId: run.id });
+    return { status, value: { ...value, run: runSummary(run) } };
+  }
+
+  // Fallback: no discovered orchestrator session yet (e.g. headless CLI without session_id) — start a continuation turn in the same run workspace.
+  const factory = factories.get(run.factoryId) || { id: run.factoryId, name: run.factoryName, nodes: run.nodes, edges: run.edges };
+  const followPrompt = `${buildOrchestratorPrompt({ factory, run, shedCli })}\n\n## Follow-up from User\n${userText}`;
+  const planned = await planTask({
+    prompt: `[${run.factoryName}] ${userText}`,
+    agentPrompt: followPrompt,
+    harness: orch.harness || 'auto',
+    model: orch.model || '',
+    cwd: run.cwd,
+    anyCwd: true,
+    newSession: true,
+    sessionId: null,
+    followup: 'auto',
+    attachments: attachmentIds,
+    attachmentPaths: [],
+    skipPermissions: Boolean(run.skipPermissions || orch.skipPermissions),
+  });
+  const task = startTask({ ...planned.input, agentPrompt: followPrompt }, planned.route, planned.model, run.cwd);
+  Object.assign(task, { factoryRunId: run.id, factoryAgentId: orch.id });
+  saveTasks();
+  run.orchestratorTaskId = task.id;
+  Object.assign(ag, { taskId: task.id, harness: task.harness, status: 'running', liveState: 'working', updatedAt: new Date().toISOString() });
+  run.status = 'running';
+  factories.addLog(run.id, { fromNodeId: 'user', fromName: 'You', text: `Messaged ${orch.name}: ${userText.slice(0, 160)}` });
+  broadcast('factories', { runId: run.id });
+  return { status: 201, value: { task: publicTask(task), run: runSummary(run) } };
+}
+
+async function stopFactoryRun(run) {
+  const list = sessions(true);
+  let stoppedCount = 0;
+  for (const ag of Object.values(run.agents || {})) {
+    const session = ag.sessionId ? list.find(s => s.id === ag.sessionId) : null;
+    const target = session ? endTarget(session) : null;
+    if (target) { await endAgent(target).catch(() => {}); stoppedCount++; }
+    if (ag.taskId && active.has(ag.taskId)) {
+      const task = tasks.find(t => t.id === ag.taskId);
+      if (task) updateTask(task, { status: 'cancelling' });
+      active.get(ag.taskId)?.kill('SIGTERM');
+      stoppedCount++;
+    }
+    if (ag.sessionId) cancelSessionTasks(ag.sessionId, 'Factory run stopped.');
+    if (['running', 'asking'].includes(ag.status)) {
+      ag.status = 'cancelled';
+      ag.liveState = 'history';
+      ag.updatedAt = new Date().toISOString();
+    }
+  }
+  for (const del of run.delegations || []) {
+    if (del.status === 'running') { del.status = 'cancelled'; del.error = 'Factory run stopped.'; del.finishedAt = new Date().toISOString(); }
+  }
+  run.status = 'stopped';
+  factories.addLog(run.id, { fromNodeId: 'user', fromName: 'You', text: 'Stopped factory run.' });
+  factories.saveRuns();
+  sessions(true);
+  broadcast('factories', { runId: run.id });
+  broadcast('sessions', {});
+  return { stoppedCount };
+}
 // Automatically dispatches the next queued follow-up for any session that has become idle.
 const drainingSessions = new Set();
 async function drainQueue(targetSessionId = '') {
@@ -930,8 +1243,8 @@ async function agentRoute(req, res, pathname) {
     return send(res, 200, { sessions:list.map(s => ({ id:s.id, you:s.id === me?.id, label:label[s.harness] || s.harness, project:projectLabel(s.cwd), title:s.title, state:sessionState(s) })) });
   }
   if (pathname === '/api/agent/ask' && req.method === 'POST') {
-    const input = await body(req);
-    const message = typeof input.message === 'string' ? input.message.trim().slice(0, 20000) : '';
+    const input = await body(req, PROMPT_BODY);
+    const message = typeof input.message === 'string' ? input.message.trim() : '';
     if (!message) return send(res, 400, { error:'Say what to send.' });
     const list = sessions(true);
     const from = callerSession(Number(input.pid));
@@ -963,8 +1276,68 @@ async function agentRoute(req, res, pathname) {
     return send(res, 200, { exchange:{ id:exchange.id, status:exchange.status, reply:exchange.reply || '', error:exchange.error || '', toLabel:to ? describe(to) : 'the other session' } });
   }
   if (['/api/agent/devices', '/api/agent/remote-sessions', '/api/agent/run', '/api/agent/transfer', '/api/agent/files', '/api/agent/pipes'].includes(pathname) && req.method === 'POST') {
-    const input = await body(req);
+    const input = await body(req, PROMPT_BODY);
     return mesh.agentRoute(req, res, pathname, input, send, callerSession(Number(input.pid)));
+  }
+  // Software Factory agent CLI endpoints (`shed factory ...`)
+  if (pathname === '/api/agent/factory/team' && req.method === 'POST') {
+    const input = await body(req);
+    refreshQueuedTasks(); syncFactories();
+    const run = factories.getRun(String(input.runId || ''));
+    if (!run) return send(res, 404, { error:'Factory run not found.' });
+    return send(res, 200, { run:{ ...runSummary(run), storageDir:run.storageDir, runStorageDir:run.runStorageDir } });
+  }
+  if (pathname === '/api/agent/factory/delegate' && req.method === 'POST') {
+    const input = await body(req, PROMPT_BODY);
+    refreshQueuedTasks(); syncFactories();
+    const run = factories.getRun(String(input.runId || ''));
+    if (!run) return send(res, 404, { error:'Factory run not found.' });
+    try {
+      const { delegation } = await delegateFactoryAgent(run, { to:input.to, message:input.message, from:input.from, pid:input.pid });
+      return send(res, 201, { delegation });
+    } catch (error) {
+      return send(res, error.status || 400, { error:error.message });
+    }
+  }
+  const facDelOne = pathname.match(/^\/api\/agent\/factory\/delegations\/([\w-]+)\/([\w-]+)$/);
+  if (facDelOne && req.method === 'GET') {
+    refreshQueuedTasks(); syncFactories();
+    const run = factories.getRun(facDelOne[1]);
+    if (!run) return send(res, 404, { error:'Factory run not found.' });
+    const delegation = (run.delegations || []).find(d => d.id === facDelOne[2]);
+    if (!delegation) return send(res, 404, { error:'Delegation not found.' });
+    return send(res, 200, { delegation });
+  }
+  const facDelAll = pathname.match(/^\/api\/agent\/factory\/delegations\/([\w-]+)$/);
+  if (facDelAll && req.method === 'GET') {
+    refreshQueuedTasks(); syncFactories();
+    const run = factories.getRun(facDelAll[1]);
+    if (!run) return send(res, 404, { error:'Factory run not found.' });
+    return send(res, 200, { delegations:(run.delegations || []).slice(0, 50) });
+  }
+  if (pathname === '/api/agent/factory/log' && req.method === 'POST') {
+    const input = await body(req);
+    const run = factories.getRun(String(input.runId || ''));
+    if (!run) return send(res, 404, { error:'Factory run not found.' });
+    let sender = input.from ? findFactoryAgent(run, input.from) : null;
+    if (!sender && input.pid) {
+      const caller = callerSession(Number(input.pid));
+      const matched = caller && Object.values(run.agents || {}).find(a => a.sessionId === caller.id);
+      if (matched) sender = run.nodes.find(n => n.id === matched.nodeId) || null;
+    }
+    if (!sender) sender = run.nodes.find(n => n.id === run.orchestratorNodeId) || null;
+    const entry = factories.addLog(run.id, { fromNodeId:sender?.id || '', fromName:sender?.name || 'Orchestrator', text:input.message });
+    if (!entry) return send(res, 400, { error:'Provide a log message.' });
+    broadcast('factories', { runId:run.id });
+    return send(res, 201, { entry });
+  }
+  if (pathname === '/api/agent/factory/storage' && req.method === 'POST') {
+    const input = await body(req);
+    const run = factories.getRun(String(input.runId || ''));
+    if (!run) return send(res, 404, { error:'Factory run not found.' });
+    const shared = factories.listStorage(run.factoryId) || { dir:run.storageDir, files:[] };
+    const runSt = factories.listStorage(run.factoryId, run.id) || { dir:run.runStorageDir, files:[] };
+    return send(res, 200, { storageDir:shared.dir, runStorageDir:runSt.dir, sharedFiles:shared.files, runFiles:runSt.files });
   }
   return send(res, 404, { error:'Unknown command.' });
 }
@@ -1101,7 +1474,8 @@ function startTask(input, route, modelDecision, requestedCwd = '') {
     requestedCwd && fs.existsSync(requestedCwd) && fs.statSync(requestedCwd).isDirectory() ? requestedCwd : root;
   // Attached files move into the project, and the agent is told where they are.
   const attachments = [...(input.attachmentPaths || []), ...uploads.place(input.attachments || [], cwd === root ? '' : cwd)];
-  agentPrompt += attachmentNote(attachments);
+  const longPrompt = agentPrompt.length > MAX_INLINE_PROMPT;
+  agentPrompt = inlinePrompt(agentPrompt, cwd === root ? '' : cwd, dataDir) + attachmentNote(attachments);
   const task = {
     id: crypto.randomUUID(), prompt: input.prompt.trim(), title: titleFor(input.prompt), mode,
     status: 'running', harness, sessionId: route.session?.id || null,
@@ -1109,7 +1483,7 @@ function startTask(input, route, modelDecision, requestedCwd = '') {
     routeReason: route.reason, routeSource: route.source || 'local', routeFallbackReason:route.fallbackReason || '',
     model:modelDecision.model, modelReason:modelDecision.reason, modelSource:modelDecision.source, modelFallbackReason:modelDecision.fallbackReason || '', cwd, output: '', error: '',
     createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
-    ...(attachments.length ? { attachments, agentPrompt } : {}),
+    ...(attachments.length ? { attachments } : {}), ...(attachments.length || longPrompt ? { agentPrompt } : {}),
   };
   tasks.unshift(task); saveTasks();
   // Codex open in the desktop app (no terminal) takes queued messages; everything else runs in a visible Terminal.
@@ -1199,12 +1573,13 @@ function startTask(input, route, modelDecision, requestedCwd = '') {
       if (harness === 'antigravity' && resumeSession && !retried && task.status !== 'cancelling' && code !== 0 && /trajectory not found/i.test(task.error)) {
         active.delete(task.id);
         updateTask(task, { sessionId:null, handoffFrom:resumeSession.id, routeReason:'Continuing this Antigravity conversation in a new CLI session with its recent context', output:'', error:'', updatedAt:new Date().toISOString() });
-        launch(null, handoffPrompt(resumeSession, input.prompt) + attachmentNote(attachments), true);
+        launch(null, inlinePrompt(handoffPrompt(resumeSession, input.prompt), cwd, dataDir) + attachmentNote(attachments), true);
         return;
       }
       const agFailed = harness === 'antigravity' && ['ERROR', 'INVALID'].includes(agResultStatus);
       updateTask(task, { status: task.status === 'cancelling' ? 'cancelled' : code === 0 && !agFailed ? 'completed' : 'failed', exitCode: code, updatedAt: new Date().toISOString() });
       active.delete(task.id); sessions(true);
+      if (task.factoryRunId) syncFactories();
       recordPostTurnCheckpoint(task);
       if (task.sessionId) drainQueue(task.sessionId).catch(() => {});
     });
@@ -1219,7 +1594,7 @@ async function createTask(input) {
   const attachmentIds = Array.isArray(input.attachments) ? input.attachments.filter(id => typeof id === 'string' && UPLOAD_ID.test(id)).slice(0, 10) : [];
   input = { ...input, attachments:attachmentIds, attachmentPaths:[] };
   if (attachmentIds.length && typeof input.prompt === 'string' && !input.prompt.trim()) input.prompt = attachmentIds.length > 1 ? 'Take a look at these files.' : 'Take a look at this file.';
-  if (typeof input.prompt !== 'string' || !input.prompt.trim() || input.prompt.length > 20000) return { status:400, value:{ error: 'Prompt must be between 1 and 20,000 characters.' } };
+  if (typeof input.prompt !== 'string' || !input.prompt.trim()) return { status:400, value:{ error: 'Write a message first.' } };
   let { input:planned, route, cwd, model } = await planTask(input);
   input = planned;
   // A new session in a git project works on a branch of its own, in its own checkout (continuations/handoffs stay in the original folder).
@@ -1450,7 +1825,7 @@ const server = http.createServer(async (req, res) => {
       return agentRoute(req, res, pathname);
     }
     if (!isAuthorized(req)) return send(res, 401, { error: 'Authentication required.' });
-    if (pathname === '/api/mesh' || pathname.startsWith('/api/mesh/')) return mesh.uiRoute(req, res, pathname, req.method === 'POST' ? await body(req) : {}, send);
+    if (pathname === '/api/mesh' || pathname.startsWith('/api/mesh/')) return mesh.uiRoute(req, res, pathname, req.method === 'POST' ? await body(req, PROMPT_BODY) : {}, send);
     // Getting the Shortcut takes two steps: a signed-in request makes a one-time link, and opening that link (a plain
     // download, which iOS hands to the Shortcuts app) makes the key and the signed file.
     if (pathname === '/api/share/shortcut' && req.method === 'POST') {
@@ -1517,11 +1892,11 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/api/bootstrap' && req.method === 'GET') {
       // Everything the app needs to open, in one round trip: who you are, sessions, tasks, harness health and models.
       // The list versions match what /api/sessions and /api/tasks give, so the next poll answers "same".
-      refreshQueuedTasks(); syncExchanges(); syncComparisons();
+      refreshQueuedTasks(); syncExchanges(); syncComparisons(); syncFactories();
       const sessionList = JSON.stringify({ sessions:sessions().map(publicSession) }), taskList = JSON.stringify({ tasks:tasks.slice(0, 60).map(taskSummary), exchanges:exchanges.all().slice(0, 40).map(exchangeSummary) });
       const cached = harnessHealth(), health = Object.keys(cached || {}).length ? cached : await checkHealth();
       const device = (await tailnet().catch(() => null))?.self?.name || tailnetName(os.hostname());
-      return writeJson(res, 200, `{"me":${JSON.stringify(meInfo(req))},"device":${JSON.stringify(device)},"sessions":${sessionList.slice(12, -1)},"sessionsV":"${versionOf(sessionList)}","tasks":${taskList.slice(9, taskList.indexOf(',"exchanges":'))},"exchanges":${taskList.slice(taskList.indexOf(',"exchanges":') + 13, -1)},"tasksV":"${versionOf(taskList)}","comparisons":${JSON.stringify(comparisons.all().slice(0, 20).map(compareSummary))},"harnesses":${JSON.stringify(health)},"models":${JSON.stringify(Object.fromEntries(harnesses.map(harness => [harness, modelConfig(harness, settings.modelRouting)])))}}`);
+      return writeJson(res, 200, `{"me":${JSON.stringify(meInfo(req))},"device":${JSON.stringify(device)},"sessions":${sessionList.slice(12, -1)},"sessionsV":"${versionOf(sessionList)}","tasks":${taskList.slice(9, taskList.indexOf(',"exchanges":'))},"exchanges":${taskList.slice(taskList.indexOf(',"exchanges":') + 13, -1)},"tasksV":"${versionOf(taskList)}","comparisons":${JSON.stringify(comparisons.all().slice(0, 20).map(compareSummary))},"factoryRuns":${JSON.stringify(factories.allRuns().slice(0, 25).map(runSummary))},"harnesses":${JSON.stringify(health)},"models":${JSON.stringify(Object.fromEntries(harnesses.map(harness => [harness, modelConfig(harness, settings.modelRouting)])))}}`);
     }
     if (pathname === '/api/me' && req.method === 'GET') return send(res, 200, meInfo(req));
     // Remote access (Tailscale, own Cloudflare Named Tunnel, Quick Tunnel, custom URL, or local only).
@@ -1718,9 +2093,9 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { comparison:{ ...compareSummary(comp), prompt:comp.prompt, entries } });
     }
     if (pathname === '/api/comparisons' && req.method === 'POST') {
-      const input = await body(req);
+      const input = await body(req, PROMPT_BODY);
       const prompt = typeof input.prompt === 'string' ? input.prompt.trim() : '';
-      if (!prompt || prompt.length > 20000) return send(res, 400, { error:'Prompt must be between 1 and 20,000 characters.' });
+      if (!prompt) return send(res, 400, { error:'Write a message first.' });
       const chosen = [...new Set((Array.isArray(input.harnesses) ? input.harnesses : []).filter(h => harnesses.includes(h)))].slice(0, 4);
       if (chosen.length < 2) return send(res, 400, { error:'Pick at least 2 harnesses to compare.' });
       const health = Object.keys(harnessHealth() || {}).length ? harnessHealth() : await checkHealth();
@@ -1792,6 +2167,188 @@ const server = http.createServer(async (req, res) => {
       saveTasks();
       return send(res, 201, { task:publicTask(task) });
     }
+    // Software Factories: reusable drag-and-drop multi-agent blueprints, common storage, and live factory runs.
+    if (pathname === '/api/factories' && req.method === 'GET') {
+      return send(res, 200, {
+        factories: factories.all().map(f => factorySummary(f, factories)),
+        presets: ROLE_PRESETS,
+        templates: STARTER_TEMPLATES,
+      });
+    }
+    if (pathname === '/api/factories' && req.method === 'POST') {
+      const input = await body(req);
+      const created = factories.create(input);
+      broadcast('factories', {});
+      return send(res, 201, { factory: factorySummary(created, factories) });
+    }
+    const facRunCreate = pathname.match(/^\/api\/factories\/([\w-]{1,40})\/run$/);
+    if (facRunCreate && req.method === 'POST') {
+      const fac = factories.get(facRunCreate[1]);
+      if (!fac) return send(res, 404, { error:'Factory not found.' });
+      const input = await body(req, PROMPT_BODY);
+      try {
+        const run = await launchFactoryRun(fac, input);
+        return send(res, 201, { run: runSummary(run) });
+      } catch (error) {
+        return send(res, error.status || 400, { error: error.message });
+      }
+    }
+    const facDuplicate = pathname.match(/^\/api\/factories\/([\w-]{1,40})\/duplicate$/);
+    if (facDuplicate && req.method === 'POST') {
+      const copy = factories.duplicate(facDuplicate[1]);
+      if (!copy) return send(res, 404, { error:'Factory not found.' });
+      broadcast('factories', {});
+      return send(res, 201, { factory: factorySummary(copy, factories) });
+    }
+    const facStorageUpload = pathname.match(/^\/api\/factories\/([\w-]{1,40})\/storage\/upload$/);
+    if (facStorageUpload && req.method === 'POST') {
+      const query = new URL(req.url, 'http://x').searchParams;
+      const runId = String(query.get('runId') || '');
+      let name = '';
+      try { name = decodeURIComponent(String(req.headers['x-file-name'] || '')); } catch { name = ''; }
+      try {
+        const file = await factories.stageStorageUpload(facStorageUpload[1], req, name, runId);
+        broadcast('factories', { factoryId: facStorageUpload[1], runId });
+        return send(res, 201, { file });
+      } catch (error) {
+        return send(res, error.status || 400, { error: error.message });
+      }
+    }
+    const facStorageFile = pathname.match(/^\/api\/factories\/([\w-]{1,40})\/storage\/file$/);
+    if (facStorageFile) {
+      const facId = facStorageFile[1];
+      const query = new URL(req.url, 'http://x').searchParams;
+      const runId = String(query.get('runId') || '');
+      if (req.method === 'GET') {
+        const rel = String(query.get('path') || '');
+        const info = factories.readStorageFile(facId, rel, runId);
+        if (!info) return send(res, 404, { error:'File not found in factory storage.' });
+        if (query.get('download') === '1' || query.get('raw') === '1') {
+          const fname = path.basename(info.rel).replace(/[^\w.\- ]/g, '_');
+          const stat = fs.statSync(info.full);
+          res.writeHead(200, {
+            ...SECURITY_HEADERS,
+            'Content-Type': info.mime,
+            'Content-Length': stat.size,
+            'Cache-Control': 'private, no-store',
+            'Content-Disposition': `${query.get('download') === '1' ? 'attachment' : 'inline'}; filename="${fname}"`,
+            ...(info.mime === 'image/svg+xml' ? { 'Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; sandbox" } : {}),
+          });
+          return fs.createReadStream(info.full).pipe(res);
+        }
+        return send(res, 200, { file: { path: info.rel, size: info.size, modifiedAt: info.modifiedAt, editable: info.editable, mime: info.mime, content: info.content } });
+      }
+      if (req.method === 'POST') {
+        const input = await body(req, PROMPT_BODY);
+        const file = factories.writeStorageFile(facId, String(input.path || ''), String(input.content ?? ''), String(input.runId || runId));
+        broadcast('factories', { factoryId: facId, runId: input.runId || runId });
+        return send(res, 200, { file });
+      }
+      if (req.method === 'DELETE') {
+        const rel = String(query.get('path') || '');
+        const ok = factories.deleteStorageFile(facId, rel, runId);
+        if (!ok) return send(res, 404, { error:'File not found in factory storage.' });
+        broadcast('factories', { factoryId: facId, runId });
+        return send(res, 200, { ok: true });
+      }
+    }
+    const facStorageList = pathname.match(/^\/api\/factories\/([\w-]{1,40})\/storage$/);
+    if (facStorageList && req.method === 'GET') {
+      const query = new URL(req.url, 'http://x').searchParams;
+      const runId = String(query.get('runId') || '');
+      const listing = factories.listStorage(facStorageList[1], runId);
+      if (!listing) return send(res, 404, { error:'Factory storage not found.' });
+      return send(res, 200, listing);
+    }
+    const facDetail = pathname.match(/^\/api\/factories\/([\w-]{1,40})$/);
+    if (facDetail) {
+      const id = facDetail[1];
+      if (req.method === 'GET') {
+        const fac = factories.get(id);
+        if (!fac) return send(res, 404, { error:'Factory not found.' });
+        const storage = factories.listStorage(id) || { dir:'', files:[] };
+        const facRuns = factories.allRuns().filter(r => r.factoryId === id).slice(0, 20).map(runSummary);
+        return send(res, 200, { factory: factorySummary(fac, factories), storage, runs: facRuns });
+      }
+      if (req.method === 'PUT') {
+        const updated = factories.update(id, await body(req));
+        if (!updated) return send(res, 404, { error:'Factory not found.' });
+        broadcast('factories', {});
+        return send(res, 200, { factory: factorySummary(updated, factories) });
+      }
+      if (req.method === 'DELETE') {
+        if (!factories.remove(id)) return send(res, 404, { error:'Factory not found.' });
+        broadcast('factories', {});
+        return send(res, 200, { ok: true });
+      }
+    }
+    if (pathname === '/api/factory-runs' && req.method === 'GET') {
+      refreshQueuedTasks(); syncFactories();
+      return sendVersioned(req, res, { runs: factories.allRuns().slice(0, 40).map(runSummary) });
+    }
+    const facRunMsg = pathname.match(/^\/api\/factory-runs\/([\w-]{1,40})\/message$/);
+    if (facRunMsg && req.method === 'POST') {
+      const run = factories.getRun(facRunMsg[1]);
+      if (!run) return send(res, 404, { error:'Factory run not found.' });
+      try {
+        const { status, value } = await messageFactoryOrchestrator(run, await body(req, PROMPT_BODY));
+        return send(res, status, value);
+      } catch (error) {
+        return send(res, error.status || 400, { error: error.message });
+      }
+    }
+    const facRunStop = pathname.match(/^\/api\/factory-runs\/([\w-]{1,40})\/stop$/);
+    if (facRunStop && req.method === 'POST') {
+      const run = factories.getRun(facRunStop[1]);
+      if (!run) return send(res, 404, { error:'Factory run not found.' });
+      const result = await stopFactoryRun(run);
+      return send(res, 200, { ok: true, ...result, run: runSummary(run) });
+    }
+    const facRunStartAgent = pathname.match(/^\/api\/factory-runs\/([\w-]{1,40})\/agents\/([\w-]{1,40})\/start$/);
+    if (facRunStartAgent && req.method === 'POST') {
+      const run = factories.getRun(facRunStartAgent[1]);
+      if (!run) return send(res, 404, { error:'Factory run not found.' });
+      const input = await body(req, PROMPT_BODY);
+      const msg = String(input.message || '').trim() || `Stand up for this factory run. Read TASK.md and BOARD.md in ${run.runStorageDir} and report readiness to the orchestrator.`;
+      try {
+        const { delegation } = await delegateFactoryAgent(run, { to: facRunStartAgent[2], message: msg });
+        return send(res, 201, { delegation, run: runSummary(run) });
+      } catch (error) {
+        return send(res, error.status || 400, { error: error.message });
+      }
+    }
+    const facRunDetail = pathname.match(/^\/api\/factory-runs\/([\w-]{1,40})$/);
+    if (facRunDetail && req.method === 'GET') {
+      refreshQueuedTasks(); syncFactories();
+      const run = factories.getRun(facRunDetail[1]);
+      if (!run) return send(res, 404, { error:'Factory run not found.' });
+      const orchSession = run.orchestratorSessionId ? sessions().find(s => s.id === run.orchestratorSessionId) : null;
+      const orchTask = run.orchestratorTaskId ? tasks.find(t => t.id === run.orchestratorTaskId) : null;
+      const orchMessages = orchSession ? sessionMessages(orchSession) : [];
+      const orchQueue = orchSession ? queue.forSession(orchSession.id).map(queueSummary) : [];
+      const sharedStorage = factories.listStorage(run.factoryId) || { dir: run.storageDir, files: [] };
+      const runStorage = factories.listStorage(run.factoryId, run.id) || { dir: run.runStorageDir, files: [] };
+      return sendVersioned(req, res, {
+        run: {
+          ...runSummary(run),
+          prompt: run.prompt,
+          storageDir: run.storageDir,
+          runStorageDir: run.runStorageDir,
+          nodes: run.nodes,
+          edges: run.edges,
+          delegations: (run.delegations || []).slice(0, 60),
+          logs: (run.logs || []).slice(0, 80),
+        },
+        orchestrator: {
+          session: orchSession ? publicSession(orchSession) : null,
+          task: orchTask ? publicTask(orchTask) : null,
+          messages: orchMessages,
+          queue: orchQueue,
+        },
+        storage: { shared: sharedStorage, run: runStorage },
+      });
+    }
+
     if (pathname === '/api/autoroute' && req.method === 'GET') return send(res, 200, { prefs:autoRoutePrefs(settings.autoRoute, harnesses) });
     if (pathname === '/api/autoroute' && req.method === 'POST') {
       const input = await body(req);
@@ -1901,7 +2458,7 @@ const server = http.createServer(async (req, res) => {
       if (!session) return send(res, 404, { error:'Session not found.' });
       if (kind === 'queue' && req.method === 'GET') return send(res, 200, { items:queue.forSession(sid).map(queueSummary) });
       if (kind === 'queue' && req.method === 'POST') {
-        const input = await body(req);
+        const input = await body(req, PROMPT_BODY);
         const attachmentIds = Array.isArray(input.attachments) ? input.attachments.filter(id => typeof id === 'string' && UPLOAD_ID.test(id)).slice(0, 10) : [];
         const item = queue.enqueue({ sessionId:sid, prompt:input.prompt, mode:input.mode, model:input.model, followup:input.followup, attachments:attachmentIds, skipPermissions:Boolean(input.skipPermissions) });
         broadcast('queue', { sessionId:sid });
@@ -1910,7 +2467,7 @@ const server = http.createServer(async (req, res) => {
         return send(res, 201, { item:queueSummary(item), items:queue.forSession(sid).map(queueSummary) });
       }
       if (kind === 'steer' && req.method === 'POST') {
-        const input = await body(req);
+        const input = await body(req, PROMPT_BODY);
         let prompt = typeof input.prompt === 'string' ? input.prompt.trim() : '';
         let mode = input.mode === 'plan' ? 'plan' : 'build';
         let modelChoice = typeof input.model === 'string' ? input.model : '';
@@ -1921,7 +2478,7 @@ const server = http.createServer(async (req, res) => {
           prompt = promoted.prompt; mode = promoted.mode || 'build'; modelChoice = promoted.model || ''; attachments = promoted.attachments || [];
           broadcast('queue', { sessionId:sid });
         }
-        if (!prompt || prompt.length > 20000) return send(res, 400, { error:'Write a steering message first.' });
+        if (!prompt) return send(res, 400, { error:'Write a steering message first.' });
         // Interrupt an active turn first so the steering message lands immediately.
         const runningTask = tasks.find(t => t.sessionId === sid && active.has(t.id));
         if (runningTask) {
@@ -2097,7 +2654,7 @@ const server = http.createServer(async (req, res) => {
       return session ? sendVersioned(req, res, { session:{ ...publicSession(session), canEnd }, messages: sessionMessages(session) }) : send(res, 404, { error: 'Session not found.' });
     }
     if (pathname === '/api/route' && req.method === 'POST') {
-      const input = await body(req);
+      const input = await body(req, PROMPT_BODY);
       if (!input.prompt || typeof input.prompt !== 'string') return send(res, 400, { error: 'Enter a prompt.' });
       const { route, cwd } = await routeInput(input, true);
       const selectedHarness = route.session?.harness || route.harness;
@@ -2106,12 +2663,12 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { route: { session: route.session && publicSession(route.session), harness:selectedHarness, reason: route.reason, confidence: route.confidence, source: 'local preview', model:model.model, modelReason:model.reason }, suggestions: ranked.map(x => ({ session: publicSession(x.session), score: x.score, reason: x.reason })) });
     }
     if (pathname === '/api/followup-preview' && req.method === 'POST') {
-      const input = await body(req);
+      const input = await body(req, PROMPT_BODY);
       if (typeof input.prompt !== 'string' || !input.prompt.trim() || !input.sessionId) return send(res, 400, { error: 'Enter a follow-up for a session.' });
-      const { route, model } = await planTask({ ...input, prompt:input.prompt.slice(0, 20000), harness:'auto', newSession:false });
+      const { route, model } = await planTask({ ...input, harness:'auto', newSession:false });
       return send(res, 200, { route: { harness:route.session?.harness || route.harness, handoff:Boolean(route.handoff), reason:route.reason, fallbackReason:route.fallbackReason || '', confidence:route.score ?? null, source:route.source, model:model.model, modelSource:model.source, modelReason:model.reason } });
     }
-    if (pathname === '/api/tasks' && req.method === 'GET') { refreshQueuedTasks(); syncExchanges(); syncComparisons(); return sendVersioned(req, res, { tasks: tasks.slice(0, 60).map(taskSummary), exchanges:exchanges.all().slice(0, 40).map(exchangeSummary) }); }
+    if (pathname === '/api/tasks' && req.method === 'GET') { refreshQueuedTasks(); syncExchanges(); syncComparisons(); syncFactories(); return sendVersioned(req, res, { tasks: tasks.slice(0, 60).map(taskSummary), exchanges:exchanges.all().slice(0, 40).map(exchangeSummary) }); }
     // Introducing two sessions: the first is told how to reach the second, with the person's note on what to work out.
     if (pathname === '/api/exchanges/introduce' && req.method === 'POST') {
       const input = await body(req);
@@ -2132,7 +2689,7 @@ const server = http.createServer(async (req, res) => {
     }
     const uploadMatch = pathname.match(/^\/api\/uploads\/([\w-]+)$/);
     if (uploadMatch && req.method === 'DELETE') { uploads.discard(uploadMatch[1]); return send(res, 200, { ok:true }); }
-    if (pathname === '/api/tasks' && req.method === 'POST') { const { status, value } = await createTask({ ...await body(req), anyCwd:false }); return send(res, status, value); }
+    if (pathname === '/api/tasks' && req.method === 'POST') { const { status, value } = await createTask({ ...await body(req, PROMPT_BODY), anyCwd:false }); return send(res, status, value); }
     if (pathname.startsWith('/api/tasks/') && req.method === 'GET') {
       refreshQueuedTasks();
       const task = tasks.find(t => t.id === pathname.slice('/api/tasks/'.length));
@@ -2171,13 +2728,18 @@ server.listen(port, host, () => {
   // Warm-up, so no phone request pays a first-time cost: the app's files compressed, the Terminal helper running,
   // and the git root of every open session's folder known.
   setImmediate(() => {
-    for (const name of fs.readdirSync(publicDir)) staticEntry(path.join(publicDir, name));
+    const publicFiles = fs.readdirSync(publicDir);
+    const warmNext = () => {
+      const name = publicFiles.shift();
+      if (name) { staticEntry(path.join(publicDir, name)); setTimeout(warmNext, 100).unref(); }
+    };
+    setTimeout(warmNext, 1200).unref();
     if (process.env.SHED_TERMINAL_WORKER !== '0' && process.platform === 'darwin') readTerminalAsync('/dev/ttys-warmup', 1).catch(() => {});
     for (const session of sessions().filter(s => s.liveState !== 'history' && s.cwd)) repoRoot(session.cwd).catch(() => {});
   });
   setInterval(() => checkHealth().catch(error => console.error(`Harness health check failed: ${error.message}`)), 60000).unref();
   watchAndNotify();
-  setInterval(() => { sessions(true); watchAndNotify(); drainQueue().catch(() => {}); }, 10000).unref();
+  setInterval(() => { sessions(true); watchAndNotify(); syncFactories(); drainQueue().catch(() => {}); }, 10000).unref();
   let lastRemoteKey = JSON.stringify(remoteStatus());
   setInterval(() => {
     const status = remoteStatus(), key = JSON.stringify(status);

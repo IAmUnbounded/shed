@@ -325,6 +325,21 @@ test('discovers a desktop session and resumes it through the task API', async ()
     assert.doesNotMatch(agyAppArgs, /--conversation/);
     assert.match(agyAppArgs, /Desktop app brainstorming thread/);
     assert.match(agyAppArgs, /Expand on idea two/);
+
+    // A prompt far past the old 20,000-character and 64 KB limits arrives whole, by file (too big for a command's arguments).
+    const longPrompt = `Summarise this log ${'é🙂 entry\n'.repeat(200000)}end`;
+    const longRes = await fetch(`${base}/api/tasks`, { method:'POST', headers, body:JSON.stringify({ prompt:longPrompt, sessionId:`antigravity:${agyId}`, followup:'stay', model:'gemini-4-neon-high' }) });
+    assert.equal(longRes.status, 201);
+    const longId = (await longRes.json()).task.id;
+    let longTask;
+    for (let i = 0; i < 80; i++) {
+      longTask = (await (await fetch(`${base}/api/tasks/${longId}`, { headers })).json()).task;
+      if (longTask.status !== 'running') break;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    assert.equal(longTask.status, 'completed');
+    const longFile = fs.readFileSync(path.join(dir, 'agy-args'), 'utf8').match(/saved at:\n(.+)\n/)[1];
+    assert.equal(fs.readFileSync(longFile, 'utf8'), longPrompt);
   } finally {
     child.kill('SIGTERM');
     fs.rmSync(dir, { recursive:true, force:true, maxRetries:10, retryDelay:100 }); // the server may still be writing as it exits

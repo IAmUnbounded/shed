@@ -28,7 +28,12 @@ const usage = `Usage:
   shed files <device:path>
   shed pipe add <folder> <device:folder> [--move] [--every seconds]
   shed pipe list
-  shed pipe rm <id>`;
+  shed pipe rm <id>
+  shed factory team <runId>
+  shed factory delegate <runId> <agent> "message" [--from <agentId>] [--wait seconds] [--async]
+  shed factory wait <runId> [delegationId] [--wait seconds]
+  shed factory log <runId> "update" [--from <agentId>]
+  shed factory storage <runId>`;
 
 function fail(message, code = 1) { process.stderr.write(`${message}\n`); process.exit(code); }
 let agent;
@@ -65,8 +70,8 @@ function option(name, fallback = '') { const i = args.indexOf(name); return i >=
 function flag(name) { const i = args.indexOf(name); if (i >= 0) args.splice(i, 1); return i >= 0; }
 const waitText = option('--wait');
 const seconds = waitText ? Math.max(5, Math.min(3600, Number(waitText) || 110)) : 110;
-const cwdOption = option('--cwd'), harness = option('--harness'), every = option('--every');
-const move = flag('--move');
+const cwdOption = option('--cwd'), harness = option('--harness'), every = option('--every'), fromAgent = option('--from');
+const move = flag('--move'), asyncMode = flag('--async');
 const [command, ...rest] = args;
 const size = n => n > 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n > 1e6 ? `${(n / 1e6).toFixed(1)} MB` : n > 1e3 ? `${Math.round(n / 1e3)} KB` : `${n || 0} bytes`;
 
@@ -123,4 +128,73 @@ if (command === 'sessions') {
     const { pipes } = await call('POST', '/api/agent/pipes', { action:'list' });
     process.stdout.write(pipes.length ? `${pipes.map(show).join('\n')}\n` : 'No folder links.\n');
   }
+} else if (command === 'factory') {
+  const [sub, runId, ...subRest] = rest;
+  async function waitDelegation(rId, delId, secs) {
+    const until = Date.now() + secs * 1000;
+    for (;;) {
+      const { delegation } = await call('GET', `/api/agent/factory/delegations/${encodeURIComponent(rId)}/${encodeURIComponent(delId)}?pid=${process.pid}`);
+      if (delegation.status === 'completed') { process.stdout.write(`${delegation.reply || '(Completed with no text output.)'}\n`); return; }
+      if (['failed', 'cancelled', 'interrupted'].includes(delegation.status)) fail(`${delegation.toName} did not finish: ${delegation.error || delegation.status}`);
+      if (Date.now() > until) {
+        process.stdout.write(`No answer yet; ${delegation.toName} is still working (delegation ${delId}).\nRun: shed factory wait ${rId} ${delId}\nto keep waiting.\n`);
+        process.exit(3);
+      }
+      await new Promise(resolve => setTimeout(resolve, 1500));
+    }
+  }
+  async function waitAllDelegations(rId, secs) {
+    const until = Date.now() + secs * 1000;
+    for (;;) {
+      const { delegations } = await call('GET', `/api/agent/factory/delegations/${encodeURIComponent(rId)}?pid=${process.pid}`);
+      const running = delegations.filter(d => d.status === 'running');
+      if (!running.length) {
+        if (!delegations.length) { process.stdout.write('No delegations in this factory run yet.\n'); return; }
+        for (const d of delegations) {
+          process.stdout.write(`=== ${d.toName} (${d.id}) [${d.status}] ===\n${d.reply || d.error || '(no output)'}\n\n`);
+        }
+        return;
+      }
+      if (Date.now() > until) {
+        process.stdout.write(`Still running (${running.length}): ${running.map(d => `${d.toName} (${d.id})`).join(', ')}.\nRun: shed factory wait ${rId}\nto keep waiting.\n`);
+        process.exit(3);
+      }
+      await new Promise(resolve => setTimeout(resolve, 1500));
+    }
+  }
+  if (!sub || !runId) fail(usage, 2);
+  if (sub === 'team') {
+    const { run } = await call('POST', '/api/agent/factory/team', { runId });
+    process.stdout.write(`Factory: ${run.factoryName} (${run.id}) · status: ${run.status}\n`);
+    process.stdout.write(`Shared storage: ${run.storageDir}\nRun storage:    ${run.runStorageDir}\n\nAgents:\n`);
+    for (const a of run.agents) {
+      process.stdout.write(`  ${a.nodeId}  ${a.name} (${a.role}${a.isOrchestrator ? ' · Orchestrator' : ''}) · ${a.harness} · ${a.status}/${a.liveState}\n`);
+      if (a.output) process.stdout.write(`    last: ${a.output.replace(/\s+/g, ' ').slice(0, 160)}\n`);
+    }
+  } else if (sub === 'delegate') {
+    const [target, ...words] = subRest;
+    const message = words.join(' ').trim() || (!process.stdin.isTTY ? fs.readFileSync(0, 'utf8').trim() : '');
+    if (!target || !message) fail(usage, 2);
+    const { delegation } = await call('POST', '/api/agent/factory/delegate', { runId, to:target, message, from:fromAgent || undefined }, 60000);
+    if (asyncMode) {
+      process.stdout.write(`Delegated to ${delegation.toName} (${delegation.toNodeId}), delegation ${delegation.id}.\n`);
+    } else {
+      process.stderr.write(`Delegated to ${delegation.toName} (${delegation.id}). Waiting for reply…\n`);
+      await waitDelegation(runId, delegation.id, seconds);
+    }
+  } else if (sub === 'wait') {
+    if (subRest[0]) await waitDelegation(runId, subRest[0], seconds);
+    else await waitAllDelegations(runId, seconds);
+  } else if (sub === 'log') {
+    const message = subRest.join(' ').trim() || (!process.stdin.isTTY ? fs.readFileSync(0, 'utf8').trim() : '');
+    if (!message) fail(usage, 2);
+    await call('POST', '/api/agent/factory/log', { runId, message, from:fromAgent || undefined });
+    process.stdout.write('Logged to Factory Monitor.\n');
+  } else if (sub === 'storage') {
+    const { storageDir, runStorageDir, sharedFiles, runFiles } = await call('POST', '/api/agent/factory/storage', { runId });
+    process.stdout.write(`Factory persistent storage: ${storageDir}\n`);
+    for (const f of sharedFiles) process.stdout.write(`  shared/${f.path}  (${size(f.size)})\n`);
+    process.stdout.write(`Run shared storage: ${runStorageDir}\n`);
+    for (const f of runFiles) process.stdout.write(`  run/${f.path}  (${size(f.size)})\n`);
+  } else fail(usage, 2);
 } else fail(usage, 2);

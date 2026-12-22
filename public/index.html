@@ -23,6 +23,7 @@
       <nav class="main-nav" aria-label="Main navigation">
         <button class="nav-item active" data-view="inbox"><span class="nav-icon">⌘</span> Command center <span class="nav-key">⌘1</span></button>
         <button class="nav-item" data-view="sessions"><span class="nav-icon">▣</span> Sessions <span class="nav-count" id="nav-session-count">0</span></button>
+        <button class="nav-item" data-view="factories"><span class="nav-icon">⬡</span> Factories <span class="nav-count hidden" id="nav-factory-count">0</span></button>
         <button class="nav-item" data-view="activity"><span class="nav-icon">◷</span> Activity</button>
         <button class="nav-item" data-view="devices"><span class="nav-icon">⇄</span> Devices <span class="nav-count hidden" id="nav-device-count">0</span></button>
         <button class="nav-item" data-view="settings"><span class="nav-icon">⚙</span> Settings</button>
@@ -46,6 +47,7 @@
           <div class="connect-card hidden" id="connect-card"><div class="connect-qr" id="connect-card-qr"></div><div><div class="eyebrow">TAKE SHED WITH YOU</div><h2>Message your agents from your phone</h2><p>Point your phone’s camera at this code, sign in with your Shed password, and just type. Shed starts the right agent on this Mac and you can watch it work.</p><button class="text-action" id="connect-card-more">Show the link and setup steps <span>↗</span></button></div></div>
           <div class="section-head"><div><h2>Live sessions <span class="section-count" id="active-count">0</span></h2><p>Your agents at work on this Mac. Tap one to look over its shoulder.</p></div><div class="section-actions"><button class="pill" id="start-new-session">+ New session</button><button class="text-action" id="view-live">See all live <span>↗</span></button></div></div>
           <div id="active-sessions" class="agent-desk"></div>
+          <div id="inbox-factories" class="inbox-factories hidden"></div>
           <div id="compare-strip" class="talk-strip compare-strip hidden"></div>
           <div id="session-talk" class="talk-strip hidden"></div>
           <div class="hero" id="new-session"><div class="eyebrow">A new place to begin</div><h1>Start a new agent session</h1><p>Choose a harness, let local Laya route the prompt, or compare multiple agents side-by-side in isolated branches.</p></div>
@@ -63,6 +65,10 @@
         </section>
 
         <section class="view hidden" id="view-sessions"><div class="page-heading"><div class="eyebrow">YOUR WORK, ALL IN ONE PLACE</div><h1>Sessions</h1><p>Browse every conversation on this desktop, regardless of harness.</p></div><div class="filter-bar"><div class="search-wrap"><span>⌕</span><input id="session-search" placeholder="Search sessions, prompts, or projects…"></div><div class="filter-pills" id="session-filters"><button class="pill active" data-filter="all">All</button><button class="pill" data-filter="live">Live</button><button class="pill" data-filter="codex">Codex</button><button class="pill" data-filter="claude">Claude</button><button class="pill" data-filter="gemini">Gemini</button><button class="pill" data-filter="pi">Pi</button><button class="pill" data-filter="opencode">OpenCode</button><button class="pill" data-filter="antigravity">Antigravity</button></div></div><div class="cleanup-bar hidden" id="cleanup-bar"></div><div class="table-caption"><span id="session-results">0 sessions</span><span>LAST ACTIVE ↓</span></div><div id="all-sessions" class="session-table"></div></section>
+
+        <section class="view hidden" id="view-factories">
+          <div id="factories-root" class="factories-root"></div>
+        </section>
 
         <section class="view hidden" id="view-activity"><div class="page-heading"><div class="eyebrow">TASK HISTORY</div><h1>Activity</h1><p>Follow results and revisit everything sent through Shed.</p></div><div id="activity-list" class="activity-list"></div></section>
         <section class="view hidden" id="view-devices"><div class="page-heading"><div class="eyebrow">YOUR TAILNET</div><h1>Devices</h1><p>Start or continue sessions on any device that runs Shed, move a session from one device to another, and send files and folders between them.</p></div>
@@ -106,6 +112,36 @@ shed pipe add &lt;folder&gt; &lt;device&gt;:&lt;folder&gt; [--move]</pre></div>
   <script type="module" src="/app.js"></script>
 <dialog class="connect-dialog talk-dialog" id="talk-dialog" aria-labelledby="talk-title"><button class="dialog-close" id="talk-close" type="button" aria-label="Close">×</button><form id="talk-form" method="dialog"><h2 id="talk-title">Talk to another session</h2><p class="talk-lead" id="talk-lead"></p><label class="talk-field">Talk to<select id="talk-target" required></select></label><label class="talk-field">What should they work out?<textarea id="talk-note" rows="4" maxlength="4000" placeholder="For example: agree on the API shape with the backend session before you change the client."></textarea></label><p class="talk-note">Shed tells this session how to message the other one. Their messages and replies show up here and on the command center.</p><button class="send-button" id="talk-send" type="submit">Introduce them ↗</button></form></dialog>
 <dialog class="connect-dialog talk-dialog issue-dialog" id="issue-dialog" aria-labelledby="issue-title"><button class="dialog-close" id="issue-close" type="button" aria-label="Close">×</button><h2 id="issue-title">Start from a GitHub issue</h2><p class="talk-lead" id="issue-lead"></p><div id="issue-list" class="issue-list"></div></dialog>
+<dialog class="connect-dialog talk-dialog factory-run-dialog" id="factory-run-dialog" aria-labelledby="factory-run-title">
+  <button class="dialog-close" id="factory-run-close" type="button" aria-label="Close">×</button>
+  <form id="factory-run-form" method="dialog">
+    <div class="eyebrow">REUSE SOFTWARE FACTORY</div>
+    <h2 id="factory-run-title">Launch Factory</h2>
+    <p class="talk-lead" id="factory-run-lead"></p>
+    <div id="factory-run-roster" class="fac-run-roster"></div>
+    <label class="talk-field">What should this factory build or solve?
+      <textarea id="factory-run-prompt" rows="5" placeholder="Describe the task, goal, or feature. Your main orchestrator will plan it, coordinate the team, and share files in common storage."></textarea>
+    </label>
+    <div class="fac-run-grid">
+      <label class="talk-field">Project folder
+        <select id="factory-run-project"></select>
+      </label>
+      <label class="talk-field hidden" id="factory-run-new-ws-wrap">New workspace name
+        <input id="factory-run-new-ws" type="text" maxlength="60" placeholder="e.g. billing-v2">
+      </label>
+    </div>
+    <div class="fac-run-checks">
+      <label><input type="checkbox" id="factory-run-skip"> Skip permission prompts for agents in this run</label>
+      <label><input type="checkbox" id="factory-run-prewarm"> Stand up all worker agents immediately at launch</label>
+    </div>
+    <p class="talk-note">You only need to talk to the factory’s main Orchestrator. All agents share this factory’s common storage and this run’s board.</p>
+    <div class="fac-run-actions">
+      <button class="pill" id="factory-run-cancel" type="button">Cancel</button>
+      <button class="send-button" id="factory-run-submit" type="submit">Launch factory ↗</button>
+    </div>
+  </form>
+</dialog>
+<input type="file" id="factory-storage-upload" hidden>
 <dialog class="connect-dialog" id="connect-dialog" aria-labelledby="connect-title"><button class="dialog-close" id="connect-close" aria-label="Close">×</button><img src="/logo.svg" alt="" class="connect-logo"><h2 id="connect-title">Connect another device</h2><div class="connect-meta"><span class="badge" id="connect-badge">CHECKING</span></div><div class="connect-qr big" id="connect-qr"></div><a class="connect-url" id="connect-url" target="_blank" rel="noopener"></a><div class="connect-pair-bar hidden" id="connect-pair-bar"><div class="connect-code-box"><span>ONE-TIME CODE</span><strong id="connect-code"></strong></div><div class="connect-pair-actions"><button class="pill" id="connect-copy-code" type="button">Copy code</button><button class="pill" id="connect-copy-link" type="button">Copy pair link</button></div></div><ol class="connect-steps"><li><b>Scan</b> the QR code, or open the link and enter the 6-digit pairing code.</li><li><b>Sign in</b> with your Shed password.</li><li><b>Add to Home Screen</b> from the Share menu for full-screen + push notifications.</li><li><b>Manage transport</b> in Settings → Remote access (Tailscale or your own Cloudflare tunnel for a permanent link).</li></ol><p class="connect-note" id="connect-note"></p></dialog>
 <input type="file" id="attach-input" multiple hidden><form class="phone-message hidden" id="phone-message"><div class="phone-options"><select id="phone-harness" aria-label="Which agent"><option value="auto">✦ Auto</option></select><select id="phone-model" class="hidden" aria-label="Which model"><option value="">✦ Model</option></select><select id="phone-perms" aria-label="Permissions" title="Skip permissions starts Claude, Codex or Antigravity without approval prompts: it can edit files, run commands and use the web without asking."><option value="ask">🔒 Ask first</option><option value="skip">⚡ Skip perms</option></select><select id="phone-project" aria-label="Which project"><option value="">▣ New folder</option></select></div><input id="phone-workspace" class="hidden" type="text" maxlength="60" autocomplete="off" placeholder="Name the new workspace" aria-label="New workspace name"><div class="attach-tray hidden" id="attach-phone" aria-live="polite"></div><div class="phone-row"><button class="attach-button" type="button" data-attach="phone" aria-label="Attach files"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M21 11.5l-8.6 8.6a5 5 0 0 1-7.1-7.1l8.6-8.6a3.5 3.5 0 0 1 5 5l-8.6 8.6a2 2 0 0 1-2.8-2.8l7.9-7.9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button><textarea id="phone-message-input" rows="1" placeholder="Message Shed…" aria-label="Message Shed"></textarea><button class="attach-button mic-button phone-mic" type="button" data-voice-dictate="phone" aria-label="Dictate message" aria-pressed="false"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4M9 22h6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button><button type="submit" aria-label="Send">↑</button></div></form>
 <div class="voice-overlay hidden" id="voice-overlay" role="dialog" aria-modal="true" aria-labelledby="voice-target-title">

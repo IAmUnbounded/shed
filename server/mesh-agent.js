@@ -216,7 +216,7 @@ function run(task, session) {
 }
 async function createTask(input) {
   const prompt = typeof input.prompt === 'string' ? input.prompt.trim() : '';
-  if (!prompt || prompt.length > 20000) return { status:400, value:{ error:'Prompt must be between 1 and 20,000 characters.' } };
+  if (!prompt) return { status:400, value:{ error:'Write a message first.' } };
   let session = null, harness, cwd;
   if (input.sessionId) {
     session = sessions(true).find(s => s.id === input.sessionId);
@@ -277,7 +277,7 @@ const server = http.createServer(async (req, res) => {
     const caller = { id:'agent', harness:'agent', cwd:typeof input.cwd === 'string' ? input.cwd : '', title:`an agent on ${net.self?.name || os.hostname()}` };
     if (pathname === '/api/agent/sessions') return send(res, 200, { sessions:sessions(true).filter(s => s.liveState !== 'history').map(s => ({ id:s.id, label:label[s.harness], project:s.cwd ? path.basename(s.cwd) : 'a project', title:s.title, state:s.liveState })) });
     if (pathname === '/api/agent/ask') {
-      const message = String(input.message || '').trim().slice(0, 20000);
+      const message = String(input.message || '').trim();
       if (!message) return send(res, 400, { error:'Say what to send.' });
       const remote = mesh.splitDevice(input.to).device ? await mesh.forwardAsk({ from:caller, to:input.to, message, depth:0 }) : null;
       if (remote) return send(res, 201, { exchange:remote });

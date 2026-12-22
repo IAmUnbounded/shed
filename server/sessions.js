@@ -63,7 +63,7 @@ function displayText(text, limit = 12000) {
 
 function clean(text, limit = 220) {
   return String(text || '').replace(/<environment_context>[\s\S]*?<\/environment_context>/g, '')
-    .replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, limit);
+    .replace(/<[^<>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, limit);
 }
 
 function contentText(content) {

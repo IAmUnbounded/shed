@@ -25,7 +25,6 @@ export function queueStore(dataDir) {
     enqueue({ sessionId, prompt, mode = 'build', model = '', followup = 'stay', attachments = [], skipPermissions = false }) {
       const clean = String(prompt || '').trim();
       if (!sessionId || !clean) throw new Error('Choose a session and write a message to queue.');
-      if (clean.length > 20000) throw new Error('Queued prompt is too long.');
       const item = {
         id: `q-${crypto.randomBytes(6).toString('hex')}`,
         sessionId,
