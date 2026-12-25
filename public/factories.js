@@ -34,6 +34,7 @@ const fState = {
   runOpenFile: null, // { scope, path, content, editable, dirty, isNew }
   controlledAgentId: null, // subagent card expanded for direct instructions
   editingAgentId: null, // subagent card showing inline role/harness/instructions editor
+  agentDrafts: {}, // nodeId -> draft text preserved across live polls
   pendingOrchMsgs: [], // optimistic user messages sent to orchestrator
   sendingOrch: false,
 
@@ -853,8 +854,9 @@ function renderRunView(silent = false) {
     }
     const sideBox = $('#fac-run-side-body');
     const sidePrint = h.fingerprint(sideHtml);
-    // Avoid clobbering active inline storage editor or subagent control typing
-    const editingInline = Boolean(document.activeElement?.closest('.fac-file-editor, .fac-worker-control'));
+    // Avoid clobbering active inline storage editor or subagent control/settings editing (including after iOS keyboard blur!)
+    const hasUnsentAgentDraft = Boolean(fState.controlledAgentId && (fState.agentDrafts[fState.controlledAgentId] || '').trim());
+    const editingInline = Boolean(document.activeElement?.closest('.fac-file-editor, .fac-worker-control')) || Boolean(fState.editingAgentId) || hasUnsentAgentDraft;
     if (sideBox && !editingInline && sideBox.dataset.print !== sidePrint) {
       sideBox.innerHTML = sideHtml;
       sideBox.dataset.print = sidePrint;
@@ -1004,7 +1006,7 @@ function renderRunSidePanelHtml(detail) {
           </div>
           ${isControlled ? `
             <div class="fac-worker-control">
-              <textarea id="fac-agent-msg-${esc(a.nodeId)}" rows="2" placeholder="Give ${esc(a.name)} a direct instruction…"></textarea>
+              <textarea id="fac-agent-msg-${esc(a.nodeId)}" data-agent-draft="${esc(a.nodeId)}" rows="2" placeholder="Give ${esc(a.name)} a direct instruction…">${esc(fState.agentDrafts[a.nodeId] || '')}</textarea>
               <div class="fac-worker-control-row">
                 <button class="pill ${isEditing ? 'active' : ''}" type="button" data-act="toggle-edit-agent" data-node="${esc(a.nodeId)}">⚙ Role &amp; harness</button>
                 ${isWorking ? `<button class="pill" type="button" data-act="direct-agent" data-node="${esc(a.nodeId)}" data-steer="1" title="Interrupt and redirect ${esc(a.name)}">Steer ↯</button>` : ''}
@@ -1387,6 +1389,7 @@ async function sendOrchMessage(steer = false) {
     const resp = await h.api(`/api/factory-runs/${enc(runId)}/message`, {
       method: 'POST',
       body: JSON.stringify({ prompt: text, mode, steer }),
+      timeout: 45000,
     });
     if (resp.queued) h.showFeedback('Queued for the Orchestrator — will deliver automatically when this turn finishes.');
     await loadRunDetail(runId, false);
@@ -1616,33 +1619,40 @@ async function onRootClick(e) {
     if (!qa) return;
     btn.disabled = true;
     try {
+      h.showFeedback(`Sending "${qa.label}" to ${agent.name}…`);
       await h.api(`/api/factory-runs/${enc(fState.activeRunId)}/agents/${enc(nid)}/start`, {
         method: 'POST',
         body: JSON.stringify({ message: qa.prompt }),
+        timeout: 45000,
       });
       h.showFeedback(`Sent "${qa.label}" to ${agent.name}.`);
       fState.runDetailV = '';
       await loadRunDetail(fState.activeRunId, false);
-    } catch (err) { h.showFeedback(err.message); btn.disabled = false; }
+    } catch (err) { h.showFeedback(err.message); }
+    finally { btn.disabled = false; }
     return;
   }
   if (act === 'direct-agent' && fState.activeRunId) {
     const nid = btn.dataset.node;
     const steer = btn.dataset.steer === '1';
     const box = $(`#fac-agent-msg-${CSS.escape(nid)}`);
-    const msg = box?.value?.trim() || '';
+    const msg = (box?.value ?? fState.agentDrafts[nid] ?? '').trim();
     if (!msg) { h.showFeedback('Write an instruction for this subagent first.'); box?.focus(); return; }
     btn.disabled = true;
     try {
+      h.showFeedback(steer ? 'Steering subagent…' : 'Sending instruction to subagent…');
       await h.api(`/api/factory-runs/${enc(fState.activeRunId)}/agents/${enc(nid)}/start`, {
         method: 'POST',
         body: JSON.stringify({ message: msg, steer }),
+        timeout: 45000,
       });
+      delete fState.agentDrafts[nid];
       if (box) box.value = '';
       h.showFeedback(steer ? 'Steered subagent.' : 'Instruction sent to subagent.');
       fState.runDetailV = '';
       await loadRunDetail(fState.activeRunId, false);
-    } catch (err) { h.showFeedback(err.message); btn.disabled = false; }
+    } catch (err) { h.showFeedback(err.message); }
+    finally { btn.disabled = false; }
     return;
   }
   if (act === 'stop-agent' && fState.activeRunId) {
@@ -1686,6 +1696,10 @@ async function onRootClick(e) {
 }
 
 function onRootInput(e) {
+  if (e.target.dataset?.agentDraft) {
+    fState.agentDrafts[e.target.dataset.agentDraft] = e.target.value;
+    return;
+  }
   if (fState.mode !== 'studio' || !fState.draft) return;
   if (e.target.id === 'fac-draft-name' || e.target.id === 'fac-insp-name') {
     fState.draft.name = e.target.value;

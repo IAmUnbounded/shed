@@ -1211,7 +1211,7 @@ async function messageFactoryOrchestrator(run, input) {
   Object.assign(task, { factoryRunId: run.id, factoryAgentId: orch.id });
   saveTasks();
   run.orchestratorTaskId = task.id;
-  Object.assign(ag, { taskId: task.id, harness: task.harness, status: 'running', liveState: 'working', updatedAt: new Date().toISOString() });
+  Object.assign(ag, { taskId: task.id, harness: task.harness, status: 'running', liveState: 'working', error: '', updatedAt: new Date().toISOString() });
   run.status = 'running';
   factories.addLog(run.id, { fromNodeId: 'user', fromName: 'You', text: `Messaged ${orch.name}: ${userText.slice(0, 160)}` });
   broadcast('factories', { runId: run.id });

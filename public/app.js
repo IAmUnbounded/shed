@@ -21,7 +21,7 @@ let loadedVersion = document.querySelector('meta[name="shed-version"]')?.content
 // The app's files are kept on the phone by the service worker (sw.js) so it opens without waiting for the tunnel.
 // When the Mac runs a newer Shed, every file is fetched fresh first, all of them, then stored together, then the page
 // reloads, so a reload never mixes old and new files.
-const SHELL_CACHE = 'shed-shell-v3', SHELL_FILES = ['/', '/app.js', '/markdown.js', '/voice.js', '/devices.js', '/factories.js', '/styles.css', '/theme.css', '/logo.svg', '/manifest.webmanifest'];
+const SHELL_CACHE = 'shed-shell-v4', SHELL_FILES = ['/', '/app.js', '/markdown.js', '/voice.js', '/devices.js', '/factories.js', '/styles.css', '/theme.css', '/logo.svg', '/manifest.webmanifest'];
 async function reloadFresh() {
   try {
     if (window.caches) {
@@ -70,7 +70,15 @@ async function api(url, options = {}) {
   return data;
 }
 function symbol(harness) { return `<span class="harness-symbol ${escapeHtml(harness)}">${({codex:'◇',claude:'✳',gemini:'✦',pi:'π',opencode:'◎',antigravity:'▲'})[harness] || '?'}</span>`; }
-function showFeedback(message) { const el = $('#feedback'); el.textContent = message; el.classList.remove('hidden'); setTimeout(() => el.classList.add('hidden'), 6000); }
+let feedbackTimer = null;
+function showFeedback(message) {
+  const el = $('#feedback');
+  if (el) { el.textContent = message; el.classList.remove('hidden'); }
+  const toast = $('#global-toast');
+  if (toast) { toast.textContent = message; toast.classList.remove('hidden'); }
+  clearTimeout(feedbackTimer);
+  feedbackTimer = setTimeout(() => { el?.classList.add('hidden'); toast?.classList.add('hidden'); }, 6000);
+}
 const pairCode = (() => { const match = location.hash.match(/^#pair=([\w-]{10,})$/); if (match) history.replaceState(null, '', location.pathname + location.search); return match?.[1] || ''; })();
 let waitTimer = null;
 function showWaiting(name) {

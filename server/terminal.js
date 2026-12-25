@@ -160,11 +160,11 @@ end run`, [command]);
 
 // Non-blocking versions: AppleScript takes 0.1-0.3 seconds per call, and the synchronous calls above stop the whole
 // server (and every phone request) while they run. Anything on a request path or a timer uses these instead.
-function osascriptAsync(script, args) {
+function osascriptAsync(script, args, timeoutMs = 20000) {
   return new Promise((resolve, reject) => {
     const child = spawn('/usr/bin/osascript', ['-', ...args], { stdio:['pipe', 'pipe', 'pipe'] });
     let out = '', err = '';
-    const timer = setTimeout(() => child.kill(), 15000);
+    const timer = setTimeout(() => child.kill(), timeoutMs);
     child.stdout.on('data', d => { out += d; });
     child.stderr.on('data', d => { err += d; });
     child.on('error', error => { clearTimeout(timer); reject(new Error(`Terminal could not be reached: ${error.message}`)); });
@@ -179,9 +179,9 @@ function osascriptAsync(script, args) {
 }
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-// Terminal is reached through the long-lived helper in terminal-worker.js (~20 ms a read instead of ~150 ms).
-// SHED_TERMINAL_WORKER=0 goes back to one osascript per call. A read that fails in the helper is retried the old way;
-// typing and opening windows are not, since the helper may already have done them before it failed.
+// Background terminal reads use the long-lived helper in terminal-worker.js (~20 ms a read instead of ~150 ms).
+// Opening windows and typing messages always use isolated osascriptAsync calls so a timed-out background read
+// poll can never kill an in-flight open/type with "The Terminal helper stopped.".
 const useWorker = process.env.SHED_TERMINAL_WORKER !== '0';
 export async function readTerminalAsync(tty, maxLines = 400) {
   if (useWorker) {
@@ -204,13 +204,13 @@ export async function typeIntoTerminalAsync(tty, text, { prompt = false, agent =
   const agentName = Array.isArray(agent) ? agent[0] : agent;
   if (agent && !agentInForeground(tty, agent)) throw new Error(`${agentName} is no longer running in that Terminal tab.`);
   const send = async value => {
-    const result = useWorker ? await terminalCall('type', { tty, text:value }) : await osascriptAsync(`${findTab}
+    const result = await osascriptAsync(`${findTab}
 on run argv
   set t to findTab(item 1 of argv)
   if t is missing value then return "missing"
   tell application "Terminal" to do script (item 2 of argv) in t
   return "ok"
-end run`, [tty, value]);
+end run`, [tty, value], 25000);
     if (result !== 'ok') throw new Error('That Terminal tab is no longer open.');
   };
   if (!prompt) return send(text);
@@ -222,12 +222,12 @@ end run`, [tty, value]);
 
 export async function openTerminalAsync(cwd, argv, promptFile) {
   const command = `cd ${shellQuote(cwd)} && ${argv.map(shellQuote).join(' ')}${promptFile ? ` "$(cat ${shellQuote(promptFile)}; rm -f ${shellQuote(promptFile)})"` : ''}`;
-  const tty = useWorker ? await terminalCall('open', { command }) : await osascriptAsync(`on run argv
+  const tty = await osascriptAsync(`on run argv
   tell application "Terminal"
     set t to do script (item 1 of argv)
     return tty of t
   end tell
-end run`, [command]);
+end run`, [command], 25000);
   if (!/^\/dev\/ttys\d+$/.test(tty)) throw new Error('Terminal did not open a new window.');
   return tty;
 }
