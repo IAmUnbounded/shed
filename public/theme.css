@@ -1046,6 +1046,7 @@ img.brand-mark { background: none; image-rendering: pixelated; }
 .detail-drawer.remote-mode .review-bar, .detail-drawer.remote-mode .scripts-bar, .detail-drawer.remote-mode #ship-box, .detail-drawer.remote-mode #pr-line, .detail-drawer.remote-mode [data-diff-scope="checkpoints"] { display: none; }
 
 /* Software Factories: drag-and-drop multi-agent studio, common storage, live squad monitor, Orchestrator chat */
+.factories-launch.active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-dark); }
 .factories-root { min-width: 0; }
 .fac-page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
 .fac-head-actions { padding-bottom: 29px; display: flex; gap: 8px; }

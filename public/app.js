@@ -21,12 +21,22 @@ let loadedVersion = document.querySelector('meta[name="shed-version"]')?.content
 // The app's files are kept on the phone by the service worker (sw.js) so it opens without waiting for the tunnel.
 // When the Mac runs a newer Shed, every file is fetched fresh first, all of them, then stored together, then the page
 // reloads, so a reload never mixes old and new files.
-const SHELL_CACHE = 'shed-shell-v1', SHELL_FILES = ['/', '/app.js', '/markdown.js', '/voice.js', '/devices.js', '/factories.js', '/styles.css', '/theme.css', '/logo.svg', '/manifest.webmanifest'];
+const SHELL_CACHE = 'shed-shell-v2', SHELL_FILES = ['/', '/app.js', '/markdown.js', '/voice.js', '/devices.js', '/factories.js', '/styles.css', '/theme.css', '/logo.svg', '/manifest.webmanifest'];
 async function reloadFresh() {
   try {
     if (window.caches) {
-      const fresh = await Promise.all(SHELL_FILES.map(url => fetch(url, { cache:'no-store' })));
-      if (fresh.every(r => r.ok)) { const cache = await caches.open(SHELL_CACHE); await Promise.all(fresh.map((r, i) => cache.put(SHELL_FILES[i], r))); }
+      const bust = Date.now();
+      const fresh = await Promise.all(SHELL_FILES.map(url => fetch(`${url}?_fresh=${bust}`, { cache:'no-store' })));
+      if (fresh.every(r => r.ok)) {
+        const keys = await caches.keys();
+        await Promise.all(keys.filter(k => k !== SHELL_CACHE).map(k => caches.delete(k)));
+        const cache = await caches.open(SHELL_CACHE);
+        await Promise.all(fresh.map((r, i) => cache.put(SHELL_FILES[i], r)));
+      }
+    }
+    if ('serviceWorker' in navigator) {
+      const reg = await navigator.serviceWorker.getRegistration();
+      await reg?.update?.().catch(() => {});
     }
   } catch { /* The reload below still fetches what the cache can't give. */ }
   location.reload();
@@ -89,7 +99,7 @@ async function showAuth() {
   } catch {}
 }
 function hideAuth() { $('#auth-screen').classList.add('hidden'); }
-function setView(view) { state.view = view; showDevices(view === 'devices'); showFactories(view === 'factories'); if (view === 'settings') { loadRemote(true); loadShareSettings(); prepareShareLink(); loadAutoClose(); loadAutoRoute(); loadBranchSetting(); loadWorktrees(); renderVoiceSettings(); } $('#phone-message').classList.toggle('hidden', view !== 'inbox'); $$('.view').forEach(el => el.classList.toggle('hidden', el.id !== `view-${view}`)); $$('.nav-item').forEach(el => el.classList.toggle('active', el.dataset.view === view)); $('#page-name').textContent = ({ inbox:'Command center', sessions:'Sessions', factories:'Factories', activity:'Activity', devices:'Devices', settings:'Settings' })[view]; const url = new URL(location.href); if (view === 'inbox') url.searchParams.delete('view'); else url.searchParams.set('view', view); history.replaceState(null, '', url); document.querySelector('.sidebar').classList.remove('open'); $('#mobile-scrim').classList.add('hidden'); render(); }
+function setView(view) { state.view = view; showDevices(view === 'devices'); showFactories(view === 'factories'); $('#topbar-factories-btn')?.classList.toggle('active', view === 'factories'); if (view === 'settings') { loadRemote(true); loadShareSettings(); prepareShareLink(); loadAutoClose(); loadAutoRoute(); loadBranchSetting(); loadWorktrees(); renderVoiceSettings(); } $('#phone-message').classList.toggle('hidden', view !== 'inbox'); $$('.view').forEach(el => el.classList.toggle('hidden', el.id !== `view-${view}`)); $$('.nav-item').forEach(el => el.classList.toggle('active', el.dataset.view === view)); $('#page-name').textContent = ({ inbox:'Command center', sessions:'Sessions', factories:'Factories', activity:'Activity', devices:'Devices', settings:'Settings' })[view]; const url = new URL(location.href); if (view === 'inbox') url.searchParams.delete('view'); else url.searchParams.set('view', view); history.replaceState(null, '', url); document.querySelector('.sidebar').classList.remove('open'); $('#mobile-scrim').classList.add('hidden'); render(); }
 function hasHarnessSessions(name) { return state.sessions.some(s => s.harness === name); }
 function renderHarnesses() {
   const names = harnessNames;
@@ -2550,4 +2560,7 @@ initFactories({
   getModels: harness => (modelState.configs[harness]?.models || []).filter(m => m.enabled),
   openSession: (id, terminal = false) => openSession(id).then(() => { if (terminal) showPane('terminal'); }),
 });
+$('#topbar-factories-btn')?.addEventListener('click', () => setView('factories'));
+$('#open-factories-btn')?.addEventListener('click', () => setView('factories'));
+if ('serviceWorker' in navigator) navigator.serviceWorker.getRegistration().then(r => r?.update?.()).catch(() => {});
 updateClock(); setInterval(updateClock, 30000); setInterval(() => { if ($('#auth-screen').classList.contains('hidden')) loadRemoteSessions(); }, 15000); setInterval(() => { if ($('#auth-screen').classList.contains('hidden')) refresh(); }, 5000); setInterval(() => { if ($('#auth-screen').classList.contains('hidden')) refreshHarnessHealth(); }, 30000); init();

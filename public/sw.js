@@ -1,15 +1,24 @@
 // Shed's service worker: shows push notifications and opens the right session or task when one is tapped.
 // It also keeps the app's own files, so the app opens straight from the phone instead of waiting for the tunnel.
 // The page itself (app.js) refreshes all of them together when the Mac runs a newer version; data (/api/) is never cached.
-const SHELL_CACHE = 'shed-shell-v1', SHELL_FILES = ['/', '/app.js', '/markdown.js', '/voice.js', '/devices.js', '/factories.js', '/styles.css', '/theme.css', '/logo.svg', '/manifest.webmanifest'];
+const SHELL_CACHE = 'shed-shell-v2', SHELL_FILES = ['/', '/app.js', '/markdown.js', '/voice.js', '/devices.js', '/factories.js', '/styles.css', '/theme.css', '/logo.svg', '/manifest.webmanifest'];
 self.addEventListener('install', event => {
   self.skipWaiting();
-  event.waitUntil(caches.open(SHELL_CACHE).then(cache => cache.addAll(SHELL_FILES)).catch(() => {}));
+  event.waitUntil((async () => {
+    try {
+      const cache = await caches.open(SHELL_CACHE);
+      const bust = Date.now();
+      await Promise.all(SHELL_FILES.map(async url => {
+        const res = await fetch(`${url}?_fresh=${bust}`, { cache: 'no-store' });
+        if (res.ok) await cache.put(url, res);
+      }));
+    } catch {}
+  })());
 });
 self.addEventListener('fetch', event => {
   const url = new URL(event.request.url);
-  // An update fetches with cache: 'no-store'; those go straight to the Mac.
-  if (event.request.method !== 'GET' || url.origin !== self.location.origin || url.pathname.startsWith('/api/') || ['no-store', 'reload'].includes(event.request.cache)) return;
+  // An update fetches with ?_fresh=... or cache: 'no-store'; those go straight to the Mac (iOS WebKit drops request.cache).
+  if (event.request.method !== 'GET' || url.origin !== self.location.origin || url.pathname.startsWith('/api/') || url.searchParams.has('_fresh') || ['no-store', 'reload'].includes(event.request.cache)) return;
   const key = event.request.mode === 'navigate' ? '/' : url.pathname;
   if (!SHELL_FILES.includes(key)) return;
   event.respondWith(caches.open(SHELL_CACHE).then(async cache => {
@@ -20,7 +29,11 @@ self.addEventListener('fetch', event => {
     return response;
   }));
 });
-self.addEventListener('activate', event => event.waitUntil(self.clients.claim()));
+self.addEventListener('activate', event => event.waitUntil((async () => {
+  const keys = await caches.keys();
+  await Promise.all(keys.filter(k => k !== SHELL_CACHE).map(k => caches.delete(k)));
+  await self.clients.claim();
+})()));
 
 self.addEventListener('push', event => {
   let data = {};
