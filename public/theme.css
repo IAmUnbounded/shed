@@ -1324,8 +1324,19 @@ img.brand-mark { background: none; image-rendering: pixelated; }
 .fac-worker-task { font: 500 11.5px/1.4 var(--sans); color: var(--accent-dark); background: var(--accent-soft); padding: 6px 8px; border-radius: 6px; }
 .fac-worker-out { font: 400 11px/1.4 var(--mono); color: var(--muted); background: #f3f1ea; padding: 6px 8px; border-radius: 6px; }
 .fac-worker-err { font: 400 11px/1.4 var(--mono); color: #a14746; background: #f8e8e6; padding: 6px 8px; border-radius: 6px; }
-.fac-worker-actions { display: flex; align-items: center; gap: 6px; justify-content: flex-end; }
+.fac-worker-actions { display: flex; align-items: center; gap: 6px; justify-content: flex-end; flex-wrap: wrap; }
 .fac-worker-actions small { margin-right: auto; font: 400 10.5px var(--mono); color: var(--quiet); }
+.fac-worker-actions .pill.danger { color: #a14746; }
+.fac-worker-card.is-controlled { border-color: var(--accent); box-shadow: 0 0 0 2px #f2dfd5; }
+.fac-quick-actions { display: flex; flex-wrap: wrap; gap: 5px; }
+.fac-quick-chip { border: 1px solid #dfd8ca; background: #f6f3eb; color: var(--ink); border-radius: 999px; padding: 4px 9px; font: 500 11px var(--sans); cursor: pointer; transition: border-color .12s, background .12s; }
+.fac-quick-chip:hover { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-dark); }
+.fac-worker-control { display: flex; flex-direction: column; gap: 8px; padding-top: 8px; margin-top: 2px; border-top: 1px solid #ece7dc; }
+.fac-worker-control textarea { width: 100%; box-sizing: border-box; border: 1px solid #d7d2c8; border-radius: 7px; padding: 7px 9px; font: 400 12.5px/1.45 var(--sans); color: var(--ink); background: var(--surface); resize: vertical; }
+.fac-worker-control textarea:focus { outline: none; border-color: var(--accent); }
+.fac-worker-control-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.fac-worker-control-row .pill:first-child { margin-right: auto; }
+.fac-worker-edit { display: flex; flex-direction: column; gap: 8px; padding: 9px; border-radius: 8px; background: #f5f2ea; border: 1px solid #e5dfd2; }
 
 .fac-activity-feed { display: flex; flex-direction: column; gap: 8px; }
 .fac-feed-item { padding: 10px 11px; border-radius: 8px; border: 1px solid #e8e4da; background: #fcfbf7; font-size: 12.5px; }

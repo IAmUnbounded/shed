@@ -21,7 +21,7 @@ let loadedVersion = document.querySelector('meta[name="shed-version"]')?.content
 // The app's files are kept on the phone by the service worker (sw.js) so it opens without waiting for the tunnel.
 // When the Mac runs a newer Shed, every file is fetched fresh first, all of them, then stored together, then the page
 // reloads, so a reload never mixes old and new files.
-const SHELL_CACHE = 'shed-shell-v2', SHELL_FILES = ['/', '/app.js', '/markdown.js', '/voice.js', '/devices.js', '/factories.js', '/styles.css', '/theme.css', '/logo.svg', '/manifest.webmanifest'];
+const SHELL_CACHE = 'shed-shell-v3', SHELL_FILES = ['/', '/app.js', '/markdown.js', '/voice.js', '/devices.js', '/factories.js', '/styles.css', '/theme.css', '/logo.svg', '/manifest.webmanifest'];
 async function reloadFresh() {
   try {
     if (window.caches) {

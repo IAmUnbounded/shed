@@ -854,23 +854,31 @@ function syncComparisons() { const list = sessions(); if (comparisons.sync(id =>
 function syncFactories() { const list = sessions(); if (factories.sync(id => tasks.find(t => t.id === id), id => list.find(s => s.id === id))) broadcast('factories', {}); }
 
 async function launchFactoryRun(factory, input) {
+  const standby = Boolean(input.standby);
   const prompt = typeof input.prompt === 'string' ? input.prompt.trim() : '';
-  if (!prompt) throw Object.assign(new Error('Describe the task for this factory first.'), { status: 400 });
+  if (!prompt && !standby) throw Object.assign(new Error('Describe the task for this factory first.'), { status: 400 });
+  const effectivePrompt = prompt || `${factory.name} control room — ready for orchestrator or direct subagent instructions.`;
   const attachmentIds = Array.isArray(input.attachments) ? input.attachments.filter(id => typeof id === 'string' && UPLOAD_ID.test(id)).slice(0, 10) : [];
-  let baseCwd = typeof input.cwd === 'string' && (sessions().some(s => s.cwd === input.cwd) || (input.anyCwd === true && path.isAbsolute(input.cwd) && fs.existsSync(input.cwd))) ? input.cwd : '';
+  const requestedCwd = typeof input.cwd === 'string' && input.cwd.trim() ? input.cwd.trim() : (factory.defaultCwd || '');
+  let baseCwd = requestedCwd && (
+    sessions().some(s => s.cwd === requestedCwd) ||
+    (factory.defaultCwd && requestedCwd === factory.defaultCwd && fs.existsSync(requestedCwd)) ||
+    (input.anyCwd === true && path.isAbsolute(requestedCwd) && fs.existsSync(requestedCwd))
+  ) ? requestedCwd : '';
   if (input.newWorkspace) {
     const name = String(input.newWorkspace).trim();
     if (!/^[a-zA-Z0-9][a-zA-Z0-9 ._-]{0,59}$/.test(name) || name === '.' || name === '..') throw Object.assign(new Error('Workspace names must be 1–60 letters, numbers, spaces, dots, dashes, or underscores.'), { status: 400 });
     baseCwd = path.join(os.homedir(), 'Shed Workspaces', name);
     fs.mkdirSync(baseCwd, { recursive: true });
   }
-  if (!baseCwd) baseCwd = autoWorkspace(`${factory.name} ${prompt}`, false);
+  if (!baseCwd) baseCwd = autoWorkspace(`${factory.name} ${effectivePrompt}`, false);
   let runCwd = baseCwd;
   let branch = '';
   let project = baseCwd;
+  const wantOwnBranch = input.ownBranch !== undefined ? Boolean(input.ownBranch) : factory.ownBranch !== false;
   const isGitRepo = Boolean(await repoRoot(baseCwd).catch(() => null));
-  if (isGitRepo && input.ownBranch !== false && settings.ownBranch !== false) {
-    const wt = await sessionWorktree(baseCwd, `${factory.name} ${prompt}`).catch(() => null);
+  if (isGitRepo && wantOwnBranch && settings.ownBranch !== false) {
+    const wt = await sessionWorktree(baseCwd, `${factory.name} ${effectivePrompt}`).catch(() => null);
     if (wt) { runCwd = wt.path; branch = wt.branch; project = wt.project; }
   }
 
@@ -888,8 +896,8 @@ async function launchFactoryRun(factory, input) {
     harness: n.harness || 'auto',
     model: n.model || '',
     isOrchestrator: n.id === orch.id,
-    status: n.id === orch.id ? 'running' : 'standby',
-    liveState: n.id === orch.id ? 'working' : 'standby',
+    status: !standby && n.id === orch.id ? 'running' : 'standby',
+    liveState: !standby && n.id === orch.id ? 'working' : 'standby',
     taskId: null,
     sessionId: null,
     tty: null,
@@ -903,15 +911,16 @@ async function launchFactoryRun(factory, input) {
     id: runId,
     factoryId: factory.id,
     factoryName: factory.name,
-    title: titleFor(prompt),
-    prompt,
+    title: titleFor(effectivePrompt),
+    prompt: effectivePrompt,
     cwd: runCwd,
     project,
     branch,
     storageDir: '',
     runStorageDir: '',
     skipPermissions: Boolean(input.skipPermissions),
-    status: 'running',
+    standby,
+    status: standby ? 'open' : 'running',
     orchestratorNodeId: orch.id,
     orchestratorSessionId: null,
     orchestratorTaskId: null,
@@ -919,7 +928,7 @@ async function launchFactoryRun(factory, input) {
     edges,
     agents,
     delegations: [],
-    logs: [{ id: `log-${crypto.randomUUID().slice(0, 8)}`, at: now, fromNodeId: orch.id, fromName: orch.name, text: `Started factory "${factory.name}" on ${projectLabel(runCwd)}${branch ? ` (${branch})` : ''}.` }],
+    logs: [{ id: `log-${crypto.randomUUID().slice(0, 8)}`, at: now, fromNodeId: orch.id, fromName: orch.name, text: standby ? `Opened "${factory.name}" control room on ${projectLabel(runCwd)} (all agents ready on standby).` : `Started factory "${factory.name}" on ${projectLabel(runCwd)}${branch ? ` (${branch})` : ''}.` }],
     createdAt: now,
     updatedAt: now,
   };
@@ -928,9 +937,15 @@ async function launchFactoryRun(factory, input) {
   run.storageDir = dirs.storageDir;
   run.runStorageDir = dirs.runStorageDir;
 
+  if (standby) {
+    factories.addRun(run);
+    broadcast('factories', { runId });
+    return run;
+  }
+
   const orchPrompt = buildOrchestratorPrompt({ factory, run, shedCli });
   const planned = await planTask({
-    prompt: `[${factory.name}] ${prompt}`,
+    prompt: `[${factory.name}] ${effectivePrompt}`,
     agentPrompt: orchPrompt,
     harness: orch.harness || 'auto',
     model: orch.model || '',
@@ -970,7 +985,7 @@ async function launchFactoryRun(factory, input) {
   return run;
 }
 
-async function delegateFactoryAgent(run, { to, message, from = '', fromNode = null, pid = 0 }) {
+async function delegateFactoryAgent(run, { to, message, from = '', fromNode = null, fromUser = false, steer = false, pid = 0 }) {
   const cleanMsg = String(message || '').trim();
   if (!cleanMsg) throw Object.assign(new Error('Provide instructions or a message to delegate.'), { status: 400 });
   const targetNode = findFactoryAgent(run, to);
@@ -978,8 +993,12 @@ async function delegateFactoryAgent(run, { to, message, from = '', fromNode = nu
     const names = (run.nodes || []).map(n => `${n.id} (${n.name} · ${n.role})`).join(', ');
     throw Object.assign(new Error(`No agent "${to}" in this factory. Available: ${names}`), { status: 404 });
   }
+  if (fromUser && targetNode.id === run.orchestratorNodeId) {
+    const { value } = await messageFactoryOrchestrator(run, { prompt: cleanMsg, steer });
+    return { delegation: null, task: value.task || null, agent: run.agents[targetNode.id] };
+  }
 
-  let sender = fromNode || (from ? findFactoryAgent(run, from) : null);
+  let sender = fromUser ? { id: 'user', name: 'You', role: 'Owner' } : (fromNode || (from ? findFactoryAgent(run, from) : null));
   if (!sender && pid) {
     const caller = callerSession(Number(pid));
     if (caller) {
@@ -988,7 +1007,7 @@ async function delegateFactoryAgent(run, { to, message, from = '', fromNode = nu
     }
   }
   if (!sender) sender = run.nodes.find(n => n.id === run.orchestratorNodeId) || run.nodes[0];
-  if (sender && targetNode.id === sender.id) throw Object.assign(new Error('An agent cannot delegate to itself.'), { status: 409 });
+  if (!fromUser && sender && targetNode.id === sender.id) throw Object.assign(new Error('An agent cannot delegate to itself.'), { status: 409 });
 
   const factory = factories.get(run.factoryId) || { id: run.factoryId, name: run.factoryName, nodes: run.nodes, edges: run.edges };
   const ag = run.agents[targetNode.id] || (run.agents[targetNode.id] = {
@@ -998,8 +1017,11 @@ async function delegateFactoryAgent(run, { to, message, from = '', fromNode = nu
 
   const liveList = sessions(true);
   const existingSession = ag.sessionId ? liveList.find(s => s.id === ag.sessionId) : null;
+  if (steer && existingSession && (existingSession.liveState === 'working' || ag.status === 'running')) {
+    await stopFactoryAgent(run, targetNode.id, { silentLog: true });
+  }
   const isFollowup = Boolean(existingSession);
-  const workerPrompt = buildWorkerPrompt({ factory, run, node: targetNode, fromAgent: sender, message: cleanMsg, shedCli, isFollowup });
+  const workerPrompt = buildWorkerPrompt({ factory, run, node: targetNode, fromAgent: sender, message: steer ? steerPrompt(cleanMsg) : cleanMsg, shedCli, isFollowup });
 
   const planned = await planTask({
     prompt: `[${run.factoryName} · ${targetNode.name}] ${cleanMsg}`,
@@ -1047,9 +1069,79 @@ async function delegateFactoryAgent(run, { to, message, from = '', fromNode = nu
     updatedAt: now,
   });
   run.status = 'running';
+  if (fromUser) factories.addLog(run.id, { fromNodeId: 'user', fromName: 'You', text: `${steer ? 'Steered' : 'Directed'} ${targetNode.name}: ${cleanMsg.slice(0, 160)}` });
   factories.addDelegation(run.id, delegation);
   broadcast('factories', { runId: run.id });
   return { delegation, task, agent: ag };
+}
+
+async function stopFactoryAgent(run, nodeId, { silentLog = false } = {}) {
+  const node = findFactoryAgent(run, nodeId);
+  if (!node) throw Object.assign(new Error('Agent not found in this factory run.'), { status: 404 });
+  const ag = run.agents?.[node.id];
+  if (!ag) return { stopped: false };
+  const list = sessions(true);
+  const session = ag.sessionId ? list.find(s => s.id === ag.sessionId) : null;
+  const target = session ? endTarget(session) : null;
+  let stopped = false;
+  if (target) { await endAgent(target).catch(() => {}); stopped = true; }
+  if (ag.taskId && active.has(ag.taskId)) {
+    const task = tasks.find(t => t.id === ag.taskId);
+    if (task) updateTask(task, { status: 'cancelling' });
+    active.get(ag.taskId)?.kill('SIGTERM');
+    stopped = true;
+  }
+  if (ag.sessionId) cancelSessionTasks(ag.sessionId, `Stopped ${node.name} from Factory Control.`);
+  ag.status = 'cancelled';
+  ag.liveState = 'history';
+  ag.updatedAt = new Date().toISOString();
+  for (const del of run.delegations || []) {
+    if (del.toNodeId === node.id && del.status === 'running') {
+      del.status = 'cancelled';
+      del.error = `Stopped ${node.name} from Factory Control.`;
+      del.finishedAt = ag.updatedAt;
+    }
+  }
+  if (!silentLog) factories.addLog(run.id, { fromNodeId: 'user', fromName: 'You', text: `Stopped ${node.name}.` });
+  factories.saveRuns();
+  syncFactories();
+  broadcast('factories', { runId: run.id });
+  broadcast('sessions', {});
+  return { stopped };
+}
+
+function updateFactoryRunAgent(run, nodeId, input) {
+  const node = findFactoryAgent(run, nodeId);
+  if (!node) throw Object.assign(new Error('Agent not found in this factory run.'), { status: 404 });
+  const ag = run.agents?.[node.id];
+  if (typeof input.name === 'string' && input.name.trim()) node.name = input.name.trim().slice(0, 60);
+  if (typeof input.role === 'string' && input.role.trim()) node.role = input.role.trim().slice(0, 48);
+  if (typeof input.harness === 'string') {
+    const hVal = input.harness.trim().toLowerCase();
+    if (hVal === 'auto' || harnesses.includes(hVal)) node.harness = hVal;
+  }
+  if (typeof input.model === 'string') node.model = input.model.trim().slice(0, 100);
+  if (typeof input.instructions === 'string') node.instructions = input.instructions.trim().slice(0, 8000);
+  if (input.skipPermissions !== undefined) node.skipPermissions = Boolean(input.skipPermissions);
+  if (ag) {
+    ag.name = node.name;
+    ag.role = node.role;
+    if (!ag.sessionId) ag.harness = node.harness;
+    ag.model = node.model;
+    ag.updatedAt = new Date().toISOString();
+  }
+  if (input.saveToBlueprint !== false) {
+    const bp = factories.get(run.factoryId);
+    const bpNode = bp?.nodes?.find(n => n.id === node.id);
+    if (bp && bpNode) {
+      Object.assign(bpNode, { name: node.name, role: node.role, harness: node.harness, model: node.model, instructions: node.instructions, skipPermissions: node.skipPermissions });
+      factories.update(bp.id, bp);
+    }
+  }
+  factories.addLog(run.id, { fromNodeId: 'user', fromName: 'You', text: `Updated ${node.name} settings (${node.role} · ${node.harness}).` });
+  factories.saveRuns();
+  broadcast('factories', { runId: run.id });
+  return node;
 }
 
 async function messageFactoryOrchestrator(run, input) {
@@ -2311,8 +2403,30 @@ const server = http.createServer(async (req, res) => {
       const input = await body(req, PROMPT_BODY);
       const msg = String(input.message || '').trim() || `Stand up for this factory run. Read TASK.md and BOARD.md in ${run.runStorageDir} and report readiness to the orchestrator.`;
       try {
-        const { delegation } = await delegateFactoryAgent(run, { to: facRunStartAgent[2], message: msg });
+        const { delegation } = await delegateFactoryAgent(run, { to: facRunStartAgent[2], message: msg, fromUser: true, steer: Boolean(input.steer) });
         return send(res, 201, { delegation, run: runSummary(run) });
+      } catch (error) {
+        return send(res, error.status || 400, { error: error.message });
+      }
+    }
+    const facRunStopAgent = pathname.match(/^\/api\/factory-runs\/([\w-]{1,40})\/agents\/([\w-]{1,40})\/stop$/);
+    if (facRunStopAgent && req.method === 'POST') {
+      const run = factories.getRun(facRunStopAgent[1]);
+      if (!run) return send(res, 404, { error:'Factory run not found.' });
+      try {
+        const result = await stopFactoryAgent(run, facRunStopAgent[2]);
+        return send(res, 200, { ok: true, ...result, run: runSummary(run) });
+      } catch (error) {
+        return send(res, error.status || 400, { error: error.message });
+      }
+    }
+    const facRunPatchAgent = pathname.match(/^\/api\/factory-runs\/([\w-]{1,40})\/agents\/([\w-]{1,40})$/);
+    if (facRunPatchAgent && (req.method === 'PATCH' || req.method === 'POST')) {
+      const run = factories.getRun(facRunPatchAgent[1]);
+      if (!run) return send(res, 404, { error:'Factory run not found.' });
+      try {
+        const node = updateFactoryRunAgent(run, facRunPatchAgent[2], await body(req));
+        return send(res, 200, { ok: true, node, run: runSummary(run) });
       } catch (error) {
         return send(res, error.status || 400, { error: error.message });
       }

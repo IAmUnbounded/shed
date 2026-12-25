@@ -374,6 +374,37 @@ test('end-to-end: create factory, manage common storage, run multi-agent delegat
     assert.ok(detail2.json.storage.run.files.some(f => f.path === 'TASK.md'));
     assert.ok(!detail2.json.storage.run.files.some(f => f.path === 'artifacts/API_REPORT.md'));
 
+    // 5b. Standby control room + direct subagent control (PATCH config, direct start, stop)
+    const standbyRes = await req(`/api/factories/${facId}/run`, {
+      method: 'POST',
+      body: JSON.stringify({ prompt: 'Control room test', cwd: project, ownBranch: false, standby: true }),
+    });
+    assert.equal(standbyRes.status, 201, standbyRes.text);
+    const sRunId = standbyRes.json.run.id;
+    assert.equal(standbyRes.json.run.status, 'open');
+
+    const patchRes = await req(`/api/factory-runs/${sRunId}/agents/n-back`, {
+      method: 'PATCH',
+      body: JSON.stringify({ instructions: 'Focus on health endpoints and metrics.' }),
+    });
+    assert.equal(patchRes.status, 200);
+    assert.equal(patchRes.json.node.instructions, 'Focus on health endpoints and metrics.');
+
+    const directRes = await req(`/api/factory-runs/${sRunId}/agents/n-back/start`, {
+      method: 'POST',
+      body: JSON.stringify({ message: 'Direct command from user to backend' }),
+    });
+    assert.equal(directRes.status, 201, directRes.text);
+    assert.equal(directRes.json.delegation.fromName, 'You');
+
+    await waitFor(async () => {
+      const r = await req(`/api/factory-runs/${sRunId}`);
+      return r.json?.run?.delegations?.[0]?.status === 'completed';
+    }, 8000);
+
+    const stopAg = await req(`/api/factory-runs/${sRunId}/agents/n-back/stop`, { method: 'POST' });
+    assert.equal(stopAg.status, 200);
+
     // 6. Verify bootstrap includes factoryRuns and static factories.js is served
     const boot = await req('/api/bootstrap');
     assert.equal(boot.status, 200);

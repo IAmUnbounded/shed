@@ -32,6 +32,8 @@ const fState = {
   runSideTab: 'squad', // 'squad' | 'storage' | 'activity'
   runStorageScope: 'run', // 'run' | 'shared'
   runOpenFile: null, // { scope, path, content, editable, dirty, isNew }
+  controlledAgentId: null, // subagent card expanded for direct instructions
+  editingAgentId: null, // subagent card showing inline role/harness/instructions editor
   pendingOrchMsgs: [], // optimistic user messages sent to orchestrator
   sendingOrch: false,
 
@@ -88,6 +90,7 @@ export function initFactories(helpers) {
   // Run launcher dialog
   $('#factory-run-close')?.addEventListener('click', () => $('#factory-run-dialog').close());
   $('#factory-run-cancel')?.addEventListener('click', () => $('#factory-run-dialog').close());
+  $('#factory-run-standby')?.addEventListener('click', () => launchFromDialog(true));
   $('#factory-run-dialog')?.addEventListener('click', e => { if (e.target === $('#factory-run-dialog')) $('#factory-run-dialog').close(); });
   $('#factory-run-project')?.addEventListener('change', () => {
     $('#factory-run-new-ws-wrap')?.classList.toggle('hidden', $('#factory-run-project').value !== '__new__');
@@ -413,6 +416,8 @@ function openStudio(factory = null, initialTab = 'agent') {
       id: factory.id,
       name: factory.name,
       description: factory.description || '',
+      defaultCwd: factory.defaultCwd || '',
+      ownBranch: factory.ownBranch !== false,
       nodes: structuredClone(factory.nodes || []),
       edges: structuredClone(factory.edges || []),
       dirty: false,
@@ -426,6 +431,8 @@ function openStudio(factory = null, initialTab = 'agent') {
       id: null,
       name: 'New Software Factory',
       description: '',
+      defaultCwd: '',
+      ownBranch: true,
       nodes: [{
         id: orchId,
         name: orch.name,
@@ -608,6 +615,8 @@ function renderStudioInspector() {
       <div class="fac-insp-section">
         <label class="fac-field"><span>FACTORY NAME</span><input type="text" id="fac-insp-name" value="${esc(fState.draft.name)}" maxlength="80"></label>
         <label class="fac-field"><span>DESCRIPTION</span><textarea id="fac-insp-desc" rows="3" maxlength="400" placeholder="What kind of tasks is this factory built for?">${esc(fState.draft.description || '')}</textarea></label>
+        <label class="fac-field"><span>DEFAULT PROJECT FOLDER (OPTIONAL)</span><input type="text" id="fac-insp-cwd" value="${esc(fState.draft.defaultCwd || '')}" maxlength="400" placeholder="/Users/.../Shed Workspaces/my-project"></label>
+        <label class="fac-check-row"><input type="checkbox" id="fac-insp-branch" ${fState.draft.ownBranch !== false ? 'checked' : ''}> Create isolated git branch per run (uncheck for live stateful repos)</label>
         <div class="fac-insp-stats">
           <div><strong>${fState.draft.nodes.length}</strong><small>Agents</small></div>
           <div><strong>${fState.draft.edges.length}</strong><small>Connections</small></div>
@@ -844,9 +853,9 @@ function renderRunView(silent = false) {
     }
     const sideBox = $('#fac-run-side-body');
     const sidePrint = h.fingerprint(sideHtml);
-    // Avoid clobbering active inline storage editor typing
-    const editingFile = fState.runSideTab === 'storage' && Boolean(fState.runOpenFile) && document.activeElement?.closest('.fac-file-editor');
-    if (sideBox && !editingFile && sideBox.dataset.print !== sidePrint) {
+    // Avoid clobbering active inline storage editor or subagent control typing
+    const editingInline = Boolean(document.activeElement?.closest('.fac-file-editor, .fac-worker-control'));
+    if (sideBox && !editingInline && sideBox.dataset.print !== sidePrint) {
       sideBox.innerHTML = sideHtml;
       sideBox.dataset.print = sidePrint;
     }
@@ -958,18 +967,23 @@ function renderRunSidePanelHtml(detail) {
     }).join('')}</div>`;
   }
 
-  // Default: Squad tab
+  // Default: Squad tab — live monitor + direct per-subagent control
   const activeDels = new Map();
   for (const d of run.delegations || []) {
     if (d.status === 'running' && !activeDels.has(d.toNodeId)) activeDels.set(d.toNodeId, d);
   }
+  const allHarnesses = ['auto', ...Object.keys(h.harnessNames)];
   return `
     <div class="fac-squad-list">
       ${(run.agents || []).map(a => {
         const m = AGENT_STATUS_META[a.liveState] || AGENT_STATUS_META.standby;
         const standby = a.liveState === 'standby' && a.status === 'standby';
+        const isWorking = a.liveState === 'working' || a.status === 'running' || a.liveState === 'asking';
         const activeDel = activeDels.get(a.nodeId);
-        return `<div class="fac-worker-card ${a.isOrchestrator ? 'is-orch' : ''} ${standby ? 'is-standby' : m.mood}">
+        const isControlled = fState.controlledAgentId === a.nodeId;
+        const isEditing = fState.editingAgentId === a.nodeId;
+        const models = a.harness && a.harness !== 'auto' ? h.getModels(a.harness) : [];
+        return `<div class="fac-worker-card ${a.isOrchestrator ? 'is-orch' : ''} ${standby ? 'is-standby' : m.mood} ${isControlled ? 'is-controlled' : ''}" data-worker-card="${esc(a.nodeId)}">
           <div class="fac-worker-head">
             <span class="fac-worker-sprite">${h.agentSvg(effectiveSpriteHarness(a.harness), standby ? 'open' : m.mood)}</span>
             <div class="fac-worker-info">
@@ -978,14 +992,50 @@ function renderRunSidePanelHtml(detail) {
             </div>
             <span class="fac-status-pill ${standby ? 'standby' : m.mood}"><i></i>${esc(m.label)}</span>
           </div>
-          ${activeDel ? `<div class="fac-worker-task">↳ ${esc(activeDel.message.slice(0, 140))}</div>` : a.output ? `<div class="fac-worker-out">${esc(a.output.replace(/\s+/g, ' ').slice(0, 160))}</div>` : ''}
+          ${activeDel ? `<div class="fac-worker-task">↳ ${esc(activeDel.message.slice(0, 160))}</div>` : a.output ? `<div class="fac-worker-out">${esc(a.output.replace(/\s+/g, ' ').slice(0, 180))}</div>` : ''}
           ${a.error ? `<div class="fac-worker-err">${esc(a.error.slice(0, 160))}</div>` : ''}
+          ${a.quickActions?.length ? `<div class="fac-quick-actions">${a.quickActions.map((qa, qi) => `<button class="fac-quick-chip" type="button" data-act="quick-agent" data-node="${esc(a.nodeId)}" data-qidx="${qi}" title="${esc(qa.prompt)}">▶ ${esc(qa.label)}</button>`).join('')}</div>` : ''}
           <div class="fac-worker-actions">
-            ${a.delegationCount ? `<small>${a.delegationCount} task${a.delegationCount === 1 ? '' : 's'}</small>` : '<small>Read-only monitor</small>'}
+            <small>${a.delegationCount ? `${a.delegationCount} task${a.delegationCount === 1 ? '' : 's'}` : standby ? 'Standby' : 'Active'}</small>
+            <button class="pill ${isControlled ? 'active' : ''}" type="button" data-act="toggle-control" data-node="${esc(a.nodeId)}">${isControlled ? 'Close' : 'Control ▾'}</button>
+            ${isWorking ? `<button class="pill danger" type="button" data-act="stop-agent" data-node="${esc(a.nodeId)}" title="Stop only ${esc(a.name)}">Stop</button>` : ''}
             ${a.sessionId ? `<button class="pill" type="button" data-act="inspect-agent" data-session="${esc(a.sessionId)}">Inspect ↗</button>` : ''}
             ${a.liveState === 'asking' && a.sessionId ? `<button class="send-button" type="button" data-act="inspect-agent" data-session="${esc(a.sessionId)}" data-terminal="1">Approve ↗</button>` : ''}
-            ${!a.isOrchestrator && standby ? `<button class="pill" type="button" data-act="wake-agent" data-node="${esc(a.nodeId)}" title="Start this worker now">Wake</button>` : ''}
           </div>
+          ${isControlled ? `
+            <div class="fac-worker-control">
+              <textarea id="fac-agent-msg-${esc(a.nodeId)}" rows="2" placeholder="Give ${esc(a.name)} a direct instruction…"></textarea>
+              <div class="fac-worker-control-row">
+                <button class="pill ${isEditing ? 'active' : ''}" type="button" data-act="toggle-edit-agent" data-node="${esc(a.nodeId)}">⚙ Role &amp; harness</button>
+                ${isWorking ? `<button class="pill" type="button" data-act="direct-agent" data-node="${esc(a.nodeId)}" data-steer="1" title="Interrupt and redirect ${esc(a.name)}">Steer ↯</button>` : ''}
+                <button class="send-button" type="button" data-act="direct-agent" data-node="${esc(a.nodeId)}">Send to ${esc(a.name)} ↗</button>
+              </div>
+              ${isEditing ? `
+                <div class="fac-worker-edit">
+                  <div class="fac-field-row">
+                    <label class="fac-field"><span>HARNESS</span>
+                      <select id="fac-edit-harness-${esc(a.nodeId)}">
+                        ${allHarnesses.map(id => `<option value="${esc(id)}" ${a.harness === id ? 'selected' : ''}>${esc(harnessLabel(id))}</option>`).join('')}
+                      </select>
+                    </label>
+                    <label class="fac-field"><span>MODEL</span>
+                      <select id="fac-edit-model-${esc(a.nodeId)}">
+                        <option value="">Default / Laya chooses</option>
+                        ${models.map(mo => `<option value="${esc(mo.id)}" ${a.model === mo.id ? 'selected' : ''}>${esc(mo.label || mo.id)}</option>`).join('')}
+                      </select>
+                    </label>
+                  </div>
+                  <label class="fac-check-row"><input type="checkbox" id="fac-edit-skip-${esc(a.nodeId)}" ${a.skipPermissions ? 'checked' : ''}> Skip permissions for ${esc(a.name)}</label>
+                  <label class="fac-field"><span>ROLE INSTRUCTIONS</span>
+                    <textarea id="fac-edit-instr-${esc(a.nodeId)}" rows="4">${esc(a.instructions || '')}</textarea>
+                  </label>
+                  <div class="fac-worker-control-row">
+                    <button class="send-button" type="button" data-act="save-agent-config" data-node="${esc(a.nodeId)}">Save agent settings</button>
+                  </div>
+                </div>
+              ` : ''}
+            </div>
+          ` : ''}
         </div>`;
       }).join('')}
     </div>`;
@@ -1226,6 +1276,8 @@ async function saveDraft() {
   const payload = {
     name: fState.draft.name,
     description: fState.draft.description,
+    defaultCwd: fState.draft.defaultCwd || '',
+    ownBranch: fState.draft.ownBranch !== false,
     nodes: fState.draft.nodes,
     edges: fState.draft.edges,
   };
@@ -1253,10 +1305,21 @@ function openLaunchDialog(factoryId) {
   $('#factory-run-title').textContent = `Run "${fac.name}"`;
   $('#factory-run-lead').textContent = fac.description || 'Assign a task and project folder for this factory.';
   $('#factory-run-roster').innerHTML = (fac.nodes || []).map(n => `<span class="fac-role-chip ${n.isOrchestrator ? 'is-orch' : ''}">${n.isOrchestrator ? '★ ' : ''}${esc(n.name)} <small>${esc(n.role)} · ${esc(n.harness === 'auto' ? 'auto' : n.harness)}</small></span>`).join('');
-  // Mirror project options from Command Center
+  // Mirror project options from Command Center, plus factory's pinned defaultCwd if configured
   const projSrc = $('#project-select');
   const projDst = $('#factory-run-project');
-  if (projSrc && projDst) projDst.innerHTML = projSrc.innerHTML;
+  if (projSrc && projDst) {
+    projDst.innerHTML = projSrc.innerHTML;
+    if (fac.defaultCwd) {
+      if (![...projDst.options].some(o => o.value === fac.defaultCwd)) {
+        const opt = document.createElement('option');
+        opt.value = fac.defaultCwd;
+        opt.textContent = `★ ${h.projectName(fac.defaultCwd)} (factory default)`;
+        projDst.insertBefore(opt, projDst.options[0] || null);
+      }
+      projDst.value = fac.defaultCwd;
+    }
+  }
   $('#factory-run-new-ws-wrap')?.classList.add('hidden');
   $('#factory-run-new-ws').value = '';
   $('#factory-run-prompt').value = '';
@@ -1268,10 +1331,14 @@ function openLaunchDialog(factoryId) {
 
 async function onLaunchSubmit(e) {
   e.preventDefault();
+  return launchFromDialog(false);
+}
+
+async function launchFromDialog(standby = false) {
   const facId = fState.launchFactoryId;
   const prompt = $('#factory-run-prompt').value.trim();
-  if (!prompt) { h.showFeedback('Describe what this factory should work on.'); return; }
-  const btn = $('#factory-run-submit');
+  if (!prompt && !standby) { h.showFeedback('Describe what this factory should work on (or click Open Control Room).'); return; }
+  const btn = standby ? $('#factory-run-standby') : $('#factory-run-submit');
   btn.disabled = true;
   try {
     const selectedProject = $('#factory-run-project').value;
@@ -1279,10 +1346,11 @@ async function onLaunchSubmit(e) {
       method: 'POST',
       body: JSON.stringify({
         prompt,
+        standby,
         cwd: selectedProject === '__new__' ? '' : selectedProject,
         newWorkspace: selectedProject === '__new__' ? $('#factory-run-new-ws').value.trim() : '',
         skipPermissions: $('#factory-run-skip').checked,
-        startAllWorkers: $('#factory-run-prewarm').checked,
+        startAllWorkers: standby ? false : $('#factory-run-prewarm').checked,
       }),
       timeout: 30000,
     });
@@ -1292,6 +1360,8 @@ async function onLaunchSubmit(e) {
     fState.runDetailV = '';
     fState.runSideTab = 'squad';
     fState.runOpenFile = null;
+    fState.controlledAgentId = null;
+    fState.editingAgentId = null;
     fState.pendingOrchMsgs = [];
     await loadRunDetail(data.run.id, false);
   } catch (err) {
@@ -1524,6 +1594,87 @@ async function onRootClick(e) {
     if (sid) h.openSession(sid, btn.dataset.terminal === '1');
     return;
   }
+  if (act === 'toggle-control') {
+    const nid = btn.dataset.node;
+    fState.controlledAgentId = fState.controlledAgentId === nid ? null : nid;
+    if (fState.controlledAgentId !== nid) fState.editingAgentId = null;
+    renderRunView(true);
+    if (fState.controlledAgentId) setTimeout(() => $(`#fac-agent-msg-${CSS.escape(nid)}`)?.focus(), 30);
+    return;
+  }
+  if (act === 'toggle-edit-agent') {
+    const nid = btn.dataset.node;
+    fState.editingAgentId = fState.editingAgentId === nid ? null : nid;
+    renderRunView(true);
+    return;
+  }
+  if (act === 'quick-agent' && fState.activeRunId) {
+    const nid = btn.dataset.node;
+    const qidx = Number(btn.dataset.qidx);
+    const agent = (fState.runDetail?.run?.agents || []).find(a => a.nodeId === nid);
+    const qa = agent?.quickActions?.[qidx];
+    if (!qa) return;
+    btn.disabled = true;
+    try {
+      await h.api(`/api/factory-runs/${enc(fState.activeRunId)}/agents/${enc(nid)}/start`, {
+        method: 'POST',
+        body: JSON.stringify({ message: qa.prompt }),
+      });
+      h.showFeedback(`Sent "${qa.label}" to ${agent.name}.`);
+      fState.runDetailV = '';
+      await loadRunDetail(fState.activeRunId, false);
+    } catch (err) { h.showFeedback(err.message); btn.disabled = false; }
+    return;
+  }
+  if (act === 'direct-agent' && fState.activeRunId) {
+    const nid = btn.dataset.node;
+    const steer = btn.dataset.steer === '1';
+    const box = $(`#fac-agent-msg-${CSS.escape(nid)}`);
+    const msg = box?.value?.trim() || '';
+    if (!msg) { h.showFeedback('Write an instruction for this subagent first.'); box?.focus(); return; }
+    btn.disabled = true;
+    try {
+      await h.api(`/api/factory-runs/${enc(fState.activeRunId)}/agents/${enc(nid)}/start`, {
+        method: 'POST',
+        body: JSON.stringify({ message: msg, steer }),
+      });
+      if (box) box.value = '';
+      h.showFeedback(steer ? 'Steered subagent.' : 'Instruction sent to subagent.');
+      fState.runDetailV = '';
+      await loadRunDetail(fState.activeRunId, false);
+    } catch (err) { h.showFeedback(err.message); btn.disabled = false; }
+    return;
+  }
+  if (act === 'stop-agent' && fState.activeRunId) {
+    const nid = btn.dataset.node;
+    btn.disabled = true;
+    try {
+      await h.api(`/api/factory-runs/${enc(fState.activeRunId)}/agents/${enc(nid)}/stop`, { method: 'POST' });
+      h.showFeedback('Subagent stopped.');
+      fState.runDetailV = '';
+      await loadRunDetail(fState.activeRunId, false);
+    } catch (err) { h.showFeedback(err.message); btn.disabled = false; }
+    return;
+  }
+  if (act === 'save-agent-config' && fState.activeRunId) {
+    const nid = btn.dataset.node;
+    const harness = $(`#fac-edit-harness-${CSS.escape(nid)}`)?.value || 'auto';
+    const model = $(`#fac-edit-model-${CSS.escape(nid)}`)?.value || '';
+    const skipPermissions = Boolean($(`#fac-edit-skip-${CSS.escape(nid)}`)?.checked);
+    const instructions = $(`#fac-edit-instr-${CSS.escape(nid)}`)?.value ?? '';
+    btn.disabled = true;
+    try {
+      await h.api(`/api/factory-runs/${enc(fState.activeRunId)}/agents/${enc(nid)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ harness, model, skipPermissions, instructions, saveToBlueprint: true }),
+      });
+      fState.editingAgentId = null;
+      fState.runDetailV = '';
+      await loadRunDetail(fState.activeRunId, false);
+      h.showFeedback('Saved subagent settings.');
+    } catch (err) { h.showFeedback(err.message); btn.disabled = false; }
+    return;
+  }
   if (act === 'wake-agent' && fState.activeRunId) {
     btn.disabled = true;
     try {
@@ -1544,6 +1695,7 @@ function onRootInput(e) {
     return;
   }
   if (e.target.id === 'fac-insp-desc') { fState.draft.description = e.target.value; markDirty(); return; }
+  if (e.target.id === 'fac-insp-cwd') { fState.draft.defaultCwd = e.target.value; markDirty(); return; }
   if (e.target.id === 'fac-edge-label' && fState.selectedEdgeId) {
     const edge = fState.draft.edges.find(ed => ed.id === fState.selectedEdgeId);
     if (edge) { edge.label = e.target.value; markDirty(); renderCanvasWires(); }
@@ -1566,6 +1718,11 @@ function onRootInput(e) {
 }
 
 function onRootChange(e) {
+  if (fState.mode === 'studio' && fState.draft && e.target.id === 'fac-insp-branch') {
+    fState.draft.ownBranch = e.target.checked;
+    markDirty();
+    return;
+  }
   if (fState.mode !== 'studio' || !fState.draft) return;
   if (e.target.id === 'fac-studio-tpl' && e.target.value) {
     const key = e.target.value;
@@ -1611,5 +1768,11 @@ function onRootKeydown(e) {
   if (e.target.id === 'fac-orch-input' && e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
     e.preventDefault();
     sendOrchMessage(false);
+    return;
+  }
+  if (e.target.id?.startsWith('fac-agent-msg-') && e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    const nid = e.target.id.slice('fac-agent-msg-'.length);
+    document.querySelector(`[data-act="direct-agent"][data-node="${CSS.escape(nid)}"]:not([data-steer])`)?.click();
   }
 }

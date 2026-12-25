@@ -223,6 +223,12 @@ export function normalizeBlueprint(input, existing = null) {
     const nodeName = String(n?.name || role).trim().slice(0, 60) || role;
     const model = String(n?.model || '').trim().slice(0, 100);
     const instructions = String(n?.instructions || '').trim().slice(0, 8000);
+    const quickActions = Array.isArray(n?.quickActions)
+      ? n.quickActions
+          .filter(q => q && typeof q.label === 'string' && typeof q.prompt === 'string' && q.label.trim() && q.prompt.trim())
+          .slice(0, 6)
+          .map(q => ({ label: q.label.trim().slice(0, 48), prompt: q.prompt.trim().slice(0, 2000) }))
+      : [];
     return {
       id,
       name: nodeName,
@@ -230,6 +236,7 @@ export function normalizeBlueprint(input, existing = null) {
       harness,
       model,
       instructions,
+      ...(quickActions.length ? { quickActions } : {}),
       isOrchestrator: Boolean(n?.isOrchestrator),
       skipPermissions: Boolean(n?.skipPermissions),
       x: clampCoord(n?.x, 80 + (index % 3) * 240),
@@ -261,11 +268,16 @@ export function normalizeBlueprint(input, existing = null) {
     });
   }
 
+  const defaultCwdRaw = String(input?.defaultCwd ?? existing?.defaultCwd ?? '').trim().slice(0, 400);
+  const defaultCwd = defaultCwdRaw && path.isAbsolute(defaultCwdRaw) ? defaultCwdRaw : '';
+  const ownBranch = input?.ownBranch !== undefined ? Boolean(input.ownBranch) : existing?.ownBranch !== undefined ? Boolean(existing.ownBranch) : true;
   const now = new Date().toISOString();
   return {
     id: existing?.id || `fac-${crypto.randomUUID().slice(0, 8)}`,
     name,
     description,
+    defaultCwd,
+    ownBranch,
     nodes,
     edges,
     createdAt: existing?.createdAt || now,
@@ -466,6 +478,8 @@ export function factoryStore(dataDir, factoriesDir) {
       const copy = normalizeBlueprint({
         name: `${orig.name} (Copy)`.slice(0, 80),
         description: orig.description,
+        defaultCwd: orig.defaultCwd || '',
+        ownBranch: orig.ownBranch !== false,
         nodes: orig.nodes.map(n => ({ ...n })),
         edges: orig.edges.map(e => ({ ...e })),
       });
@@ -709,10 +723,11 @@ export function factoryStore(dataDir, factoriesDir) {
           }
         }
 
+        const anyTaskStarted = (run.nodes || []).some(n => Boolean(run.agents?.[n.id]?.taskId || run.agents?.[n.id]?.sessionId));
         const nextRunStatus = run.status === 'stopped' && !anyWorking && !anyAsking ? 'stopped'
           : anyAsking ? 'asking'
           : anyWorking ? 'running'
-          : orchOpen ? 'open'
+          : orchOpen || (!anyTaskStarted && run.standby) ? 'open'
           : orchFailed ? 'failed'
           : 'completed';
 
@@ -749,6 +764,8 @@ export function factorySummary(factory, store) {
     id: factory.id,
     name: factory.name,
     description: factory.description || '',
+    defaultCwd: factory.defaultCwd || '',
+    ownBranch: factory.ownBranch !== false,
     nodes: factory.nodes || [],
     edges: factory.edges || [],
     storageCount: files.length,
@@ -769,6 +786,9 @@ export function runSummary(run) {
       role: n.role,
       harness: ag.harness || n.harness,
       model: ag.model || n.model || '',
+      instructions: n.instructions || '',
+      skipPermissions: Boolean(n.skipPermissions),
+      ...(n.quickActions?.length ? { quickActions: n.quickActions } : {}),
       isOrchestrator: Boolean(n.isOrchestrator),
       status: ag.status || 'standby',
       liveState: ag.liveState || 'standby',
