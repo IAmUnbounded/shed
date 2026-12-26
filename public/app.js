@@ -17,7 +17,7 @@ const $ = selector => document.querySelector(selector);
 const $$ = selector => [...document.querySelectorAll(selector)];
 const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 const relative = date => { const diff = Math.max(0, Date.now() - Date.parse(date)); const m = Math.floor(diff / 60000); return m < 1 ? 'now' : m < 60 ? `${m}m ago` : m < 1440 ? `${Math.floor(m / 60)}h ago` : m < 10080 ? `${Math.floor(m / 1440)}d ago` : new Date(date).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }); };
-const projectName = cwd => cwd ? cwd.split('/').filter(Boolean).pop() : 'Unknown project';
+const projectName = cwd => cwd ? cwd.split(/^[A-Za-z]:\\/.test(cwd) ? /[\\/]/ : '/').filter(Boolean).pop() : 'Unknown project';
 // When the Mac starts serving a newer Shed, reload, unless something is being typed (then offer a Reload button).
 let loadedVersion = document.querySelector('meta[name="shed-version"]')?.content || '', updatePending = false;
 // The app's files are kept on the phone by the service worker (sw.js) so it opens without waiting for the tunnel.
@@ -421,15 +421,44 @@ function agentCard(session, index) {
 }
 // Sessions on your other devices (from their Shed, through /api/mesh), shown with this Mac's in every list.
 const allSessions = () => [...state.sessions, ...(state.remoteSessions || [])];
+// Which device's sessions the Command center and Sessions page show: '' is all, 'self' is this Mac, else a peer's name.
+const DEVICE_PICK = 'shed-device-pick';
+state.peers = [];
+state.deviceFilter = (() => { try { return localStorage.getItem(DEVICE_PICK) || ''; } catch { return ''; } })();
+const onPickedDevice = s => !state.deviceFilter || (state.deviceFilter === 'self' ? !s.device : s.device === state.deviceFilter);
+function renderDevicePicks() {
+  const pick = state.deviceFilter, names = state.peers.map(p => p.name);
+  if (pick && pick !== 'self' && !names.includes(pick)) names.push(pick); // chosen before, and off or still loading
+  const other = Boolean(pick) && pick !== 'self';
+  const count = (test, scope) => allSessions().filter(s => test(s) && !s.hidden && (scope === 'sessions' || s.liveState !== 'history')).length;
+  for (const box of $$('.device-picks')) {
+    const chip = (value, text, test) => `<button class="pill ${pick === value ? 'active' : ''}" type="button" data-device-pick="${escapeHtml(value)}" aria-pressed="${pick === value}">${escapeHtml(text)} <span>${count(test, box.dataset.scope)}</span></button>`;
+    const html = names.length ? chip('', 'All devices', () => true) + chip('self', state.device || 'This Mac', s => !s.device) + names.map(n => chip(n, n, s => s.device === n)).join('') : '';
+    if (box.dataset.html !== html) { box.innerHTML = html; box.dataset.html = html; }
+    box.classList.toggle('hidden', !html);
+  }
+  $('#view-inbox').classList.toggle('other-device', other);
+  $('#phone-message-input').placeholder = other ? `Message Shed on ${state.device || 'this Mac'}…` : 'Message Shed…';
+}
+document.addEventListener('click', e => {
+  const chip = e.target.closest('[data-device-pick]');
+  if (!chip) return;
+  state.deviceFilter = chip.dataset.devicePick; state.sessionLimit = 60;
+  if (state.deviceFilter) state.showCleared = false;
+  try { localStorage.setItem(DEVICE_PICK, state.deviceFilter); } catch { /* Private mode: kept until the page closes. */ }
+  render();
+});
 async function loadRemoteSessions() {
   if (document.hidden || state.remoteLoading) return;
   state.remoteLoading = true;
   try {
     const mesh = await api('/api/mesh', { timeout:20000 });
     const peers = (mesh.peers || []).filter(p => p.shed && p.online !== false);
+    const peersChanged = JSON.stringify(peers.map(p => p.name)) !== JSON.stringify(state.peers.map(p => p.name));
+    state.peers = peers;
     const lists = await Promise.all(peers.map(p => api(`/api/mesh/d/${encodeURIComponent(p.name)}/sessions`, { timeout:20000 }).then(r => (r.sessions || []).map(x => ({ ...x, id:`${p.name}:${x.id}`, remoteId:x.id, device:p.name, remote:true }))).catch(() => (state.remoteSessions || []).filter(x => x.device === p.name))));
     const next = lists.flat();
-    if (JSON.stringify(next) !== JSON.stringify(state.remoteSessions || [])) { state.remoteSessions = next; render(); }
+    if (JSON.stringify(next) !== JSON.stringify(state.remoteSessions || []) || peersChanged) { state.remoteSessions = next; render(); }
   } catch { /* Devices off or Tailscale down: keep what was shown. */ }
   finally { state.remoteLoading = false; }
 }
@@ -437,15 +466,19 @@ function render() {
   const shown = allSessions().filter(s => !s.hidden);
   $('#nav-session-count').textContent = shown.length;
   const urgency = s => ({ asking:0, working:1 })[s.liveState] ?? 2;
-  const live = allSessions().filter(s => s.liveState !== 'history').sort((a,b) => urgency(a) - urgency(b) || Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+  renderDevicePicks();
+  const live = allSessions().filter(s => s.liveState !== 'history' && onPickedDevice(s)).sort((a,b) => urgency(a) - urgency(b) || Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
   $('#active-count').textContent = live.length;
-  const desk = live.length ? live.map(agentCard).join('') : `<div class="agent-empty">${agentSvg('pi', 'open')}<div><strong>No agents at their desks</strong><p>Start a session from the sidebar's + and it will show up here.</p></div></div>`;
+  const picked = state.deviceFilter && state.deviceFilter !== 'self' ? state.deviceFilter : '';
+  const idle = !picked ? "Start a session from the sidebar's + and it will show up here."
+    : state.peers.some(p => p.name === picked) ? `Nothing is open on ${picked} right now.` : `${picked} cannot be reached right now.`;
+  const desk = live.length ? live.map(agentCard).join('') : `<div class="agent-empty">${agentSvg('pi', 'open')}<div><strong>No agents at their desks</strong><p>${escapeHtml(idle)}</p></div></div>`;
   const deskPrint = fingerprint(desk);
   if ($('#active-sessions').dataset.print !== deskPrint) { $('#active-sessions').innerHTML = desk; $('#active-sessions').dataset.print = deskPrint; } // rebuilding every refresh would restart the animations
   renderComparisons();
   renderInboxFactories();
   renderTalk();
-  $('#recent-sessions').innerHTML = shown.filter(s => s.liveState === 'history').slice(0,6).map(sessionRow).join('') || '<div class="table-empty">No previous desktop sessions found yet.</div>';
+  $('#recent-sessions').innerHTML = shown.filter(s => s.liveState === 'history' && onPickedDevice(s)).sort((a,b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)).slice(0, state.deviceFilter ? 20 : 6).map(sessionRow).join('') || '<div class="table-empty">No previous desktop sessions found yet.</div>';
   // The Sessions and Activity lists are long; build them only while they are on screen.
   if (state.view !== 'sessions') { if ($('#all-sessions').firstChild) $('#all-sessions').replaceChildren(); }
   else renderSessionList();
@@ -463,7 +496,7 @@ function renderCleanup() {
   bar.innerHTML = state.showCleared
     ? `<span>${cleared.length} cleared session${cleared.length === 1 ? '' : 's'}. Open one to put it back.</span>${cleared.length ? '<button class="pill" type="button" data-cleanup="restore">Put all back</button>' : ''}<button class="pill" type="button" data-cleanup="back">Back to sessions</button>`
     : `${clutter.length ? `<span><b>${clutter.length} look${clutter.length === 1 ? 's' : ''} like clutter:</b> ${counts.map(([reason, n]) => `${n} ${CLUTTER_WORDS[reason]}`).join(', ')}.</span><button class="pill" type="button" data-cleanup="clear">Clear ${clutter.length}</button>` : ''}${cleared.length ? `<button class="text-action" type="button" data-cleanup="show">Show cleared (${cleared.length})</button>` : ''}`;
-  bar.classList.toggle('hidden', !bar.innerHTML);
+  bar.classList.toggle('hidden', !bar.innerHTML || Boolean(state.deviceFilter && state.deviceFilter !== 'self')); // clearing is for this Mac's sessions
   bar.classList.toggle('link-only', !state.showCleared && !clutter.length);
 }
 async function hideSessions(ids, hidden) {
@@ -484,7 +517,7 @@ $('#session-search').addEventListener('input', () => { state.sessionLimit = 60; 
 function renderSessionList() {
   const query = $('#session-search').value.trim().toLowerCase();
   renderCleanup();
-  const filtered = allSessions().filter(s => Boolean(s.hidden) === Boolean(state.showCleared) && (state.filter === 'all' || (state.filter === 'live' ? s.liveState !== 'history' : s.harness === state.filter)) && (!query || `${s.title} ${s.lastPrompt} ${s.cwd} ${s.harness}`.toLowerCase().includes(query)))
+  const filtered = allSessions().filter(s => onPickedDevice(s) && Boolean(s.hidden) === Boolean(state.showCleared) && (state.filter === 'all' || (state.filter === 'live' ? s.liveState !== 'history' : s.harness === state.filter)) && (!query || `${s.title} ${s.lastPrompt} ${s.cwd} ${s.harness}`.toLowerCase().includes(query)))
     .sort((a,b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
   $('#session-results').textContent = `${filtered.length} session${filtered.length === 1 ? '' : 's'}`;
  $('#all-sessions').innerHTML = (filtered.slice(0, state.sessionLimit).map(sessionRow).join('') || '<div class="table-empty">No sessions match this search.</div>') + (filtered.length > state.sessionLimit ? `<button class="pill show-more" id="show-more-sessions" type="button">Show ${Math.min(60, filtered.length - state.sessionLimit)} more of ${filtered.length - state.sessionLimit}</button>` : '');

@@ -1493,3 +1493,10 @@ button.fac-team-who { cursor: pointer; }
   .mesh-sessions { max-height: 60vh; }
 }
 @media (max-width: 385px) { .factories-launch span + span { display: none; } }
+
+/* Pick one device's sessions (Command center and Sessions) */
+.device-picks { display: flex; gap: 8px; margin: 0 0 14px; overflow-x: auto; scrollbar-width: none; }
+.device-picks::-webkit-scrollbar { display: none; }
+.device-picks .pill { flex: none; white-space: nowrap; padding: 7px 12px; font-size: 12px; }
+.device-picks .pill span { margin-left: 5px; font: 500 10px var(--mono); opacity: .7; }
+.other-device #inbox-factories, .other-device #compare-strip, .other-device #session-talk { display: none; }

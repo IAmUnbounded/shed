@@ -20,6 +20,7 @@ Plain Node (ES modules, no build step, no framework). Three dependencies.
 
 ## Current state
 - Factories: Team tab with device, harness, model and skip permissions per agent; same controls in the Run dialog and on live agents.
+- Command center and Sessions have a device picker (All, this Mac, each other device running Shed). It only filters what is shown; a new session started there still runs on this Mac.
 - Skip permissions is offered everywhere an agent is started.
 - Branch `wip/launch-teaser-video` (local only) holds an unfinished launch teaser; its renders are in `video/out/shed-launch-teaser` (ignored by git).
 - Not tried yet: Gemini `--yolo` and OpenCode `--auto` from Shed (neither was signed in on 2026-12-26).
