@@ -22,11 +22,13 @@ Plain Node (ES modules, no build step, no framework). Three dependencies.
 - Factories: Team tab with device, harness, model and skip permissions per agent; same controls in the Run dialog and on live agents.
 - Skip permissions is offered everywhere an agent is started.
 - Branch `wip/launch-teaser-video` (local only) holds an unfinished launch teaser; its renders are in `video/out/shed-launch-teaser` (ignored by git).
+- Not tried yet: Gemini `--yolo` and OpenCode `--auto` from Shed (neither was signed in on 2026-12-26).
 
 ## Next steps
 - Update the Shed agent on the Windows laptop, so factory agents there can be stopped from the Mac.
 
 ## Gotchas
+- Codex stops at "Hooks need review" when its hooks change, even with skip permissions. The agent looks stuck until someone answers in its Terminal window.
 - `~/harness-router-web` is the only real copy. Folders under `~/Shed Workspaces/branches` are git worktrees Shed makes per session; their `node_modules` is a symlink to the main one.
 - Data (tasks, settings, factories) is in `.jev-data/` of the main folder and ignored by git.
 - A follow-up typed into an open terminal keeps that terminal's permissions; new ones need a restart of the agent.
