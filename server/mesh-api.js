@@ -63,7 +63,7 @@ export function createMesh(ctx) {
     if (!peer) throw err(`There is no device called "${name}" on your tailnet. Run \`shed devices\` to see them.`, 404);
     if (!peer.online) throw err(`${peer.name} is offline.`, 409);
     const info = await hello(peer);
-    return { ...peer, shed:Boolean(info && !info.refused && info.shed), home:info?.home || '', refused:info?.refused || '' };
+    return { ...peer, shed:Boolean(info && !info.refused && info.shed), home:info?.home || '', harnesses:info?.harnesses || [], refused:info?.refused || '' };
   }
   async function requireShed(name) {
     const device = await resolve(name);
@@ -90,7 +90,7 @@ export function createMesh(ctx) {
       agentPrompt:typeof input.agentPrompt === 'string' && input.agentPrompt.trim() ? input.agentPrompt : undefined,
       sessionId:typeof input.sessionId === 'string' ? input.sessionId : undefined,
       harness:typeof input.harness === 'string' ? input.harness : 'auto', model:typeof input.model === 'string' ? input.model : '',
-      mode:input.mode === 'plan' ? 'plan' : 'build', followup:'stay', skipPermissions:Boolean(input.skipPermissions),
+      mode:input.mode === 'plan' ? 'plan' : 'build', followup:'stay', ...(input.skipPermissions !== undefined ? { skipPermissions:Boolean(input.skipPermissions) } : {}), // left out: this device's own default
       newSession:!input.sessionId, ownBranch:input.ownBranch !== false, queueIfBusy:true,
     };
     if (typeof input.cwd === 'string' && input.cwd.trim() && !input.sessionId) {
@@ -168,7 +168,7 @@ export function createMesh(ctx) {
   // Claude sessions move for real: the transcript goes to the other device and `claude --resume` picks it up there.
   // Other harnesses keep their sessions in local databases, so the other device starts a new session that reads the
   // old transcript first.
-  async function handoffPush({ sessionId, device, prompt = '', bringFolder = false, harness = '' }) {
+  async function handoffPush({ sessionId, device, prompt = '', bringFolder = false, harness = '', skipPermissions }) {
     const session = ctx.sessions(true).find(s => s.id === sessionId);
     if (!session) throw err('Session not found.', 404);
     if (!session.file || !fs.existsSync(session.file)) throw err('Shed cannot find this session\'s transcript, so it cannot move it.', 409);
@@ -185,7 +185,7 @@ export function createMesh(ctx) {
     const message = prompt.trim() || 'Continue where you left off. Start with one line on where things stand.';
     if (session.harness === 'claude' && session.nativeId) {
       const imported = await peerRequest(target, `/mesh/v1/sessions/import?${q({ harness:'claude', id:session.nativeId, cwd:toCwd, fromCwd:session.cwd, from:net.self.name })}`, { method:'PUT', stream:fs.createReadStream(session.file), timeout:120000 });
-      const started = await peerRequest(target, '/mesh/v1/tasks', { method:'POST', json:{ sessionId:imported.sessionId, prompt:message, agentPrompt:`${note}\n\n${message}` }, timeout:60000 });
+      const started = await peerRequest(target, '/mesh/v1/tasks', { method:'POST', json:{ sessionId:imported.sessionId, prompt:message, agentPrompt:`${note}\n\n${message}`, skipPermissions }, timeout:60000 });
       return { device:target.name, sessionId:imported.sessionId, task:started.task ? { id:started.task.id } : null, queued:Boolean(started.queued), folder, cwd:toCwd, resumed:true };
     }
     const sent = await pushLocal(session.file, target, '~/Shed Inbox/handoffs', { onExists:'rename' });
@@ -195,7 +195,7 @@ export function createMesh(ctx) {
       `Its full transcript is at ${sent.path} (one JSON object per line). Read it first for the context, decisions and open work.`,
       `What to do now: ${message}`,
     ].join('\n\n');
-    const started = await peerRequest(target, '/mesh/v1/tasks', { method:'POST', json:{ prompt:`⇄ Continued from ${net.self.name}: ${message}`, agentPrompt, cwd:toCwd || undefined, harness:harness || (ready.includes(session.harness) ? session.harness : 'auto'), ownBranch:false }, timeout:60000 });
+    const started = await peerRequest(target, '/mesh/v1/tasks', { method:'POST', json:{ prompt:`⇄ Continued from ${net.self.name}: ${message}`, agentPrompt, cwd:toCwd || undefined, harness:harness || (ready.includes(session.harness) ? session.harness : 'auto'), ownBranch:false, skipPermissions }, timeout:60000 });
     return { device:target.name, task:started.task ? { id:started.task.id } : null, folder, cwd:toCwd, resumed:false, transcript:sent.path };
   }
   async function importSession(req, query, fromDevice) {
@@ -353,6 +353,8 @@ export function createMesh(ctx) {
       if (p.startsWith('/mesh/v1/sessions/') && req.method === 'GET') return json(res, 200, localSession(decodeURIComponent(p.slice('/mesh/v1/sessions/'.length))));
       if (p === '/mesh/v1/sessions/import' && req.method === 'PUT') return json(res, 201, await importSession(req, url.searchParams, peer.name));
       if (p === '/mesh/v1/tasks' && req.method === 'POST') return json(res, 201, await localTask(await readJson(req), peer.name));
+      const stop = p.match(/^\/mesh\/v1\/tasks\/([\w-]{1,60})\/cancel$/);
+      if (stop && req.method === 'POST') { const { status, value } = await ctx.cancelTask(stop[1]); return json(res, status, value); }
       if (p.startsWith('/mesh/v1/tasks/') && req.method === 'GET') return json(res, 200, localTaskGet(p.slice('/mesh/v1/tasks/'.length)));
       if (p === '/mesh/v1/ask' && req.method === 'POST') return json(res, 201, await acceptAsk(await readJson(req), peer.name));
       if (p === '/mesh/v1/run' && req.method === 'POST') return json(res, 201, await acceptRun(await readJson(req), peer.name));
@@ -465,7 +467,7 @@ export function createMesh(ctx) {
       }
       if (pathname === '/api/mesh/handoff' && req.method === 'POST') {
         const from = await resolve(input.from || '');
-        const payload = { sessionId:input.sessionId, device:input.to, prompt:String(input.prompt || ''), bringFolder:Boolean(input.bringFolder) };
+        const payload = { sessionId:input.sessionId, device:input.to, prompt:String(input.prompt || ''), bringFolder:Boolean(input.bringFolder), ...(input.skipPermissions !== undefined ? { skipPermissions:Boolean(input.skipPermissions) } : {}) };
         return send(res, 201, from.self ? await handoffPush(payload) : await peerRequest(await requireShed(input.from), '/mesh/v1/handoff', { method:'POST', json:payload, timeout:30 * 60 * 1000 }));
       }
       if (pathname === '/api/mesh/transfer' && req.method === 'POST') return send(res, 201, await transfer({ from:input.from, to:input.to, move:Boolean(input.move) }));
@@ -540,5 +542,5 @@ export function createMesh(ctx) {
     } catch (error) { return send(res, error.status && error.status < 600 ? error.status : 400, { error:error.message || 'Failed.' }); }
   }
 
-  return { start, devices, resolve, proxySession, uiRoute, agentRoute, forwardAsk, forwardExchange, splitDevice, transfer, handoffPush, runPipe, listener, peerRoute, ensureListening };
+  return { start, devices, resolve, requireShed, pushLocal, proxySession, uiRoute, agentRoute, forwardAsk, forwardExchange, splitDevice, transfer, handoffPush, runPipe, listener, peerRoute, ensureListening };
 }

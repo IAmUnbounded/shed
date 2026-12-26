@@ -110,13 +110,13 @@ echo '{"event":"result","result":{"conversation_id":"aaaa1111-2222-3333-4444-555
     let res = await fetch(`${base}/api/default-skip`, { headers: auth });
     assert.equal(res.status, 200);
     let data = await res.json();
-    assert.deepEqual(data.prefs, { antigravity: false, claude: false, codex: false });
+    assert.deepEqual(data.prefs, { antigravity: false, claude: false, codex: false, gemini: false, opencode: false });
 
     // Enable antigravity default skip
     res = await fetch(`${base}/api/default-skip`, { method: 'POST', headers: auth, body: JSON.stringify({ antigravity: true }) });
     assert.equal(res.status, 200);
     data = await res.json();
-    assert.deepEqual(data.prefs, { antigravity: true, claude: false, codex: false });
+    assert.deepEqual(data.prefs, { antigravity: true, claude: false, codex: false, gemini: false, opencode: false });
 
     // Exposed in /api/me
     const me = await (await fetch(`${base}/api/me`, { headers: auth })).json();

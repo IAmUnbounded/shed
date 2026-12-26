@@ -390,6 +390,21 @@ test('end-to-end: create factory, manage common storage, run multi-agent delegat
     assert.equal(patchRes.status, 200);
     assert.equal(patchRes.json.node.instructions, 'Focus on health endpoints and metrics.');
 
+    // Setup can be changed mid-run: a harness change is kept, "skip for everyone" can be undone for one agent.
+    const setup = await req(`/api/factory-runs/${sRunId}/agents/n-back`, { method: 'PATCH', body: JSON.stringify({ skipPermissions: true, model: 'gpt-x' }) });
+    const setupAgent = setup.json.run.agents.find(a => a.nodeId === 'n-back');
+    assert.deepEqual([setupAgent.skipPermissions, setupAgent.setup.model, setupAgent.device], [true, 'gpt-x', '']);
+    await req(`/api/factory-runs/${sRunId}/agents/n-back`, { method: 'PATCH', body: JSON.stringify({ skipPermissions: false, model: '' }) });
+
+    // Per-agent choices in the launch dialog apply to the run, and are remembered only when asked.
+    const picked = body => req(`/api/factories/${facId}/run`, { method: 'POST', body: JSON.stringify({ prompt: 'Setup', cwd: project, ownBranch: false, standby: true, agents: { 'n-back': { harness: 'claude', model: 'opus', skipPermissions: true, device: 'laptop' } }, ...body }) });
+    const saved = async () => (await req(`/api/factories/${facId}`)).json.factory.nodes.find(n => n.id === 'n-back');
+    const once = (await picked({})).json.run.agents.find(a => a.nodeId === 'n-back');
+    assert.deepEqual([once.setup.harness, once.setup.model, once.skipPermissions, once.device], ['claude', 'opus', true, 'laptop']);
+    assert.equal((await saved()).harness, 'codex');
+    await picked({ saveAgents: true });
+    assert.deepEqual([(await saved()).harness, (await saved()).device], ['claude', 'laptop']);
+
     const directRes = await req(`/api/factory-runs/${sRunId}/agents/n-back/start`, {
       method: 'POST',
       body: JSON.stringify({ message: 'Direct command from user to backend' }),

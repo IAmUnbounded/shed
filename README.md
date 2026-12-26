@@ -80,13 +80,19 @@ Claude Code and Codex tasks run in a visible Terminal window on the Mac, not in 
 
 - **Session already open in Terminal:** the follow-up is typed into that tab. It runs with that session's own model and permissions, and Claude queues it if it is busy.
 - **Session not open:** a new Terminal window runs `claude --resume` with the selected model. A new Claude session opens a new window the same way.
-- **Permissions:** new windows use Claude's normal permissions, so Claude asks before editing files, running commands or using the web. Tick **Skip permissions** to start them with `--dangerously-skip-permissions` instead.
+- **Permissions:** the **Skip permissions** option is on every place that starts an agent: new sessions, follow-ups, compare, reviews, factories, and sessions on other devices. Gemini gets `--yolo` and OpenCode `--auto`; Pi never asks. New windows use Claude's normal permissions, so Claude asks before editing files, running commands or using the web. Tick **Skip permissions** to start them with `--dangerously-skip-permissions` instead.
 - **Terminal view:** the session drawer's **Terminal** tab shows that terminal's screen, updated every 2 seconds. Its input box types into the terminal, for example `1` to approve a permission prompt.
 
 - **Codex:** a session not open anywhere resumes in a new window with `codex resume <id> --no-alt-screen` (so the Terminal view can read its output); a session open in the Codex desktop app still takes messages through `codex queue`. **Skip permissions** maps to `--dangerously-bypass-approvals-and-sandbox`.
 - **Safety:** Shed only types into a window while the agent is that window's foreground program, and checks again before pressing Return. If the agent has exited, the half-typed line is cleared instead of being run by the shell, and the follow-up resumes in a new window.
 
 Tasks follow the session transcript and finish when Claude goes idle or Codex records the turn as complete. The first time the background service controls Terminal, macOS asks on the Mac for permission (System Settings → Privacy & Security → Automation). Set `LAYA_HEADLESS_CLAUDE=1` or `LAYA_HEADLESS_CODEX=1` to go back to headless `claude -p` or `codex exec` runs.
+
+## Factories
+
+A factory is a team of agents you can reuse. On the **Factories** page, **Set up** lists the team, one row per agent, with its **device**, **harness**, **model** and **skip permissions**. The **Everyone** row sets all of them at once. The same rows are in the **Run** dialog, and under **Setup** on each agent of a live run. The **Map** tab shows who hands work to whom.
+
+An agent can run on any device on your tailnet that runs Shed. The lead always runs on this Mac, because it directs the others from here. An agent on another device works in the project folder at the same place in that device's home folder; if there is none, Shed copies the project there (without `node_modules` and similar folders). Its code changes stay on that device. The factory's shared storage is copied there before each assignment, and what the agent changed in it is copied back when it finishes.
 
 ## Devices on your tailnet
 

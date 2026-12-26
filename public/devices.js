@@ -126,7 +126,7 @@ async function startSession(e) {
   const button = e.submitter || $('#mesh-new button[type=submit]');
   button.disabled = true;
   try {
-    const res = await h.api(`/api/mesh/d/${enc(ui.device)}/tasks`, { method:'POST', body:JSON.stringify({ prompt, harness:$('#mesh-new-harness').value, cwd:$('#mesh-new-cwd').value.trim() || undefined }), timeout:70000 });
+    const res = await h.api(`/api/mesh/d/${enc(ui.device)}/tasks`, { method:'POST', body:JSON.stringify({ prompt, harness:$('#mesh-new-harness').value, ...($('#mesh-new-skip').checked ? { skipPermissions:true } : {}), cwd:$('#mesh-new-cwd').value.trim() || undefined }), timeout:70000 });
     $('#mesh-new-prompt').value = '';
     h.showFeedback(res.queued ? `Queued on ${ui.device}.` : `Started on ${ui.device}. It opens in a Terminal window there.`);
     if (res.task) watchTask(ui.device, res.task.id);
@@ -166,12 +166,12 @@ function renderConversation() {
   box.classList.remove('hidden');
   const body = ui.messages.slice(-30).map(m => `<div class="message ${esc(m.role)}"><div class="message-label">${m.role === 'user' ? 'YOU' : esc(String(s.harness).toUpperCase())}${m.at ? ` · ${esc(h.relative(m.at))}` : ''}</div>${m.role === 'user' ? `<div class="message-body">${esc(m.text)}</div>` : `<div class="message-body md">${h.renderMarkdown(m.text)}</div>`}</div>`).join('') || '<p class="settings-note">No messages yet.</p>';
   const html = `<div class="mesh-panel-head"><h4>${h.symbol(s.harness)} ${esc(s.title)}</h4><button class="pill" type="button" data-act="close-session">Close</button></div><div class="drawer-path">${esc(ui.device)} · ${esc(s.cwd || '')}${stateLabel(s) ? ` · ${esc(stateLabel(s))}` : ''}</div><div class="mesh-messages">${body}</div>
-    <form class="mesh-reply" data-form="reply"><textarea rows="2" placeholder="Message this session on ${esc(ui.device)}…"></textarea><button class="send-button" type="submit">Send ↗</button></form>`;
+    <form class="mesh-reply" data-form="reply"><textarea rows="2" placeholder="Message this session on ${esc(ui.device)}…"></textarea><label class="skip-permissions" title="Used when Shed has to start or resume the agent. One already open in a terminal keeps its own permissions."><input type="checkbox" name="skip"> Skip permissions</label><button class="send-button" type="submit">Send ↗</button></form>`;
   if (box.dataset.html !== html) {
-    const draft = box.querySelector('textarea')?.value || '';
+    const draft = box.querySelector('textarea')?.value || '', skip = Boolean(box.querySelector('[name=skip]')?.checked);
     const list = box.querySelector('.mesh-messages'), atBottom = !list || list.scrollHeight - list.scrollTop - list.clientHeight < 40;
     box.innerHTML = html; box.dataset.html = html;
-    box.querySelector('textarea').value = draft;
+    box.querySelector('textarea').value = draft; box.querySelector('[name=skip]').checked = skip;
     const fresh = box.querySelector('.mesh-messages'); if (atBottom) fresh.scrollTop = fresh.scrollHeight;
   }
 }
@@ -180,7 +180,7 @@ async function reply(form) {
   if (!text || !ui.session) return;
   const button = form.querySelector('button'); button.disabled = true;
   try {
-    const res = await h.api(`/api/mesh/d/${enc(ui.device)}/tasks`, { method:'POST', body:JSON.stringify({ prompt:text, sessionId:ui.session.id }), timeout:70000 });
+    const res = await h.api(`/api/mesh/d/${enc(ui.device)}/tasks`, { method:'POST', body:JSON.stringify({ prompt:text, sessionId:ui.session.id, ...(form.querySelector('[name=skip]').checked ? { skipPermissions:true } : {}) }), timeout:70000 });
     form.querySelector('textarea').value = '';
     h.showFeedback(res.queued ? 'Queued: it is still working on the last message.' : `Sent to ${ui.device}.`);
     setTimeout(loadConversation, 1500);
@@ -198,7 +198,7 @@ function moveDialog(id) {
   box.innerHTML = `<div class="mesh-panel-head"><h4>Continue on ${esc(to)}</h4><button class="pill" type="button" data-act="close-session">Cancel</button></div>
     <p>${h.symbol(s.harness)} <b>${esc(s.title)}</b> moves from ${esc(ui.device)} to ${esc(to)}. ${s.harness === 'claude' ? 'Its transcript is copied there and the session resumes in a Terminal window on that device, with its full history.' : `${esc(h.harnessNames[s.harness] || s.harness)} keeps sessions in its own database, so ${esc(to)} starts a new session that reads this one's transcript first.`} The session on ${esc(ui.device)} is left as it is.</p>
     <form data-form="move" data-id="${esc(id)}" data-to="${esc(to)}"><label class="remote-field"><span>FIRST MESSAGE THERE (OPTIONAL)</span><textarea rows="2" placeholder="Continue where you left off."></textarea></label>
-    <div class="notify-prefs"><label><input type="checkbox" name="folder"> Bring the project folder too (${esc(h.projectName(s.cwd))}, without node_modules and similar)</label></div>
+    <div class="notify-prefs"><label><input type="checkbox" name="folder"> Bring the project folder too (${esc(h.projectName(s.cwd))}, without node_modules and similar)</label><label title="It edits files, runs commands and uses the web there without asking"><input type="checkbox" name="skip"> Skip permissions there</label></div>
     <button class="send-button" type="submit">Move and continue on ${esc(to)} ↗</button></form><p class="settings-note" data-move-result></p>`;
   box.scrollIntoView({ block:'nearest', behavior:'smooth' });
 }
@@ -206,7 +206,7 @@ async function move(form) {
   const button = form.querySelector('button[type=submit]'), result = form.parentElement.querySelector('[data-move-result]');
   button.disabled = true; note(result, form.querySelector('[name=folder]').checked ? 'Sending the folder and the session… large folders take a while.' : 'Moving the session…');
   try {
-    const res = await h.api('/api/mesh/handoff', { method:'POST', body:JSON.stringify({ sessionId:form.dataset.id, from:ui.device, to:form.dataset.to, prompt:form.querySelector('textarea').value.trim(), bringFolder:form.querySelector('[name=folder]').checked }), timeout:30 * 60 * 1000 });
+    const res = await h.api('/api/mesh/handoff', { method:'POST', body:JSON.stringify({ sessionId:form.dataset.id, from:ui.device, to:form.dataset.to, prompt:form.querySelector('textarea').value.trim(), bringFolder:form.querySelector('[name=folder]').checked, ...(form.querySelector('[name=skip]').checked ? { skipPermissions:true } : {}) }), timeout:30 * 60 * 1000 });
     note(result, `${res.resumed ? 'Resumed' : 'Continued'} on ${res.device}${res.cwd ? ` in ${res.cwd}` : ''}.${res.folder ? ' The project folder went with it.' : ''}`);
     const target = form.dataset.to;
     setTimeout(() => { selectDevice(target); if (res.sessionId) setTimeout(() => openSession(res.sessionId), 1500); else if (res.task) watchTask(target, res.task.id); }, 1200);

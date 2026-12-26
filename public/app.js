@@ -10,6 +10,8 @@ state.sessionLimit = 60;
 // A 32-bit FNV-1a fingerprint: enough to tell "same HTML as last time" without storing the HTML a second time.
 function fingerprint(text) { let h = 0x811c9dc5; for (let i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 0x01000193); } return `${h >>> 0}:${text.length}`; }
 const harnessNames = { codex:'Codex', claude:'Claude Code', gemini:'Gemini', pi:'Pi', opencode:'OpenCode', antigravity:'Antigravity' };
+// Harnesses with a flag that turns approval prompts off. Pi never asks, so it needs none.
+const SKIPPABLE = ['antigravity', 'claude', 'codex', 'gemini', 'opencode'];
 const modelState = { configs:{}, draft:null };
 const $ = selector => document.querySelector(selector);
 const $$ = selector => [...document.querySelectorAll(selector)];
@@ -852,22 +854,25 @@ const DEFAULT_SKIP_HARNESSES = [
   ['antigravity', 'Antigravity (agy) — always pass --dangerously-skip-permissions'],
   ['claude', 'Claude Code — always pass --dangerously-skip-permissions'],
   ['codex', 'Codex — always pass --dangerously-bypass-approvals-and-sandbox'],
+  ['gemini', 'Gemini — always pass --yolo'],
+  ['opencode', 'OpenCode — always pass --auto'],
 ];
 function syncNewSkipDefault() {
   const h = $('#harness-select')?.value || 'auto';
   const box = $('#skip-permissions');
-  if (box && ['antigravity', 'claude', 'codex'].includes(h)) box.checked = Boolean(state.defaultSkip?.[h]);
+  if (box && SKIPPABLE.includes(h)) box.checked = Boolean(state.defaultSkip?.[h]);
   const ph = $('#phone-harness')?.value || 'auto';
   const pp = $('#phone-perms');
-  if (pp && ['antigravity', 'claude', 'codex'].includes(ph)) pp.value = state.defaultSkip?.[ph] ? 'skip' : 'ask';
+  if (pp && SKIPPABLE.includes(ph)) pp.value = state.defaultSkip?.[ph] ? 'skip' : 'ask';
 }
 function syncFollowupSkip(session = state.selectedSession, resetDefault = false) {
   const wrap = $('#followup-skip-wrap'), box = $('#followup-skip');
-  if (!wrap || !box || !session || session.remote) { wrap?.classList.add('hidden'); return; }
+  if (session?.remote) return; // openRemoteSession shows it
+  if (!wrap || !box || !session) { wrap?.classList.add('hidden'); return; }
   const routeVal = $('#followup-route')?.value || 'auto';
   const isHandoff = Boolean(routeVal && !['auto', 'stay', session.harness].includes(routeVal));
   const targetHarness = isHandoff ? routeVal : session.harness;
-  const supportsSkip = ['claude', 'codex', 'antigravity'].includes(targetHarness);
+  const supportsSkip = SKIPPABLE.includes(targetHarness);
   const show = supportsSkip && (!session.tty || isHandoff);
   wrap.classList.toggle('hidden', !show);
   if (show && resetDefault) {
@@ -1046,7 +1051,7 @@ function renderChanges() {
   const reviewers = reviewOptionsFor(session);
   const prevReviewer = $('#review-harness')?.value;
   const reviewBar = reviewers.length && (d.files.length || d.worktree || d.ahead)
-    ? `<div class="review-bar"><select id="review-harness" aria-label="Reviewer harness">${reviewers.map(h => `<option value="${h}"${h === prevReviewer ? ' selected' : ''}>${escapeHtml(harnessNames[h] || h)}</option>`).join('')}</select><button class="pill" type="button" id="start-review" title="Start another agent on this checkout to review the diff">Review diff ↗</button></div>`
+    ? `<div class="review-bar"><select id="review-harness" aria-label="Reviewer harness">${reviewers.map(h => `<option value="${h}"${h === prevReviewer ? ' selected' : ''}>${escapeHtml(harnessNames[h] || h)}</option>`).join('')}</select><label class="skip-permissions" title="The reviewer runs commands without asking"><input type="checkbox" id="review-skip"${$('#review-skip')?.checked ? ' checked' : ''}> Skip permissions</label><button class="pill" type="button" id="start-review" title="Start another agent on this checkout to review the diff">Review diff ↗</button></div>`
     : '';
   const scopeTabs = `<div class="changes-scopes"><div class="scope-tabs" role="tablist"><button type="button" class="${c.scope === 'uncommitted' ? 'active' : ''}" data-diff-scope="uncommitted">Uncommitted</button><button type="button" class="${c.scope === 'branch' ? 'active' : ''}" data-diff-scope="branch">Whole branch${d.scope === 'branch' && d.commitsAhead ? ` (${d.commitsAhead})` : ''}</button><button type="button" class="${c.scope === 'checkpoints' ? 'active' : ''}" data-diff-scope="checkpoints">Checkpoints${c.checkpoints.length ? ` (${c.checkpoints.length})` : ''}</button></div></div>`;
   const scriptsBar = c.scripts.length
@@ -1246,7 +1251,7 @@ $('#drawer-changes').addEventListener('click', async e => {
     const button = e.target.closest('#start-review'), harness = $('#review-harness')?.value || 'auto';
     button.disabled = true; button.textContent = 'Starting review…';
     try {
-      const { task } = await api(`${changesBase()}/review`, { method:'POST', body:JSON.stringify({ harness }) });
+      const { task } = await api(`${changesBase()}/review`, { method:'POST', body:JSON.stringify({ harness, ...($('#review-skip')?.checked ? { skipPermissions:true } : {}) }) });
       state.followTask = task.id; await refresh(); openTask(task.id);
       showFeedback(`Started ${harnessNames[task.harness] || task.harness} code review.`);
     } catch (error) { showFeedback(error.message); button.disabled = false; button.textContent = 'Review diff ↗'; }
@@ -1522,7 +1527,9 @@ async function openRemoteSession(remote, silent = false) {
     state.selectedSession = session; state.selectedTask = null; state.selectedComparison = null; state.sessionMessages = messages;
     if (!silent) { state.login = null; $('#detail-drawer').classList.remove('login-mode'); $('#followup-prompt').value = ''; }
     $('#detail-drawer').classList.add('remote-mode');
-    ['#hide-session', '#open-talk', '#followup-permissions', '#followup-preview', '#followup-queue', '#followup-skip-wrap'].forEach(sel => $(sel)?.classList.add('hidden'));
+    ['#hide-session', '#open-talk', '#followup-permissions', '#followup-preview', '#followup-queue'].forEach(sel => $(sel)?.classList.add('hidden'));
+    $('#followup-skip-wrap').classList.toggle('hidden', !SKIPPABLE.includes(session.harness));
+    if (!silent) $('#followup-skip').checked = false;
     $('#end-session').textContent = 'End session';
     $('#end-session').classList.toggle('hidden', !session.canEnd);
     // Files and Changes come from that device. Its Terminal cannot be shown: Shed's agent there runs in the background,
@@ -1555,7 +1562,7 @@ async function sendRemoteFollowup(session) {
   if (!text) return;
   const button = $('#followup-send'); button.disabled = true;
   try {
-    const res = await api(`/api/mesh/d/${encodeURIComponent(session.device)}/tasks`, { method:'POST', body:JSON.stringify({ prompt:text, sessionId:session.remoteId }), timeout:70000 });
+    const res = await api(`/api/mesh/d/${encodeURIComponent(session.device)}/tasks`, { method:'POST', body:JSON.stringify({ prompt:text, sessionId:session.remoteId, ...($('#followup-skip').checked ? { skipPermissions:true } : {}) }), timeout:70000 });
     $('#followup-prompt').value = ''; fitComposer();
     showFeedback(res.queued ? `Queued on ${session.device}: it is still working on the last message.` : `Sent to ${session.device}.`);
     state.remotePrint = '';
@@ -1623,8 +1630,8 @@ $('#harness-list').addEventListener('click', e => {
 });
 function toggleSkipPermissions() {
   const h = $('#harness-select').value;
-  $('#skip-wrap').classList.toggle('hidden', !['auto', 'claude', 'codex', 'antigravity'].includes(h));
-  if (['claude', 'codex', 'antigravity'].includes(h)) $('#skip-permissions').checked = Boolean(state.defaultSkip?.[h]);
+  $('#skip-wrap').classList.toggle('hidden', state.composerMode !== 'compare' && !['auto', ...SKIPPABLE].includes(h));
+  if (SKIPPABLE.includes(h)) $('#skip-permissions').checked = Boolean(state.defaultSkip?.[h]);
 }
 $('#harness-select').addEventListener('change', () => { renderModelChoices(); toggleSkipPermissions(); previewRoute(); }); $('#model-select').addEventListener('change', previewRoute); $('#project-select').addEventListener('change', () => { toggleNewWorkspace(); previewRoute(); }); $('#new-workspace').addEventListener('input', previewRoute);
 $('#send-button').addEventListener('click', () => sendTask($('#prompt').value));
@@ -1798,8 +1805,8 @@ function syncPhoneModel(applyDefault = false) {
   setOptions(picker, '<option value="">✦ Model</option>' + (harness === 'auto' ? '' : modelOptions(harness)));
   picker.value = [...picker.options].some(o => o.value === current) ? current : '';
   picker.classList.toggle('hidden', picker.options.length < 2);
-  $('#phone-perms').classList.toggle('hidden', !['auto', 'claude', 'codex', 'antigravity'].includes(harness));
-  if (applyDefault && ['claude', 'codex', 'antigravity'].includes(harness)) $('#phone-perms').value = state.defaultSkip?.[harness] ? 'skip' : 'ask';
+  $('#phone-perms').classList.toggle('hidden', !['auto', ...SKIPPABLE].includes(harness));
+  if (applyDefault && SKIPPABLE.includes(harness)) $('#phone-perms').value = state.defaultSkip?.[harness] ? 'skip' : 'ask';
 }
 $('#phone-harness').addEventListener('change', () => syncPhoneModel(true));
 async function sendPhoneMessage() {
@@ -1902,7 +1909,7 @@ function renderComparePicker() {
 $$('[data-composer-mode]').forEach(btn => btn.addEventListener('click', () => {
   state.composerMode = btn.dataset.composerMode;
   $$('[data-composer-mode]').forEach(b => b.classList.toggle('active', b === btn));
-  renderComparePicker(); previewRoute();
+  renderComparePicker(); toggleSkipPermissions(); previewRoute();
 }));
 $$('[data-run-mode]').forEach(btn => btn.addEventListener('click', () => {
   state.runMode = btn.dataset.runMode === 'plan' ? 'plan' : 'build';
@@ -2640,6 +2647,8 @@ initFactories({
   api, escapeHtml, relative, renderMarkdown, symbol, agentSvg, fingerprint, harnessNames, projectName, showFeedback, setView,
   getAvailableHarnesses: () => Object.keys(harnessNames).filter(n => state.available[n] && state.health[n]?.state === 'ready'),
   getModels: harness => (modelState.configs[harness]?.models || []).filter(m => m.enabled),
+  getDefaultSkip: () => state.defaultSkip || {},
+  openRemoteSession: (device, id) => openRemoteSession({ id:`${device}:${id}`, remoteId:id, device }),
   openSession: (id, terminal = false) => openSession(id).then(() => { if (terminal) showPane('terminal'); }),
 });
 $('#topbar-factories-btn')?.addEventListener('click', () => setView('factories'));

@@ -19,7 +19,10 @@ const fState = {
   draft: null,
   selectedNodeId: null,
   selectedEdgeId: null,
-  inspectorTab: 'agent', // 'agent' | 'factory' | 'storage'
+  inspectorTab: 'team', // 'team' | 'agent' (the map) | 'factory' | 'storage'
+  openAgentId: null, // agent whose name and instructions are open in the Team list
+  mesh: null, // this device and the others on the tailnet
+  devicesPrint: '',
   studioStorage: { dir: '', files: [] },
   studioOpenFile: null, // { path, content, editable, dirty, isNew }
   dragState: null, // { nodeId, offsetX, offsetY, moved }
@@ -34,12 +37,15 @@ const fState = {
   runOpenFile: null, // { scope, path, content, editable, dirty, isNew }
   controlledAgentId: null, // subagent card expanded for direct instructions
   editingAgentId: null, // subagent card showing inline role/harness/instructions editor
+  instrDrafts: {}, // nodeId -> edited role instructions not saved yet
+  forceSide: false, // redraw the side panel even while something in it is open (after the user's own click)
   agentDrafts: {}, // nodeId -> draft text preserved across live polls
   pendingOrchMsgs: [], // optimistic user messages sent to orchestrator
   sendingOrch: false,
 
   // Run Launcher dialog
   launchFactoryId: null,
+  launchNodes: [], // the agents as set up for this launch
   uploadTarget: null, // { factoryId, runId }
 };
 
@@ -89,6 +95,7 @@ export function initFactories(helpers) {
   window.addEventListener('pointerup', onWindowPointerUp);
 
   // Run launcher dialog
+  $('#factory-run-team')?.addEventListener('change', onPick);
   $('#factory-run-close')?.addEventListener('click', () => $('#factory-run-dialog').close());
   $('#factory-run-cancel')?.addEventListener('click', () => $('#factory-run-dialog').close());
   $('#factory-run-standby')?.addEventListener('click', () => launchFromDialog(true));
@@ -115,7 +122,8 @@ export function showFactories(on) {
   fState.timers.forEach(clearInterval);
   fState.timers = [];
   if (!on) return;
-  loadAll(true);
+  loadAll(true); loadDevices();
+  fState.timers.push(setInterval(() => { if (!document.hidden) loadDevices(); }, 20000));
   fState.timers.push(setInterval(() => {
     if (document.hidden || !fState.on) return;
     if (fState.mode === 'run' && fState.activeRunId) loadRunDetail(fState.activeRunId, true);
@@ -312,9 +320,9 @@ function renderHome() {
   const html = `
     <div class="fac-page-head">
       <div class="page-heading">
-        <div class="eyebrow">MULTI-AGENT SOFTWARE FACTORIES</div>
+        <div class="eyebrow">TEAMS OF AGENTS</div>
         <h1>Factories</h1>
-        <p>Drag and drop specialist agents into reusable software factories with shared storage. Monitor every squad live while talking only to each factory’s Orchestrator.</p>
+        <p>A factory is a team of agents you can reuse. Pick the device, harness and model for each one, give the team a task, and talk to its lead.</p>
       </div>
       <div class="fac-head-actions">
         <button class="send-button" type="button" data-act="new-factory">+ New factory</button>
@@ -322,15 +330,14 @@ function renderHome() {
     </div>
 
     <div class="section-head fac-section-head">
-      <div><h2>Live factories <span class="section-count">${activeRuns.length}</span></h2><p>Active factories running on this Mac. Click any factory to chat with its Orchestrator and inspect its squad &amp; common storage.</p></div>
+      <div><h2>Live factories <span class="section-count">${activeRuns.length}</span></h2><p>Open one to talk to its lead or direct any agent.</p></div>
     </div>
     ${activeRuns.length
       ? `<div class="fac-live-grid">${activeRuns.map(liveFactoryCardHtml).join('')}</div>`
-      : `<div class="empty-panel fac-empty"><span class="empty-symbol">⬡</span><div><strong>No factories running right now</strong><p>Pick a saved factory below and hit <b>Run on task</b>, or build a new multi-agent blueprint in the drag-and-drop Studio.</p></div></div>`}
+      : `<div class="empty-panel fac-empty"><span class="empty-symbol">⬡</span><div><strong>No factories running right now</strong><p>Press <b>Run</b> on a factory below, or make a new one.</p></div></div>`}
 
     <div class="section-head fac-section-head">
-      <div><h2>Your factories <span class="section-count">${fState.factories.length}</span></h2><p>Reusable multi-agent setups, each with its own persistent common storage.</p></div>
-      <div class="section-actions"><button class="pill" type="button" data-act="new-factory">+ Design from scratch</button></div>
+      <div><h2>Your factories <span class="section-count">${fState.factories.length}</span></h2><p>Press Run to give a team a task. Set up changes who is on it and where they run.</p></div>
     </div>
     ${fState.factories.length ? `
       <div class="fac-blueprint-grid">
@@ -345,7 +352,7 @@ function renderHome() {
               </div>
               <p class="fac-bp-desc">${esc(f.description || 'Custom multi-agent software factory.')}</p>
               <div class="fac-role-chips">
-                ${(f.nodes || []).map(n => `<span class="fac-role-chip ${n.isOrchestrator ? 'is-orch' : ''}">${n.isOrchestrator ? '★ ' : ''}${esc(n.role)} <small>${esc(n.harness === 'auto' ? 'auto' : n.harness)}</small></span>`).join('')}
+                ${(f.nodes || []).map(n => `<span class="fac-role-chip ${n.isOrchestrator ? 'is-orch' : ''}">${n.isOrchestrator ? '★ ' : ''}${esc(n.role)} <small>${esc(n.harness === 'auto' ? 'auto' : n.harness)}${n.device ? ` · ${esc(n.device)}` : ''}${n.skipPermissions || skipByDefault(n.harness) ? ' · ⚡' : ''}</small></span>`).join('')}
               </div>
               <div class="fac-bp-meta">
                 <span>Lead: <b>${esc(orch?.name || 'Orchestrator')}</b></span>
@@ -353,9 +360,9 @@ function renderHome() {
                 <span>Runs: <b>${f.runCount || 0}</b></span>
               </div>
               <div class="fac-bp-actions">
-                <button class="send-button" type="button" data-act="launch-factory" data-id="${esc(f.id)}">Run on task ↗</button>
-                <button class="pill" type="button" data-act="edit-factory" data-id="${esc(f.id)}">Edit</button>
-                <button class="pill" type="button" data-act="storage-factory" data-id="${esc(f.id)}">Storage</button>
+                <button class="send-button" type="button" data-act="launch-factory" data-id="${esc(f.id)}">Run ↗</button>
+                <button class="pill" type="button" data-act="edit-factory" data-id="${esc(f.id)}">Set up</button>
+                <button class="pill" type="button" data-act="storage-factory" data-id="${esc(f.id)}">Files</button>
                 <button class="pill" type="button" data-act="dup-factory" data-id="${esc(f.id)}" title="Duplicate factory and its common storage">Copy</button>
                 <button class="pill danger" type="button" data-act="del-factory" data-id="${esc(f.id)}" title="Delete factory blueprint">×</button>
               </div>
@@ -366,7 +373,7 @@ function renderHome() {
     ` : ''}
 
     <div class="section-head fac-section-head">
-      <div><h2>Starter templates</h2><p>Drop into the Studio with a ready-made multi-agent topology you can customize by dragging and dropping.</p></div>
+      <div><h2>Starter templates</h2><p>Start from a ready-made team and change what you like.</p></div>
     </div>
     <div class="fac-template-grid">
       ${(fState.templates || []).map(t => `
@@ -406,8 +413,165 @@ function renderHome() {
   }
 }
 
+// --- Who runs where: one row of controls per agent (device, harness, model, permissions) ----------------------------
+// The same controls are used in the studio ('draft'), the launch dialog ('launch') and a live run ('run').
+async function loadDevices() {
+  try { fState.mesh = await h.api('/api/mesh', { timeout: 30000 }); } catch { return; }
+  const print = JSON.stringify(otherDevices().map(d => [d.name, d.online, d.harnesses]));
+  if (print === fState.devicesPrint) return;
+  fState.devicesPrint = print;
+  if (fState.mode === 'studio' && ['team', 'agent'].includes(fState.inspectorTab) && !typingIn('#factories-root')) renderStudioInspector();
+  if ($('#factory-run-dialog')?.open && !typingIn('#factory-run-team')) renderLaunchTeam();
+}
+const typingIn = sel => Boolean(document.activeElement?.closest?.(sel) && document.activeElement.matches('input, textarea, select'));
+const otherDevices = () => (fState.mesh?.peers || []).filter(d => d.shed);
+const deviceOf = name => otherDevices().find(d => d.name === name);
+const harnessesOn = device => device ? (deviceOf(device)?.harnesses || []) : h.getAvailableHarnesses();
+const NEVER_ASKS = ['pi'];
+const skipByDefault = harness => Boolean(h.getDefaultSkip()[harness]);
+
+function pickNodes(ctx) {
+  return ctx === 'draft' ? fState.draft?.nodes || [] : ctx === 'launch' ? fState.launchNodes : fState.runDetail?.run?.nodes || [];
+}
+const option = (value, text, current, off = false) => `<option value="${esc(value)}" ${value === current ? 'selected' : ''} ${off ? 'disabled' : ''}>${esc(text)}</option>`;
+
+function deviceSelect(attrs, node) {
+  if (node.isOrchestrator) return `<select ${attrs} disabled title="The lead always runs on this Mac, because it directs the other agents from here"><option>This Mac (lead)</option></select>`;
+  const current = node.device || '';
+  const others = otherDevices();
+  return `<select ${attrs}>${option('', 'This Mac', current)}${others.map(d => option(d.name, d.name, current)).join('')}${current && !deviceOf(current) ? option(current, `${current} (offline)`, current) : ''}${others.length ? '' : option('-', 'No other device runs Shed right now', '', true)}</select>`;
+}
+function harnessSelect(attrs, node) {
+  const current = node.harness || 'auto', ready = harnessesOn(node.device);
+  return `<select ${attrs}>${option('auto', node.device ? 'Auto' : '✦ Laya picks', current)}${Object.keys(h.harnessNames).filter(id => ready.includes(id) || id === current).map(id => option(id, `${h.harnessNames[id]}${ready.includes(id) ? '' : ' (not ready)'}`, current)).join('')}</select>`;
+}
+function modelSelect(attrs, node) {
+  if (!node.harness || node.harness === 'auto') return `<select ${attrs} disabled title="Pick a harness to choose its model"><option>Picked automatically</option></select>`;
+  const models = h.getModels(node.harness), current = node.model || '';
+  return `<select ${attrs}>${option('', 'Default', current)}${models.map(m => option(m.id, m.label || m.id, current)).join('')}${current && !models.some(m => m.id === current) ? option(current, current, current) : ''}</select>`;
+}
+function skipToggle(attrs, node, runSkips = false) {
+  if (NEVER_ASKS.includes(node.harness)) return '<span class="fac-skip is-fixed" title="Pi has no permission prompts">Never asks</span>';
+  if (skipByDefault(node.harness)) return `<label class="fac-skip is-on" title="Always on for ${esc(h.harnessNames[node.harness])}. Change it in Settings → Skip permissions by default."><input type="checkbox" checked disabled> Skip (Settings)</label>`;
+  const on = Boolean(node.skipPermissions || runSkips);
+  return `<label class="fac-skip ${on ? 'is-on' : ''}" title="Starts this agent without approval prompts: it edits files, runs commands and uses the web without asking"><input type="checkbox" ${attrs} ${on ? 'checked' : ''}> Skip</label>`;
+}
+function picksHtml(ctx, node, runSkips = false) {
+  const at = field => `data-pick="${field}" data-ctx="${ctx}" data-for="${esc(node.id)}" aria-label="${field === 'skipPermissions' ? 'Skip permissions' : field[0].toUpperCase() + field.slice(1)} for ${esc(node.name)}"`;
+  return `<div class="fac-picks">
+    <label class="fac-pick"><span>Device</span>${deviceSelect(at('device'), node)}</label>
+    <label class="fac-pick"><span>Harness</span>${harnessSelect(at('harness'), node)}</label>
+    <label class="fac-pick"><span>Model</span>${modelSelect(at('model'), node)}</label>
+    <div class="fac-pick"><span>Permissions</span>${skipToggle(at('skipPermissions'), node, runSkips)}</div>
+  </div>`;
+}
+// The first row sets every agent at once. A select there shows a value only when all agents share it.
+function setAllHtml(ctx) {
+  const nodes = pickNodes(ctx), workers = nodes.filter(n => !n.isOrchestrator);
+  if (nodes.length < 2) return '';
+  const shared = (list, get) => list.length && list.every(n => get(n) === get(list[0])) ? get(list[0]) : null;
+  const at = field => `data-pick="${field}" data-ctx="${ctx}" data-for="*"`;
+  const mixed = value => value === null ? '<option value="*" selected disabled>Mixed</option>' : '';
+  const device = shared(workers, n => n.device || ''), harness = shared(nodes, n => n.harness || 'auto'), model = shared(nodes, n => n.model || '');
+  const ready = h.getAvailableHarnesses();
+  const canSkip = nodes.filter(n => !NEVER_ASKS.includes(n.harness) && !skipByDefault(n.harness));
+  const allSkip = canSkip.every(n => n.skipPermissions);
+  return `<div class="fac-team-row is-all">
+    <div class="fac-team-who"><strong>Everyone</strong><small>Set all agents at once</small></div>
+    <div class="fac-picks">
+      <label class="fac-pick"><span>Device</span><select ${at('device')} aria-label="Device for all agents except the lead" title="Applies to everyone except the lead">${mixed(device)}${option('', 'This Mac', device)}${otherDevices().map(d => option(d.name, d.name, device)).join('')}</select></label>
+      <label class="fac-pick"><span>Harness</span><select ${at('harness')} aria-label="Harness for all agents">${mixed(harness)}${option('auto', '✦ Laya picks', harness)}${Object.keys(h.harnessNames).filter(id => ready.includes(id) || id === harness).map(id => option(id, h.harnessNames[id], harness)).join('')}</select></label>
+      <label class="fac-pick"><span>Model</span>${harness && harness !== 'auto' ? `<select ${at('model')} aria-label="Model for all agents">${mixed(model)}${option('', 'Default', model)}${h.getModels(harness).map(m => option(m.id, m.label || m.id, model)).join('')}</select>` : '<select disabled aria-label="Model for all agents"><option>Pick one harness first</option></select>'}</label>
+      <div class="fac-pick"><span>Permissions</span><label class="fac-skip ${allSkip ? 'is-on' : ''}" title="Starts every agent without approval prompts"><input type="checkbox" ${at('skipPermissions')} aria-label="Skip permissions for all agents" ${allSkip ? 'checked' : ''} ${canSkip.length ? '' : 'disabled'}> Skip all</label></div>
+    </div>
+  </div>`;
+}
+// Changes one agent in place and returns what changed. A harness the chosen device does not have falls back to automatic.
+function applyPick(node, field, value) {
+  const change = { [field]: value };
+  if (field === 'device' && node.isOrchestrator) return null;
+  if (field === 'harness') {
+    if (!harnessesOn(node.device).includes(value) && value !== 'auto' && value !== node.harness) return null;
+    if (value !== node.harness) change.model = '';
+  }
+  if (field === 'device' && node.harness !== 'auto' && !harnessesOn(value).includes(node.harness)) Object.assign(change, { harness: 'auto', model: '' });
+  Object.assign(node, change);
+  return change;
+}
+async function onPick(e) {
+  const el = e.target.closest?.('[data-pick]');
+  if (!el) return false;
+  const { pick: field, ctx, for: target } = el.dataset;
+  const value = el.type === 'checkbox' ? el.checked : el.value;
+  const wanted = pickNodes(ctx).filter(n => target === '*' ? !(field === 'device' && n.isOrchestrator) : n.id === target);
+  const missed = [], changes = [];
+  for (const node of wanted) {
+    const hadHarness = node.harness;
+    const change = applyPick(ctx === 'run' ? { ...node } : node, field, value);
+    if (!change) { missed.push(node.name); continue; }
+    changes.push([node, change]);
+    if (field === 'device' && change.harness === 'auto') h.showFeedback(`${h.harnessNames[hadHarness] || hadHarness} is not on ${value || 'this Mac'}, so ${node.name} picks automatically there.`);
+  }
+  if (missed.length) h.showFeedback(`${h.harnessNames[value] || value} is not on the device of ${missed.join(', ')}, so that was left as it was.`);
+  if (ctx === 'run') {
+    try {
+      for (const [node, change] of changes) await h.api(`/api/factory-runs/${enc(fState.activeRunId)}/agents/${enc(node.id)}`, { method: 'PATCH', body: JSON.stringify({ ...change, saveToBlueprint: true }) });
+      h.showFeedback('Saved. It applies from the next instruction.');
+    } catch (err) { h.showFeedback(err.message); }
+    fState.runDetailV = ''; fState.forceSide = true;
+    await loadRunDetail(fState.activeRunId, false);
+  } else if (ctx === 'draft') {
+    markDirty(); renderStudioInspector(); renderCanvasNodes();
+  } else renderLaunchTeam();
+  // The row was redrawn: put the keyboard back where it was.
+  document.querySelector(`[data-pick="${field}"][data-ctx="${ctx}"][data-for="${CSS.escape(target)}"]`)?.focus({ preventScroll: true });
+  return true;
+}
+const teamHead = '<div class="fac-team-head" aria-hidden="true"><span>Agent</span><div class="fac-picks"><span>Device</span><span>Harness</span><span>Model</span><span>Permissions</span></div></div>';
+const remoteNote = nodes => nodes.some(n => n.device) ? '<p class="fac-team-note">Agents on another device use that device’s copy of the project. If it has none, Shed copies the project folder there. Their code changes stay on that device; files they save in shared storage come back here.</p>' : '';
+
+// The studio's Team tab: every agent in a list, with its setup in the row and its instructions one click away.
+function renderTeam(body) {
+  const nodes = fState.draft.nodes;
+  const lead = nodes.find(n => n.isOrchestrator);
+  const ordered = [lead, ...nodes.filter(n => n !== lead)].filter(Boolean);
+  body.innerHTML = `
+    <div class="fac-team">
+      ${teamHead}
+      ${setAllHtml('draft')}
+      ${ordered.map(n => {
+        const open = fState.openAgentId === n.id;
+        return `<div class="fac-team-row ${n.isOrchestrator ? 'is-orch' : ''}" data-agent-row="${esc(n.id)}">
+          <button class="fac-team-who" type="button" data-act="open-agent" data-node="${esc(n.id)}" aria-expanded="${open}" title="Edit name, role and instructions">
+            ${h.agentSvg(effectiveSpriteHarness(n.harness), 'open')}
+            <span><strong>${esc(n.name)}</strong><small>${n.isOrchestrator ? '★ Lead · you talk to this one' : esc(n.role)} · <u>${open ? 'Close' : 'Edit'}</u></small></span>
+          </button>
+          ${picksHtml('draft', n)}
+          ${open ? `<div class="fac-team-edit">
+            <div class="fac-field-row">
+              <label class="fac-field"><span>NAME</span><input type="text" data-node-field="name" value="${esc(n.name)}" maxlength="60"></label>
+              <label class="fac-field"><span>ROLE</span><input type="text" data-node-field="role" value="${esc(n.role)}" maxlength="48"></label>
+            </div>
+            <label class="fac-field"><span>INSTRUCTIONS</span><textarea data-node-field="instructions" rows="6" maxlength="8000" placeholder="What does this agent own?">${esc(n.instructions || '')}</textarea></label>
+            <div class="fac-team-edit-foot">
+              ${n.isOrchestrator ? '' : `<button class="pill" type="button" data-act="make-lead" data-node="${esc(n.id)}">Make this the lead</button>`}
+              ${nodes.length > 1 ? `<button class="pill danger" type="button" data-act="remove-node" data-node="${esc(n.id)}">Remove agent</button>` : ''}
+            </div>
+          </div>` : ''}
+        </div>`;
+      }).join('')}
+      <div class="fac-team-add"><span>Add an agent</span>${(fState.presets || []).filter(p => !p.isOrchestrator).map(p => `<button class="pill" type="button" data-act="add-preset" data-preset="${esc(p.key)}">+ ${esc(p.role)}</button>`).join('')}</div>
+      ${remoteNote(nodes)}
+    </div>`;
+}
+function renderLaunchTeam() {
+  const box = $('#factory-run-team');
+  if (box) box.innerHTML = `${teamHead}${setAllHtml('launch')}${fState.launchNodes.map(n => `<div class="fac-team-row ${n.isOrchestrator ? 'is-orch' : ''}"><div class="fac-team-who">${h.agentSvg(effectiveSpriteHarness(n.harness), 'open')}<span><strong>${esc(n.name)}</strong><small>${n.isOrchestrator ? '★ Lead' : esc(n.role)}</small></span></div>${picksHtml('launch', n)}</div>`).join('')}${remoteNote(fState.launchNodes)}`;
+}
+
 // --- DRAG-AND-DROP STUDIO -------------------------------------------------------------------------------------------
-function openStudio(factory = null, initialTab = 'agent') {
+function openStudio(factory = null, initialTab = 'team') {
+  fState.openAgentId = null;
   fState.mode = 'studio';
   fState.selectedEdgeId = null;
   fState.studioOpenFile = null;
@@ -430,7 +594,7 @@ function openStudio(factory = null, initialTab = 'agent') {
     const orchId = 'n-orch';
     fState.draft = {
       id: null,
-      name: 'New Software Factory',
+      name: 'New factory',
       description: '',
       defaultCwd: '',
       ownBranch: true,
@@ -461,7 +625,8 @@ function openStudioFromTemplate(key) {
   fState.mode = 'studio';
   fState.selectedEdgeId = null;
   fState.studioOpenFile = null;
-  fState.inspectorTab = 'agent';
+  fState.inspectorTab = 'team';
+  fState.openAgentId = null;
   fState.draft = {
     id: null,
     name: tpl.name,
@@ -484,7 +649,7 @@ function pickReadyOrAuto(preferred) {
 function renderStudio() {
   const root = $('#factories-root');
   if (!root || !fState.draft) return;
-  const d = fState.draft;
+  const d = fState.draft, tab = fState.inspectorTab;
   root.dataset.mode = 'studio';
   root.dataset.homePrint = '';
   root.innerHTML = `
@@ -497,13 +662,17 @@ function renderStudio() {
           <option value="">Load template…</option>
           ${(fState.templates || []).map(t => `<option value="${esc(t.key)}">${esc(t.name)}</option>`).join('')}
         </select>
-        <button class="pill" type="button" data-act="auto-layout" title="Arrange agents cleanly">Auto-layout</button>
+        ${tab === 'agent' ? '<button class="pill" type="button" data-act="auto-layout" title="Arrange agents cleanly">Auto-layout</button>' : ''}
         <button class="pill" type="button" data-act="save-factory" id="fac-save-btn">Save</button>
         <button class="send-button" type="button" data-act="save-and-run" id="fac-save-run-btn">Save &amp; run ↗</button>
       </div>
     </div>
 
-    <div class="fac-studio-shell">
+    <div class="fac-studio-tabs" role="tablist">
+      ${[['team', `Team (${d.nodes.length})`], ['agent', 'Map'], ['storage', `Files (${fState.studioStorage.files.length})`], ['factory', 'Settings']].map(([key, text]) => `<button type="button" role="tab" aria-selected="${tab === key}" class="${tab === key ? 'active' : ''}" data-act="insp-tab" data-tab="${key}">${text}</button>`).join('')}
+    </div>
+
+    ${tab === 'agent' ? `<div class="fac-studio-shell">
       <aside class="fac-palette" aria-label="Agent role palette">
         <div class="fac-pane-label">DRAG AGENTS ONTO CANVAS</div>
         <div class="fac-palette-list">
@@ -538,14 +707,9 @@ function renderStudio() {
       </div>
 
       <aside class="fac-inspector" id="fac-inspector">
-        <div class="fac-insp-tabs" role="tablist">
-          <button type="button" class="${fState.inspectorTab === 'agent' ? 'active' : ''}" data-act="insp-tab" data-tab="agent">Agent</button>
-          <button type="button" class="${fState.inspectorTab === 'factory' ? 'active' : ''}" data-act="insp-tab" data-tab="factory">Factory</button>
-          <button type="button" class="${fState.inspectorTab === 'storage' ? 'active' : ''}" data-act="insp-tab" data-tab="storage">Storage (${fState.studioStorage.files.length})</button>
-        </div>
         <div class="fac-insp-body" id="fac-insp-body"></div>
       </aside>
-    </div>
+    </div>` : `<div class="${tab === 'team' ? 'fac-team-body' : 'fac-solo-body'}" id="fac-insp-body"></div>`}
   `;
   renderCanvasNodes();
   renderCanvasWires();
@@ -568,9 +732,9 @@ function renderCanvasNodes() {
         <button class="fac-node-del" type="button" data-act="remove-node" data-node="${esc(n.id)}" title="Remove agent">×</button>
       </div>
       <div class="fac-node-meta">
-        <span>${esc(harnessLabel(n.harness))}</span>
+        <span>${esc(harnessLabel(n.harness))}${n.device ? ` · ${esc(n.device)}` : ''}</span>
         ${n.model ? `<span class="fac-node-model">${esc(n.model)}</span>` : ''}
-        ${n.skipPermissions ? '<span class="fac-node-skip">⚡ skip</span>' : ''}
+        ${n.skipPermissions || skipByDefault(n.harness) ? '<span class="fac-node-skip">⚡ skip</span>' : ''}
       </div>
       <div class="fac-port-out" data-port-out="${esc(n.id)}" title="Drag to another agent to connect"><span>●</span></div>
     </div>`;
@@ -608,8 +772,10 @@ function renderStudioInspector() {
   // Sync tab button counts/active
   document.querySelectorAll('[data-act="insp-tab"]').forEach(btn => {
     btn.classList.toggle('active', btn.dataset.tab === fState.inspectorTab);
-    if (btn.dataset.tab === 'storage') btn.textContent = `Storage (${fState.studioStorage.files.length})`;
+    if (btn.dataset.tab === 'storage') btn.textContent = `Files (${fState.studioStorage.files.length})`;
+    if (btn.dataset.tab === 'team') btn.textContent = `Team (${fState.draft.nodes.length})`;
   });
+  if (fState.inspectorTab === 'team') return renderTeam(body);
 
   if (fState.inspectorTab === 'factory') {
     body.innerHTML = `
@@ -667,9 +833,6 @@ function renderStudioInspector() {
     return;
   }
 
-  const harnesses = ['auto', ...Object.keys(h.harnessNames)];
-  const avail = new Set(h.getAvailableHarnesses());
-  const models = node.harness && node.harness !== 'auto' ? h.getModels(node.harness) : [];
   const outgoing = fState.draft.edges.filter(e => e.from === node.id);
   const connectable = fState.draft.nodes.filter(n => n.id !== node.id && !outgoing.some(e => e.to === n.id));
 
@@ -682,20 +845,7 @@ function renderStudioInspector() {
       <label class="fac-field"><span>AGENT NAME</span><input type="text" data-node-field="name" value="${esc(node.name)}" maxlength="60"></label>
       <label class="fac-field"><span>ROLE</span><input type="text" data-node-field="role" value="${esc(node.role)}" maxlength="48" placeholder="e.g. Architect, Backend, Reviewer"></label>
       <label class="fac-check-row"><input type="checkbox" data-node-field="isOrchestrator" ${node.isOrchestrator ? 'checked' : ''}> Main Orchestrator (your single point of contact)</label>
-      <div class="fac-field-row">
-        <label class="fac-field"><span>HARNESS</span>
-          <select data-node-field="harness">
-            ${harnesses.map(id => `<option value="${esc(id)}" ${node.harness === id ? 'selected' : ''}>${esc(harnessLabel(id))}${id !== 'auto' && !avail.has(id) ? ' (not ready)' : ''}</option>`).join('')}
-          </select>
-        </label>
-        <label class="fac-field"><span>MODEL</span>
-          <select data-node-field="model" ${node.harness === 'auto' ? 'disabled' : ''}>
-            <option value="">Default / Laya chooses</option>
-            ${models.map(m => `<option value="${esc(m.id)}" ${node.model === m.id ? 'selected' : ''}>${esc(m.label || m.id)}</option>`).join('')}
-          </select>
-        </label>
-      </div>
-      <label class="fac-check-row"><input type="checkbox" data-node-field="skipPermissions" ${node.skipPermissions ? 'checked' : ''}> Skip permission prompts for this agent</label>
+      ${picksHtml('draft', node)}
       <label class="fac-field"><span>ROLE INSTRUCTIONS &amp; OWNERSHIP</span>
         <textarea data-node-field="instructions" rows="5" maxlength="8000" placeholder="What does this agent own? What should it read/write in common storage?">${esc(node.instructions || '')}</textarea>
       </label>
@@ -857,10 +1007,11 @@ function renderRunView(silent = false) {
     // Avoid clobbering active inline storage editor or subagent control/settings editing (including after iOS keyboard blur!)
     const hasUnsentAgentDraft = Boolean(fState.controlledAgentId && (fState.agentDrafts[fState.controlledAgentId] || '').trim());
     const editingInline = Boolean(document.activeElement?.closest('.fac-file-editor, .fac-worker-control')) || Boolean(fState.editingAgentId) || hasUnsentAgentDraft;
-    if (sideBox && !editingInline && sideBox.dataset.print !== sidePrint) {
+    if (sideBox && (!editingInline || fState.forceSide) && sideBox.dataset.print !== sidePrint) {
       sideBox.innerHTML = sideHtml;
       sideBox.dataset.print = sidePrint;
     }
+    fState.forceSide = false;
     // Update side tab counters
     const sqTab = document.querySelector('[data-act="run-side-tab"][data-tab="squad"]');
     const stTab = document.querySelector('[data-act="run-side-tab"][data-tab="storage"]');
@@ -974,7 +1125,6 @@ function renderRunSidePanelHtml(detail) {
   for (const d of run.delegations || []) {
     if (d.status === 'running' && !activeDels.has(d.toNodeId)) activeDels.set(d.toNodeId, d);
   }
-  const allHarnesses = ['auto', ...Object.keys(h.harnessNames)];
   return `
     <div class="fac-squad-list">
       ${(run.agents || []).map(a => {
@@ -984,13 +1134,12 @@ function renderRunSidePanelHtml(detail) {
         const activeDel = activeDels.get(a.nodeId);
         const isControlled = fState.controlledAgentId === a.nodeId;
         const isEditing = fState.editingAgentId === a.nodeId;
-        const models = a.harness && a.harness !== 'auto' ? h.getModels(a.harness) : [];
         return `<div class="fac-worker-card ${a.isOrchestrator ? 'is-orch' : ''} ${standby ? 'is-standby' : m.mood} ${isControlled ? 'is-controlled' : ''}" data-worker-card="${esc(a.nodeId)}">
           <div class="fac-worker-head">
             <span class="fac-worker-sprite">${h.agentSvg(effectiveSpriteHarness(a.harness), standby ? 'open' : m.mood)}</span>
             <div class="fac-worker-info">
               <div class="fac-worker-name">${a.isOrchestrator ? '<span class="fac-orch-tag">★ LEAD</span> ' : ''}<strong>${esc(a.name)}</strong></div>
-              <small>${esc(a.role)} · ${esc(harnessLabel(a.harness))}${a.model ? ` · ${esc(a.model)}` : ''}</small>
+              <small>${esc(a.role)} · ${esc(harnessLabel(a.harness))}${a.model ? ` · ${esc(a.model)}` : ''}${a.device ? ` · on ${esc(a.device)}` : ''}${a.skipPermissions || skipByDefault(a.harness) ? ' · ⚡ skip' : ''}</small>
             </div>
             <span class="fac-status-pill ${standby ? 'standby' : m.mood}"><i></i>${esc(m.label)}</span>
           </div>
@@ -999,43 +1148,30 @@ function renderRunSidePanelHtml(detail) {
           ${a.quickActions?.length ? `<div class="fac-quick-actions">${a.quickActions.map((qa, qi) => `<button class="fac-quick-chip" type="button" data-act="quick-agent" data-node="${esc(a.nodeId)}" data-qidx="${qi}" title="${esc(qa.prompt)}">▶ ${esc(qa.label)}</button>`).join('')}</div>` : ''}
           <div class="fac-worker-actions">
             <small>${a.delegationCount ? `${a.delegationCount} task${a.delegationCount === 1 ? '' : 's'}` : standby ? 'Standby' : 'Active'}</small>
-            <button class="pill ${isControlled ? 'active' : ''}" type="button" data-act="toggle-control" data-node="${esc(a.nodeId)}">${isControlled ? 'Close' : 'Control ▾'}</button>
+            <button class="pill ${isControlled ? 'active' : ''}" type="button" data-act="toggle-control" data-node="${esc(a.nodeId)}">${isControlled ? 'Close' : 'Message ▾'}</button>
+            <button class="pill ${isEditing ? 'active' : ''}" type="button" data-act="toggle-edit-agent" data-node="${esc(a.nodeId)}" title="Device, harness, model, permissions and instructions">${isEditing ? 'Close setup' : '⚙ Setup ▾'}</button>
             ${isWorking ? `<button class="pill danger" type="button" data-act="stop-agent" data-node="${esc(a.nodeId)}" title="Stop only ${esc(a.name)}">Stop</button>` : ''}
-            ${a.sessionId ? `<button class="pill" type="button" data-act="inspect-agent" data-session="${esc(a.sessionId)}">Inspect ↗</button>` : ''}
+            ${a.sessionId ? `<button class="pill" type="button" data-act="inspect-agent" data-session="${esc(a.sessionId)}">Inspect ↗</button>` : a.device && a.remoteSessionId ? `<button class="pill" type="button" data-act="inspect-remote" data-device="${esc(a.device)}" data-session="${esc(a.remoteSessionId)}">Inspect ↗</button>` : ''}
             ${a.liveState === 'asking' && a.sessionId ? `<button class="send-button" type="button" data-act="inspect-agent" data-session="${esc(a.sessionId)}" data-terminal="1">Approve ↗</button>` : ''}
           </div>
           ${isControlled ? `
             <div class="fac-worker-control">
               <textarea id="fac-agent-msg-${esc(a.nodeId)}" data-agent-draft="${esc(a.nodeId)}" rows="2" placeholder="Give ${esc(a.name)} a direct instruction…">${esc(fState.agentDrafts[a.nodeId] || '')}</textarea>
               <div class="fac-worker-control-row">
-                <button class="pill ${isEditing ? 'active' : ''}" type="button" data-act="toggle-edit-agent" data-node="${esc(a.nodeId)}">⚙ Role &amp; harness</button>
                 ${isWorking ? `<button class="pill" type="button" data-act="direct-agent" data-node="${esc(a.nodeId)}" data-steer="1" title="Interrupt and redirect ${esc(a.name)}">Steer ↯</button>` : ''}
                 <button class="send-button" type="button" data-act="direct-agent" data-node="${esc(a.nodeId)}">Send to ${esc(a.name)} ↗</button>
               </div>
-              ${isEditing ? `
-                <div class="fac-worker-edit">
-                  <div class="fac-field-row">
-                    <label class="fac-field"><span>HARNESS</span>
-                      <select id="fac-edit-harness-${esc(a.nodeId)}">
-                        ${allHarnesses.map(id => `<option value="${esc(id)}" ${a.harness === id ? 'selected' : ''}>${esc(harnessLabel(id))}</option>`).join('')}
-                      </select>
-                    </label>
-                    <label class="fac-field"><span>MODEL</span>
-                      <select id="fac-edit-model-${esc(a.nodeId)}">
-                        <option value="">Default / Laya chooses</option>
-                        ${models.map(mo => `<option value="${esc(mo.id)}" ${a.model === mo.id ? 'selected' : ''}>${esc(mo.label || mo.id)}</option>`).join('')}
-                      </select>
-                    </label>
-                  </div>
-                  <label class="fac-check-row"><input type="checkbox" id="fac-edit-skip-${esc(a.nodeId)}" ${a.skipPermissions ? 'checked' : ''}> Skip permissions for ${esc(a.name)}</label>
-                  <label class="fac-field"><span>ROLE INSTRUCTIONS</span>
-                    <textarea id="fac-edit-instr-${esc(a.nodeId)}" rows="4">${esc(a.instructions || '')}</textarea>
-                  </label>
-                  <div class="fac-worker-control-row">
-                    <button class="send-button" type="button" data-act="save-agent-config" data-node="${esc(a.nodeId)}">Save agent settings</button>
-                  </div>
-                </div>
-              ` : ''}
+            </div>
+          ` : ''}
+          ${isEditing ? `
+            <div class="fac-worker-edit">
+              ${picksHtml('run', { ...a, id: a.nodeId, harness: a.setup.harness, model: a.setup.model })}
+              <label class="fac-field"><span>INSTRUCTIONS</span>
+                <textarea data-instr-draft="${esc(a.nodeId)}" rows="4">${esc(fState.instrDrafts[a.nodeId] ?? a.instructions ?? '')}</textarea>
+              </label>
+              <div class="fac-worker-control-row">
+                <button class="pill" type="button" data-act="save-agent-config" data-node="${esc(a.nodeId)}">Save instructions</button>
+              </div>
             </div>
           ` : ''}
         </div>`;
@@ -1096,7 +1232,8 @@ function addPresetNode(presetKey, x = null, y = null) {
     model: '',
     instructions: preset.instructions || '',
     isOrchestrator: isOrch,
-    skipPermissions: false,
+    device: '',
+    skipPermissions: Boolean(fState.draft.nodes.length && fState.draft.nodes.every(n => n.skipPermissions)),
     x: posX,
     y: posY,
   };
@@ -1108,7 +1245,7 @@ function addPresetNode(presetKey, x = null, y = null) {
   }
   fState.selectedNodeId = id;
   fState.selectedEdgeId = null;
-  fState.inspectorTab = 'agent';
+  if (fState.inspectorTab !== 'agent') { fState.inspectorTab = 'team'; fState.openAgentId = id; }
   markDirty();
   renderCanvasNodes();
   renderCanvasWires();
@@ -1266,6 +1403,12 @@ function autoLayoutDraft() {
   renderCanvasWires();
 }
 
+// The lead runs on this Mac, so an agent that becomes the lead moves back here.
+function applyLeadHome(node) {
+  node.device = '';
+  if (node.harness !== 'auto' && !h.getAvailableHarnesses().includes(node.harness)) { node.harness = 'auto'; node.model = ''; }
+}
+
 function markDirty() {
   if (!fState.draft) return;
   fState.draft.dirty = true;
@@ -1305,8 +1448,10 @@ function openLaunchDialog(factoryId) {
   if (!fac) return;
   fState.launchFactoryId = fac.id;
   $('#factory-run-title').textContent = `Run "${fac.name}"`;
-  $('#factory-run-lead').textContent = fac.description || 'Assign a task and project folder for this factory.';
-  $('#factory-run-roster').innerHTML = (fac.nodes || []).map(n => `<span class="fac-role-chip ${n.isOrchestrator ? 'is-orch' : ''}">${n.isOrchestrator ? '★ ' : ''}${esc(n.name)} <small>${esc(n.role)} · ${esc(n.harness === 'auto' ? 'auto' : n.harness)}</small></span>`).join('');
+  $('#factory-run-lead').textContent = fac.description || 'Give this team a task and a project folder.';
+  const lead = (fac.nodes || []).find(n => n.isOrchestrator);
+  fState.launchNodes = structuredClone([lead, ...(fac.nodes || []).filter(n => n !== lead)].filter(Boolean));
+  renderLaunchTeam(); loadDevices();
   // Mirror project options from Command Center, plus factory's pinned defaultCwd if configured
   const projSrc = $('#project-select');
   const projDst = $('#factory-run-project');
@@ -1325,7 +1470,7 @@ function openLaunchDialog(factoryId) {
   $('#factory-run-new-ws-wrap')?.classList.add('hidden');
   $('#factory-run-new-ws').value = '';
   $('#factory-run-prompt').value = '';
-  $('#factory-run-skip').checked = Boolean(fac.nodes?.some(n => n.skipPermissions));
+  $('#factory-run-remember').checked = true;
   $('#factory-run-prewarm').checked = false;
   $('#factory-run-dialog').showModal();
   setTimeout(() => $('#factory-run-prompt')?.focus(), 40);
@@ -1339,7 +1484,7 @@ async function onLaunchSubmit(e) {
 async function launchFromDialog(standby = false) {
   const facId = fState.launchFactoryId;
   const prompt = $('#factory-run-prompt').value.trim();
-  if (!prompt && !standby) { h.showFeedback('Describe what this factory should work on (or click Open Control Room).'); return; }
+  if (!prompt && !standby) { h.showFeedback('Describe what this factory should work on (or open it without a task).'); return; }
   const btn = standby ? $('#factory-run-standby') : $('#factory-run-submit');
   btn.disabled = true;
   try {
@@ -1351,7 +1496,8 @@ async function launchFromDialog(standby = false) {
         standby,
         cwd: selectedProject === '__new__' ? '' : selectedProject,
         newWorkspace: selectedProject === '__new__' ? $('#factory-run-new-ws').value.trim() : '',
-        skipPermissions: $('#factory-run-skip').checked,
+        agents: Object.fromEntries(fState.launchNodes.map(n => [n.id, { device: n.device || '', harness: n.harness, model: n.model || '', skipPermissions: Boolean(n.skipPermissions) }])),
+        saveAgents: $('#factory-run-remember').checked,
         startAllWorkers: standby ? false : $('#factory-run-prewarm').checked,
       }),
       timeout: 30000,
@@ -1494,7 +1640,7 @@ async function onRootClick(e) {
   if (act === 'new-factory') return openStudio(null);
   if (act === 'use-template') return openStudioFromTemplate(btn.dataset.template);
   if (act === 'back-home') { fState.mode = 'home'; fState.activeRunId = null; await loadAll(true); return; }
-  if (act === 'edit-factory') { const f = fState.factories.find(x => x.id === btn.dataset.id); if (f) openStudio(f, 'agent'); return; }
+  if (act === 'edit-factory') { const f = fState.factories.find(x => x.id === btn.dataset.id); if (f) openStudio(f); return; }
   if (act === 'storage-factory') { const f = fState.factories.find(x => x.id === btn.dataset.id); if (f) openStudio(f, 'storage'); return; }
   if (act === 'launch-factory') return openLaunchDialog(btn.dataset.id);
   if (act === 'dup-factory') {
@@ -1517,7 +1663,12 @@ async function onRootClick(e) {
   // Studio actions
   if (act === 'add-preset') return addPresetNode(btn.dataset.preset);
   if (act === 'auto-layout') return autoLayoutDraft();
-  if (act === 'insp-tab') { fState.inspectorTab = btn.dataset.tab; renderStudioInspector(); return; }
+  if (act === 'insp-tab') { fState.inspectorTab = btn.dataset.tab; renderStudio(); return; }
+  if (act === 'open-agent') { fState.openAgentId = fState.openAgentId === btn.dataset.node ? null : btn.dataset.node; renderStudioInspector(); return; }
+  if (act === 'make-lead' && fState.draft) {
+    for (const n of fState.draft.nodes) { n.isOrchestrator = n.id === btn.dataset.node; if (n.isOrchestrator && n.device) applyLeadHome(n); }
+    markDirty(); renderStudioInspector(); return;
+  }
   if (act === 'save-factory') { try { await saveDraft(); } catch (err) { h.showFeedback(err.message); } return; }
   if (act === 'save-and-run') {
     try { const saved = await saveDraft(); if (saved) openLaunchDialog(saved.id); }
@@ -1579,7 +1730,7 @@ async function onRootClick(e) {
   }
 
   // Run Mission Control actions
-  if (act === 'run-side-tab') { fState.runSideTab = btn.dataset.tab; renderRunView(true); return; }
+  if (act === 'run-side-tab') { fState.runSideTab = btn.dataset.tab; fState.forceSide = true; renderRunView(true); return; }
   if (act === 'storage-scope') { fState.runStorageScope = btn.dataset.scope; fState.runOpenFile = null; renderRunView(true); return; }
   if (act === 'steer-orch') return sendOrchMessage(true);
   if (act === 'stop-run') {
@@ -1597,10 +1748,11 @@ async function onRootClick(e) {
     if (sid) h.openSession(sid, btn.dataset.terminal === '1');
     return;
   }
+  if (act === 'inspect-remote') return h.openRemoteSession(btn.dataset.device, btn.dataset.session);
   if (act === 'toggle-control') {
     const nid = btn.dataset.node;
     fState.controlledAgentId = fState.controlledAgentId === nid ? null : nid;
-    if (fState.controlledAgentId !== nid) fState.editingAgentId = null;
+    fState.forceSide = true;
     renderRunView(true);
     if (fState.controlledAgentId) setTimeout(() => $(`#fac-agent-msg-${CSS.escape(nid)}`)?.focus(), 30);
     return;
@@ -1608,6 +1760,7 @@ async function onRootClick(e) {
   if (act === 'toggle-edit-agent') {
     const nid = btn.dataset.node;
     fState.editingAgentId = fState.editingAgentId === nid ? null : nid;
+    fState.forceSide = true;
     renderRunView(true);
     return;
   }
@@ -1668,20 +1821,17 @@ async function onRootClick(e) {
   }
   if (act === 'save-agent-config' && fState.activeRunId) {
     const nid = btn.dataset.node;
-    const harness = $(`#fac-edit-harness-${CSS.escape(nid)}`)?.value || 'auto';
-    const model = $(`#fac-edit-model-${CSS.escape(nid)}`)?.value || '';
-    const skipPermissions = Boolean($(`#fac-edit-skip-${CSS.escape(nid)}`)?.checked);
-    const instructions = $(`#fac-edit-instr-${CSS.escape(nid)}`)?.value ?? '';
     btn.disabled = true;
     try {
       await h.api(`/api/factory-runs/${enc(fState.activeRunId)}/agents/${enc(nid)}`, {
         method: 'PATCH',
-        body: JSON.stringify({ harness, model, skipPermissions, instructions, saveToBlueprint: true }),
+        body: JSON.stringify({ instructions: document.querySelector(`[data-instr-draft="${CSS.escape(nid)}"]`)?.value, saveToBlueprint: true }),
       });
       fState.editingAgentId = null;
       fState.runDetailV = '';
       await loadRunDetail(fState.activeRunId, false);
-      h.showFeedback('Saved subagent settings.');
+      delete fState.instrDrafts[nid];
+      h.showFeedback('Saved instructions.');
     } catch (err) { h.showFeedback(err.message); btn.disabled = false; }
     return;
   }
@@ -1700,6 +1850,7 @@ function onRootInput(e) {
     fState.agentDrafts[e.target.dataset.agentDraft] = e.target.value;
     return;
   }
+  if (e.target.dataset?.instrDraft) { fState.instrDrafts[e.target.dataset.instrDraft] = e.target.value; return; }
   if (fState.mode !== 'studio' || !fState.draft) return;
   if (e.target.id === 'fac-draft-name' || e.target.id === 'fac-insp-name') {
     fState.draft.name = e.target.value;
@@ -1716,12 +1867,14 @@ function onRootInput(e) {
     return;
   }
   const field = e.target.dataset?.nodeField;
-  if (field && fState.selectedNodeId) {
-    const node = fState.draft.nodes.find(n => n.id === fState.selectedNodeId);
+  const nodeId = e.target.closest('[data-agent-row]')?.dataset.agentRow || fState.selectedNodeId;
+  if (field && nodeId) {
+    const node = fState.draft.nodes.find(n => n.id === nodeId);
     if (!node) return;
     if (e.target.type === 'checkbox') return; // handled in onRootChange
     node[field] = e.target.value;
     markDirty();
+    if (field === 'name') { const shown = e.target.closest('[data-agent-row]')?.querySelector('.fac-team-who strong'); if (shown) shown.textContent = node.name; }
     // Update the node card live without stealing focus from the inspector!
     const card = document.querySelector(`.fac-node[data-node-id="${CSS.escape(node.id)}"]`);
     if (card) {
@@ -1732,6 +1885,7 @@ function onRootInput(e) {
 }
 
 function onRootChange(e) {
+  if (e.target.dataset?.pick) { onPick(e); return; }
   if (fState.mode === 'studio' && fState.draft && e.target.id === 'fac-insp-branch') {
     fState.draft.ownBranch = e.target.checked;
     markDirty();
@@ -1745,35 +1899,17 @@ function onRootChange(e) {
     return;
   }
   const field = e.target.dataset?.nodeField;
-  if (field && fState.selectedNodeId) {
-    const node = fState.draft.nodes.find(n => n.id === fState.selectedNodeId);
+  const nodeId = e.target.closest('[data-agent-row]')?.dataset.agentRow || fState.selectedNodeId;
+  if (field && nodeId) {
+    const node = fState.draft.nodes.find(n => n.id === nodeId);
     if (!node) return;
     if (field === 'isOrchestrator') {
       if (!e.target.checked) { e.target.checked = true; h.showFeedback('Every factory needs one Main Orchestrator. Select another agent and mark it as Orchestrator to switch.'); return; }
-      fState.draft.nodes.forEach(n => { n.isOrchestrator = n.id === node.id; });
+      fState.draft.nodes.forEach(n => { n.isOrchestrator = n.id === node.id; if (n.isOrchestrator) applyLeadHome(n); });
       markDirty();
       renderCanvasNodes();
       renderStudioInspector();
       return;
-    }
-    if (field === 'skipPermissions') {
-      node.skipPermissions = e.target.checked;
-      markDirty();
-      renderCanvasNodes();
-      return;
-    }
-    if (field === 'harness') {
-      node.harness = e.target.value;
-      node.model = '';
-      markDirty();
-      renderCanvasNodes();
-      renderStudioInspector();
-      return;
-    }
-    if (field === 'model') {
-      node.model = e.target.value;
-      markDirty();
-      renderCanvasNodes();
     }
   }
 }

@@ -237,6 +237,13 @@ async function createTask(input) {
   return { status:201, value:{ task:publicTask(task) } };
 }
 
+async function cancelTask(id) {
+  const task = tasks.find(t => t.id === id), child = running.get(id);
+  if (!task) return { status:404, value:{ error:'Task not found.' } };
+  if (child) { task.status = 'cancelling'; saveTasks(); killTree(child.pid); }
+  return { status:200, value:{ task:publicTask(task) } };
+}
+
 // --- Exchanges (agents asking sessions things) -----------------------------------------------------------------------
 const exchanges = exchangeStore(dataDir);
 async function sendExchange({ kind, from, to, message, agentPrompt, target, depth = 0 }) {
@@ -251,7 +258,7 @@ setInterval(() => exchanges.sync(id => tasks.find(t => t.id === id)), 3000).unre
 const shedCli = win ? 'shed' : `node ${JSON.stringify(path.join(root, 'bin', 'shed'))}`;
 const mesh = createMesh({
   kind:'agent', store:meshStore(dataDir), label, shedCli, talkers:HARNESSES, exchanges,
-  sessions, publicSession, sessionMessages, endSession, createTask, sendExchange, refreshQueuedTasks:() => {}, syncExchanges:() => exchanges.sync(id => tasks.find(t => t.id === id)), broadcast:() => {},
+  sessions, publicSession, sessionMessages, endSession, createTask, cancelTask, sendExchange, refreshQueuedTasks:() => {}, syncExchanges:() => exchanges.sync(id => tasks.find(t => t.id === id)), broadcast:() => {},
   task:id => tasks.find(t => t.id === id), publicTask, markTask:(id, patch) => { const t = tasks.find(x => x.id === id); if (t) { Object.assign(t, patch); saveTasks(); } },
   readyHarnesses:() => HARNESSES.filter(h => installed[h]),
 });

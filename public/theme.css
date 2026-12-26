@@ -1349,13 +1349,55 @@ img.brand-mark { background: none; image-rendering: pixelated; }
 .fac-feed-reply pre { margin: 6px 0 0; padding: 8px; border-radius: 6px; background: #f3f1ea; font: 400 11px/1.45 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 220px; overflow-y: auto; }
 
 /* Launch Factory Modal */
-.factory-run-dialog { max-width: 560px; width: calc(100% - 28px); }
-.fac-run-roster { display: flex; flex-wrap: wrap; gap: 5px; margin: 0 0 14px; }
+.factory-run-dialog { max-width: 860px; width: calc(100% - 28px); }
 .fac-run-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
 .fac-run-checks { display: flex; flex-direction: column; gap: 7px; margin: 10px 0 12px; font-size: 12.5px; color: var(--ink); }
 .fac-run-checks label { display: flex; align-items: center; gap: 8px; cursor: pointer; }
 .fac-run-checks input { accent-color: var(--accent); }
 .fac-run-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+
+/* Who runs where: one row per agent */
+.fac-studio-tabs { display: flex; gap: 4px; margin-bottom: 16px; border-bottom: 1px solid var(--line); overflow-x: auto; }
+.fac-studio-tabs button { border: 0; background: none; padding: 9px 14px; font: 600 13px var(--sans); color: var(--muted); cursor: pointer; border-bottom: 2px solid transparent; margin-bottom: -1px; white-space: nowrap; }
+.fac-studio-tabs button.active { color: var(--ink); border-bottom-color: var(--accent); }
+.fac-solo-body { max-width: 720px; }
+.fac-team { container-type: inline-size; display: flex; flex-direction: column; gap: 8px; text-align: left; }
+.fac-team-head, .fac-team-row { display: grid; grid-template-columns: minmax(150px, 1fr) minmax(0, 2.7fr); gap: 12px; align-items: center; padding: 0 12px; }
+.fac-team-head { font: 600 11px var(--sans); color: var(--quiet); }
+.fac-team-row { padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.fac-team-row.is-orch { border-color: #dfbfb0; background: #fffaf6; }
+.fac-team-row.is-all { background: #f5f2eb; border-style: dashed; border-color: #cfc9bc; }
+.fac-team-who { min-width: 0; display: flex; align-items: center; gap: 9px; border: 0; padding: 0; background: none; text-align: left; color: var(--ink); font-family: var(--sans); }
+.fac-team-row.is-all .fac-team-who { display: block; }
+button.fac-team-who { cursor: pointer; }
+.fac-team-who .critter { width: 32px; height: 26px; flex: none; }
+.fac-team-who > span { min-width: 0; }
+.fac-team-who strong { display: block; font-size: 13.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fac-team-who small { display: block; font-size: 11.5px; color: var(--muted); }
+.fac-team-who u { color: var(--accent); }
+.fac-picks { display: grid; grid-template-columns: 1.1fr 1.1fr 1.2fr minmax(98px, .8fr); gap: 8px; align-items: center; min-width: 0; }
+.fac-pick { min-width: 0; }
+.fac-pick > span:first-child:not(.fac-skip) { display: none; font: 600 11px var(--sans); color: var(--quiet); margin-bottom: 3px; }
+.fac-pick select { width: 100%; min-width: 0; box-sizing: border-box; padding: 7px 8px; border-radius: 6px; border: 1px solid #d9d5cb; background: #fffefa; color: var(--ink); font: 400 12.5px var(--sans); text-overflow: ellipsis; }
+.fac-pick select:disabled { color: var(--quiet); background: #f4f2ec; }
+.fac-skip { display: inline-flex; align-items: center; gap: 6px; padding: 6px 9px; border-radius: 6px; border: 1px solid #d9d5cb; background: #fffefa; font: 500 12px var(--sans); color: var(--muted); cursor: pointer; white-space: nowrap; }
+.fac-skip input { margin: 0; accent-color: #8f663b; }
+.fac-skip.is-on { background: #f7ebd7; border-color: #dfc59c; color: #7a5429; }
+.fac-skip.is-fixed { border-color: transparent; background: none; cursor: default; padding-left: 0; }
+.fac-team-edit { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 10px; padding-top: 12px; border-top: 1px solid #ece7dc; }
+.fac-team-edit-foot { display: flex; gap: 8px; justify-content: flex-end; }
+.fac-team-add { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 0; }
+.fac-team-add span { font-size: 12.5px; color: var(--muted); margin-right: 4px; }
+.fac-team-note { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--muted); }
+.fac-run-team-label { margin: 14px 0 6px; font-size: 13px; font-weight: 600; text-align: left; }
+/* Narrow places (a phone, the side panel of a run): the labels move onto the controls, two by two. */
+.fac-worker-edit, .fac-insp-section { container-type: inline-size; }
+@container (max-width: 640px) {
+  .fac-team-head { display: none; }
+  .fac-team-row { grid-template-columns: minmax(0, 1fr); }
+  .fac-picks { grid-template-columns: 1fr 1fr; }
+  .fac-pick > span:first-child:not(.fac-skip) { display: block; }
+}
 
 @media (max-width: 1120px) {
   .fac-studio-shell { grid-template-columns: 1fr; }

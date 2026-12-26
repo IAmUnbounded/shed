@@ -1,0 +1,33 @@
+# Shed (harness-router-web)
+> Local web task plane for coding agents (Claude Code, Codex, Gemini, Pi, OpenCode, Antigravity), used from a phone or browser. Live, in daily use.
+
+## What it is
+Shows and continues agent sessions on this Mac and on other devices of the tailnet, starts new ones, and runs "factories" (reusable teams of agents). Public repo: github.com/IAmUnbounded/shed. Website: shed-sigma.vercel.app.
+
+## Stack & layout
+Plain Node (ES modules, no build step, no framework). Three dependencies.
+- `server/index.js`: HTTP API, task planning and starting, factory runs
+- `server/factories.js`: factory blueprints, storage, prompts. `server/factory-remote.js`: factory agents on another device
+- `server/mesh.js`, `mesh-api.js`: devices over Tailscale (port 4380). `mesh-agent.js`: headless agent for Windows/Linux
+- `server/terminal.js`: types into and reads Terminal.app
+- `public/`: `app.js`, `factories.js`, `devices.js`, `theme.css`
+- `bin/shed`: the CLI agents use. `site/`: website and installer. `video/`: promo videos (Remotion)
+
+## How to run
+- `npm install`, `npm start` (port 4378), `npm test`
+- The live server is the launch agent `com.local.jev-task-plane`, which runs from `~/harness-router-web`. Restart: `launchctl kickstart -k gui/$(id -u)/com.local.jev-task-plane`. Terminal sessions keep going.
+- Try changes beside it with another `PORT`, plus `LAYA_DATA_DIR`, `SHED_FACTORIES_DIR`, `LAYA_TOKEN` and `SHED_MESH=0`.
+
+## Current state
+- Factories: Team tab with device, harness, model and skip permissions per agent; same controls in the Run dialog and on live agents.
+- Skip permissions is offered everywhere an agent is started.
+- Branch `wip/launch-teaser-video` (local only) holds an unfinished launch teaser; its renders are in `video/out/shed-launch-teaser` (ignored by git).
+
+## Next steps
+- Update the Shed agent on the Windows laptop, so factory agents there can be stopped from the Mac.
+
+## Gotchas
+- `~/harness-router-web` is the only real copy. Folders under `~/Shed Workspaces/branches` are git worktrees Shed makes per session; their `node_modules` is a symlink to the main one.
+- Data (tasks, settings, factories) is in `.jev-data/` of the main folder and ignored by git.
+- A follow-up typed into an open terminal keeps that terminal's permissions; new ones need a restart of the agent.
+- A live run's side panel is not redrawn while something in it is being edited. Set `fState.forceSide` for redraws the user asked for.

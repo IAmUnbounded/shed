@@ -33,7 +33,8 @@ import { cleanupSuggestions } from './cleanup.js';
 import { trustShedWorkspace } from './trust.js';
 import { meshStore, tailnet, whois, isTailnetIp, deviceName as tailnetName } from './mesh.js';
 import { createMesh } from './mesh-api.js';
-import { factoryStore, factorySummary, runSummary, findFactoryAgent, buildOrchestratorPrompt, buildWorkerPrompt, ROLE_PRESETS, STARTER_TEMPLATES } from './factories.js';
+import { factoryRemote } from './factory-remote.js';
+import { factoryStore, factorySummary, runSummary, findFactoryAgent, applyAgentSetup, buildOrchestratorPrompt, buildWorkerPrompt, ROLE_PRESETS, STARTER_TEMPLATES } from './factories.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const publicDir = path.join(root, 'public');
@@ -603,7 +604,7 @@ function writeJson(res, status, text, headers = {}) {
 }
 // Lists only need what a row shows; the full task (reply text and all) loads when one is opened.
 const taskSummary = t => ({ id:t.id, title:t.title, status:t.status, harness:t.harness, mode:t.mode || 'build', sessionId:t.sessionId, cwd:t.cwd, createdAt:t.createdAt, updatedAt:t.updatedAt, delivery:t.delivery, tty:t.tty, waitingOn:t.waitingOn, handoffFrom:t.handoffFrom, returnedTo:t.returnedTo, model:t.model, modelSource:t.modelSource, routeSource:t.routeSource, error:(t.error || '').slice(0, 300) });
-const publicTask = ({ agentPrompt, transcriptFile, transcriptOffset, claudeSessionId, nativeSessionId, submitRetries, lastSubmitRetry, waitNotified, ...rest }) => rest;
+const publicTask = ({ agentPrompt, transcriptFile, transcriptOffset, claudeSessionId, nativeSessionId, submitRetries, lastSubmitRetry, waitNotified, remote, ...rest }) => remote ? { ...rest, device:remote.device, remoteSessionId:remote.sessionId || null } : rest;
 function sendText(res, status, text) {
   res.writeHead(status, { ...SECURITY_HEADERS, 'Content-Type':'text/plain; charset=utf-8', 'Cache-Control':'no-store' });
   res.end(text);
@@ -885,7 +886,10 @@ async function launchFactoryRun(factory, input) {
 
   const runId = `run-${crypto.randomUUID().slice(0, 8)}`;
   const now = new Date().toISOString();
-  const nodes = (factory.nodes || []).map(n => ({ ...n }));
+  // Device, harness, model and permissions can be picked per agent for this run, and kept for the next ones.
+  const setups = input.agents && typeof input.agents === 'object' ? input.agents : {};
+  const nodes = (factory.nodes || []).map(n => applyAgentSetup({ ...n }, Object.hasOwn(setups, n.id) ? setups[n.id] || {} : {}));
+  if (input.saveAgents) factories.update(factory.id, { nodes });
   const edges = (factory.edges || []).map(e => ({ ...e }));
   const orch = nodes.find(n => n.isOrchestrator) || nodes[0];
   if (!orch) throw Object.assign(new Error('This factory has no agents configured.'), { status: 400 });
@@ -896,6 +900,7 @@ async function launchFactoryRun(factory, input) {
     role: n.role,
     harness: n.harness || 'auto',
     model: n.model || '',
+    device: n.device || '',
     isOrchestrator: n.id === orch.id,
     status: !standby && n.id === orch.id ? 'running' : 'standby',
     liveState: !standby && n.id === orch.id ? 'working' : 'standby',
@@ -1016,11 +1021,16 @@ async function delegateFactoryAgent(run, { to, message, from = '', fromNode = nu
     isOrchestrator: targetNode.id === run.orchestratorNodeId, status: 'standby', liveState: 'standby', taskId: null, sessionId: null, tty: null, output: '', error: '', delegationCount: 0, updatedAt: new Date().toISOString(),
   });
 
+  if (targetNode.device) return delegateToDevice(run, { factory, targetNode, ag, sender, message:cleanMsg, fromUser, steer });
   const liveList = sessions(true);
   const existingSession = ag.sessionId ? liveList.find(s => s.id === ag.sessionId) : null;
   if (steer && existingSession && (existingSession.liveState === 'working' || ag.status === 'running')) {
     await stopFactoryAgent(run, targetNode.id, { silentLog: true });
+  } else if (ag.permissionsChanged && existingSession?.tty && existingSession.liveState !== 'working') {
+    // Permissions are set when the agent starts, so it is closed here and resumed with the new ones.
+    await stopFactoryAgent(run, targetNode.id, { silentLog: true });
   }
+  delete ag.permissionsChanged;
   const isFollowup = Boolean(existingSession);
   const workerPrompt = buildWorkerPrompt({ factory, run, node: targetNode, fromAgent: sender, message: steer ? steerPrompt(cleanMsg) : cleanMsg, shedCli, isFollowup });
 
@@ -1042,6 +1052,31 @@ async function delegateFactoryAgent(run, { to, message, from = '', fromNode = nu
   Object.assign(task, { factoryRunId: run.id, factoryAgentId: targetNode.id });
   saveTasks();
 
+  return recordDelegation(run, { targetNode, ag, sender, task, message:cleanMsg, fromUser, steer });
+}
+
+// The same, for an agent set to run on another device: Shed there runs it, and a task here follows it.
+async function delegateToDevice(run, { factory, targetNode, ag, sender, message, fromUser, steer }) {
+  const target = await remoteAgents.device(targetNode.device, targetNode.harness || 'auto');
+  if (!target) throw Object.assign(new Error(`${targetNode.device} is this device. Set ${targetNode.name} to run on this Mac.`), { status: 409 });
+  const current = tasks.find(t => t.id === ag.taskId && t.delivery === 'remote' && t.status === 'running');
+  if (current && !steer) throw Object.assign(new Error(`${targetNode.name} is still working on ${targetNode.device}. Wait for it, or steer it.`), { status: 409 });
+  if (current) await stopFactoryAgent(run, targetNode.id, { silentLog: true });
+  const sessionId = ag.remoteSessionId || '';
+  const harness = targetNode.harness || 'auto';
+  const text = steer ? steerPrompt(message) : message;
+  const task = remoteAgents.start({
+    run, target, harness, model: targetNode.model || '', sessionId, ownBranch: Boolean(run.branch),
+    prompt: `[${run.factoryName} · ${targetNode.name}] ${message}`, title: titleFor(`[${run.factoryName} · ${targetNode.name}] ${message}`),
+    skipPermissions: Boolean(run.skipPermissions || targetNode.skipPermissions || defaultSkipPrefs(settings.defaultSkip)[harness]),
+    buildPrompt: there => buildWorkerPrompt({ factory, run: { ...run, runStorageDir: there.runStorageDir, storageDir: there.storageDir }, node: { ...targetNode, instructions: there.localize(targetNode.instructions || '') }, fromAgent: sender, message: there.localize(text), shedCli, isFollowup: Boolean(sessionId), remote: there }),
+  });
+  Object.assign(task, { factoryRunId: run.id, factoryAgentId: targetNode.id });
+  saveTasks();
+  return recordDelegation(run, { targetNode, ag, sender, task, message, fromUser, steer });
+}
+
+function recordDelegation(run, { targetNode, ag, sender, task, message:cleanMsg, fromUser, steer }) {
   const now = new Date().toISOString();
   const delegation = {
     id: `del-${crypto.randomUUID().slice(0, 8)}`,
@@ -1081,10 +1116,12 @@ async function stopFactoryAgent(run, nodeId, { silentLog = false } = {}) {
   if (!node) throw Object.assign(new Error('Agent not found in this factory run.'), { status: 404 });
   const ag = run.agents?.[node.id];
   if (!ag) return { stopped: false };
+  const remoteTask = tasks.find(t => t.id === ag.taskId && t.delivery === 'remote' && t.status === 'running');
+  if (remoteTask) await remoteAgents.cancel(remoteTask);
   const list = sessions(true);
   const session = ag.sessionId ? list.find(s => s.id === ag.sessionId) : null;
   const target = session ? endTarget(session) : null;
-  let stopped = false;
+  let stopped = Boolean(remoteTask);
   if (target) { await endAgent(target).catch(() => {}); stopped = true; }
   if (ag.taskId && active.has(ag.taskId)) {
     const task = tasks.find(t => t.id === ag.taskId);
@@ -1117,17 +1154,28 @@ function updateFactoryRunAgent(run, nodeId, input) {
   const ag = run.agents?.[node.id];
   if (typeof input.name === 'string' && input.name.trim()) node.name = input.name.trim().slice(0, 60);
   if (typeof input.role === 'string' && input.role.trim()) node.role = input.role.trim().slice(0, 48);
-  if (typeof input.harness === 'string') {
-    const hVal = input.harness.trim().toLowerCase();
-    if (hVal === 'auto' || harnesses.includes(hVal)) node.harness = hVal;
+  const next = applyAgentSetup({ ...node }, input);
+  const moved = (next.device || '') !== (node.device || '') || (next.harness || 'auto') !== (node.harness || 'auto');
+  if (moved && ag && (['running', 'asking'].includes(ag.status) || ['working', 'asking'].includes(ag.liveState))) throw Object.assign(new Error(`${node.name} is working. Stop it first, then change its device or harness.`), { status: 409 });
+  // "Skip for everyone" on the run becomes each agent's own setting, so one agent can be switched back.
+  if (input.skipPermissions === false && run.skipPermissions) {
+    for (const n of run.nodes) n.skipPermissions = true;
+    run.skipPermissions = false;
   }
-  if (typeof input.model === 'string') node.model = input.model.trim().slice(0, 100);
+  if (input.skipPermissions !== undefined && ag && Boolean(node.skipPermissions) !== next.skipPermissions) ag.permissionsChanged = true;
+  Object.assign(node, { device: next.device || '', harness: next.harness, model: next.model, skipPermissions: next.skipPermissions });
   if (typeof input.instructions === 'string') node.instructions = input.instructions.trim().slice(0, 8000);
-  if (input.skipPermissions !== undefined) node.skipPermissions = Boolean(input.skipPermissions);
   if (ag) {
     ag.name = node.name;
     ag.role = node.role;
+    // Another device or harness cannot continue the old session, so the next instruction starts a new one.
+    if (moved) {
+      Object.assign(ag, { taskId: null, sessionId: null, remoteSessionId: null, tty: null, status: 'standby', liveState: 'standby', output: '', error: '' });
+      delete ag.permissionsChanged;
+      if (node.id === run.orchestratorNodeId) Object.assign(run, { orchestratorSessionId: null, orchestratorTaskId: null });
+    }
     if (!ag.sessionId) ag.harness = node.harness;
+    ag.device = node.device;
     ag.model = node.model;
     ag.updatedAt = new Date().toISOString();
   }
@@ -1135,11 +1183,11 @@ function updateFactoryRunAgent(run, nodeId, input) {
     const bp = factories.get(run.factoryId);
     const bpNode = bp?.nodes?.find(n => n.id === node.id);
     if (bp && bpNode) {
-      Object.assign(bpNode, { name: node.name, role: node.role, harness: node.harness, model: node.model, instructions: node.instructions, skipPermissions: node.skipPermissions });
+      Object.assign(bpNode, { name: node.name, role: node.role, device: node.device, harness: node.harness, model: node.model, instructions: node.instructions, skipPermissions: node.skipPermissions });
       factories.update(bp.id, bp);
     }
   }
-  factories.addLog(run.id, { fromNodeId: 'user', fromName: 'You', text: `Updated ${node.name} settings (${node.role} · ${node.harness}).` });
+  factories.addLog(run.id, { fromNodeId: 'user', fromName: 'You', text: `Updated ${node.name} settings (${node.role} · ${node.harness}${node.device ? ` on ${node.device}` : ''}).` });
   factories.saveRuns();
   broadcast('factories', { runId: run.id });
   return node;
@@ -1163,7 +1211,12 @@ async function messageFactoryOrchestrator(run, input) {
       const target = endTarget(existing);
       if (target) await endAgent(target).catch(() => {});
       cancelSessionTasks(existing.id, 'Steered by user.');
+    } else if (ag.permissionsChanged && existing.tty && existing.liveState !== 'working') {
+      const target = endTarget(existing);
+      if (target) await endAgent(target).catch(() => {});
+      sessions(true);
     }
+    delete ag.permissionsChanged;
     const { status, value } = await createTask({
       prompt: input.steer ? steerPrompt(userText) : userText,
       mode,
@@ -1223,6 +1276,11 @@ async function stopFactoryRun(run) {
   const list = sessions(true);
   let stoppedCount = 0;
   for (const ag of Object.values(run.agents || {})) {
+    const remoteTask = tasks.find(t => t.id === ag.taskId && t.delivery === 'remote' && t.status === 'running');
+    if (remoteTask) {
+      try { await remoteAgents.cancel(remoteTask); stoppedCount++; }
+      catch (error) { factories.addLog(run.id, { fromName: ag.name, text: `Could not stop ${ag.name} on ${remoteTask.remote.device}: ${error.message}` }); continue; }
+    }
     const session = ag.sessionId ? list.find(s => s.id === ag.sessionId) : null;
     const target = session ? endTarget(session) : null;
     if (target) { await endAgent(target).catch(() => {}); stoppedCount++; }
@@ -1439,8 +1497,12 @@ const mesh = createMesh({
   store:meshStore(dataDir), label, shedCli, talkers:TALKERS, exchanges,
   sessions, publicSession, sessionMessages, createTask, sendExchange, refreshQueuedTasks, syncExchanges, broadcast,
   task:id => tasks.find(t => t.id === id), publicTask, markTask:(id, patch) => { const t = tasks.find(x => x.id === id); if (t) updateTask(t, patch); },
+  cancelTask,
   readyHarnesses:() => Object.entries(harnessHealth() || {}).filter(([name, h]) => h.state === 'ready' && available[name]).map(([name]) => name),
 });
+// Factory agents that run on another device (server/factory-remote.js).
+const remoteAgents = factoryRemote({ mesh, tasks:() => tasks, save:saveTasks, onChange:task => { if (task.factoryRunId) syncFactories(); } });
+setInterval(() => remoteAgents.poll().catch(error => console.error(`Remote agents: ${error.message}`)), 4000).unref();
 function transcriptSize(file) { try { return fs.statSync(file).size; } catch { return 0; } }
 function titleFor(prompt) { return prompt.replace(/\s+/g, ' ').trim().slice(0, 90); }
 function updateTask(task, patch) { Object.assign(task, patch); saveTasks(); }
@@ -1556,7 +1618,8 @@ async function deliverToTerminal(task, route, modelDecision, cwd, agentPrompt, s
   }
 }
 
-const SKIPPABLE_HARNESSES = ['antigravity', 'claude', 'codex'];
+// Pi is missing on purpose: it never asks for permission.
+const SKIPPABLE_HARNESSES = ['antigravity', 'claude', 'codex', 'gemini', 'opencode'];
 function defaultSkipPrefs(saved = {}) {
   const out = {};
   for (const h of SKIPPABLE_HARNESSES) out[h] = Boolean(saved && saved[h]);
@@ -1601,13 +1664,13 @@ function startTask(input, route, modelDecision, requestedCwd = '') {
   function buildArgs(resumeSession, promptText) {
     if (harness === 'codex') return resumeSession ? ['exec', 'resume', '--json', '--skip-git-repo-check', ...modelArgs, ...(skip ? ['--dangerously-bypass-approvals-and-sandbox'] : []), resumeSession.nativeId, '-'] : ['exec', '--json', '--skip-git-repo-check', ...modelArgs, ...(skip ? ['--dangerously-bypass-approvals-and-sandbox'] : []), '-C', cwd, '-'];
     if (harness === 'claude') return ['-p', promptText, '--output-format', 'stream-json', '--verbose', ...(mode === 'plan' ? ['--permission-mode', 'plan'] : []), ...modelArgs, ...(skip ? ['--dangerously-skip-permissions'] : []), ...(resumeSession ? ['--resume', resumeSession.nativeId] : [])];
-    if (harness === 'gemini') return ['-p', promptText, '-o', 'stream-json', ...modelArgs, ...(resumeSession ? ['--resume', resumeSession.nativeId] : [])];
+    if (harness === 'gemini') return ['-p', promptText, '-o', 'stream-json', ...modelArgs, ...(skip ? ['--yolo'] : []), ...(resumeSession ? ['--resume', resumeSession.nativeId] : [])];
     if (harness === 'pi') return ['-p', '--mode', 'json', ...modelArgs, ...(resumeSession ? ['--session', resumeSession.file] : []), promptText];
     if (harness === 'antigravity') {
       trustShedWorkspace('antigravity', cwd);
       return ['-p', promptText, '--output-format', 'stream-json', ...modelArgs, ...(resumeSession ? ['--conversation', resumeSession.nativeId] : []), ...(skip ? ['--dangerously-skip-permissions'] : [])];
     }
-    return ['run', '--format', 'json', ...modelArgs, ...(resumeSession ? ['--session', resumeSession.nativeId] : []), promptText];
+    return ['run', '--format', 'json', ...modelArgs, ...(skip ? ['--auto'] : []), ...(resumeSession ? ['--session', resumeSession.nativeId] : []), promptText];
   }
   function launch(resumeSession, promptText, retried = false) {
     const args = buildArgs(resumeSession, promptText);
@@ -1687,6 +1750,25 @@ function startTask(input, route, modelDecision, requestedCwd = '') {
   }
   launch(route.session, agentPrompt);
   return task;
+}
+
+async function cancelTask(id) {
+  const task = tasks.find(t => t.id === id), child = active.get(id);
+  if (task && child) { updateTask(task, { status:'cancelling' }); child.kill('SIGTERM'); return { status:200, value:{ task:publicTask(task) } }; }
+  if (task?.delivery === 'remote' && task.status === 'running') { await remoteAgents.cancel(task); return { status:200, value:{ task:publicTask(task) } }; }
+  // A task running in a Terminal window: end the agent in that window.
+  if (task?.delivery === 'terminal' && task.tty && ['running', 'cancelling'].includes(task.status)) {
+    const command = cliProcessNames(task.harness);
+    const pid = pidOnTty(task.tty, command);
+    const thread = task.harness === 'codex' && task.sessionId?.startsWith('codex:') ? task.sessionId.slice('codex:'.length) : '';
+    const result = pid ? await endAgent({ pid, command, codexThread:thread }) : { stopped:true };
+    if (!result.stopped) return { status:409, value:{ error:`${label[task.harness] || task.harness} did not stop. Close its Terminal window on the Mac.` } };
+    updateTask(task, { status:'cancelled', error:'Cancelled from Shed.', updatedAt:new Date().toISOString() });
+    if (task.sessionId) cancelSessionTasks(task.sessionId, 'Session ended from Shed.');
+    sessions(true); broadcast('sessions', {});
+    return { status:200, value:{ task:publicTask(task) } };
+  }
+  return { status:404, value:{ error:'Running task not found.' } };
 }
 
 // Who is asking and what this Mac offers: the first thing the app reads.
@@ -2861,22 +2943,8 @@ const server = http.createServer(async (req, res) => {
       return task ? sendVersioned(req, res, { task:publicTask(task) }) : send(res, 404, { error: 'Task not found.' });
     }
     if (pathname.endsWith('/cancel') && pathname.startsWith('/api/tasks/') && req.method === 'POST') {
-      const id = pathname.split('/')[3];
-      const task = tasks.find(t => t.id === id), child = active.get(id);
-      if (task && child) { updateTask(task, { status: 'cancelling' }); child.kill('SIGTERM'); return send(res, 200, { task }); }
-      // A task running in a Terminal window: end the agent in that window.
-      if (task?.delivery === 'terminal' && task.tty && ['running', 'cancelling'].includes(task.status)) {
-        const command = cliProcessNames(task.harness);
-        const pid = pidOnTty(task.tty, command);
-        const thread = task.harness === 'codex' && task.sessionId?.startsWith('codex:') ? task.sessionId.slice('codex:'.length) : '';
-        const result = pid ? await endAgent({ pid, command, codexThread:thread }) : { stopped:true };
-        if (!result.stopped) return send(res, 409, { error:`${label[task.harness] || task.harness} did not stop. Close its Terminal window on the Mac.` });
-        updateTask(task, { status:'cancelled', error:'Cancelled from Shed.', updatedAt:new Date().toISOString() });
-        if (task.sessionId) cancelSessionTasks(task.sessionId, 'Session ended from Shed.');
-        sessions(true); broadcast('sessions', {});
-        return send(res, 200, { task });
-      }
-      return send(res, 404, { error: 'Running task not found.' });
+      const { status, value } = await cancelTask(pathname.split('/')[3]);
+      return send(res, status, value);
     }
     return send(res, 404, { error: 'Not found.' });
   } catch (error) { return send(res, 400, { error: error.message || 'Request failed.' }); }

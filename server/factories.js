@@ -199,6 +199,24 @@ function cleanId(raw, prefix) {
   return cleaned || `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
 }
 
+// The device an agent runs on: '' for this one, or a device name on the tailnet. The lead directs the others with this
+// device's shed command, so it always runs here.
+const cleanDevice = (value, isOrchestrator) => {
+  const name = String(value || '').trim().toLowerCase();
+  return !isOrchestrator && /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(name) ? name : '';
+};
+// Where and how one agent runs. Used when a run starts with its own choices, and when an agent is changed mid-run.
+export function applyAgentSetup(node, input = {}) {
+  if (typeof input.device === 'string') node.device = cleanDevice(input.device, node.isOrchestrator);
+  if (typeof input.harness === 'string') {
+    const harness = input.harness.trim().toLowerCase();
+    if (harness === 'auto' || harnesses.includes(harness)) node.harness = harness;
+  }
+  if (typeof input.model === 'string') node.model = input.model.trim().slice(0, 100);
+  if (input.skipPermissions !== undefined) node.skipPermissions = Boolean(input.skipPermissions);
+  return node;
+}
+
 function clampCoord(value, fallback, min = 0, max = 2400) {
   const n = Number(value);
   return Number.isFinite(n) ? Math.max(min, Math.min(max, Math.round(n))) : fallback;
@@ -233,6 +251,7 @@ export function normalizeBlueprint(input, existing = null) {
       id,
       name: nodeName,
       role,
+      device: String(n?.device || ''),
       harness,
       model,
       instructions,
@@ -247,7 +266,7 @@ export function normalizeBlueprint(input, existing = null) {
   // Guarantee exactly one orchestrator (first marked wins, or first node if none marked).
   let orchIndex = nodes.findIndex(n => n.isOrchestrator);
   if (orchIndex < 0) orchIndex = 0;
-  nodes.forEach((n, idx) => { n.isOrchestrator = idx === orchIndex; });
+  nodes.forEach((n, idx) => { n.isOrchestrator = idx === orchIndex; n.device = cleanDevice(n.device, n.isOrchestrator); });
 
   const rawEdges = Array.isArray(input?.edges) ? input.edges : existing?.edges || [];
   const seenEdgePairs = new Set();
@@ -650,6 +669,7 @@ export function factoryStore(dataDir, factoriesDir) {
           let nextHarness = ag.harness || node.harness;
           let nextTty = ag.tty || null;
 
+          if (task?.remote?.sessionId && ag.remoteSessionId !== task.remote.sessionId) { ag.remoteSessionId = task.remote.sessionId; changed = true; }
           if (task) {
             nextHarness = task.harness || nextHarness;
             nextModel = task.model || nextModel;
@@ -672,7 +692,7 @@ export function factoryStore(dataDir, factoriesDir) {
             else if (session.liveState === 'working') nextStatus = 'running';
             else if (session.liveState === 'open' && nextStatus !== 'running') nextStatus = 'open';
           } else if (task) {
-            nextLive = ['running', 'queued', 'cancelling'].includes(task.status) ? 'working' : 'history';
+            nextLive = ['running', 'queued', 'cancelling'].includes(task.status) ? (task.remote && task.waitingOn ? 'asking' : 'working') : 'history';
           }
 
           if (
@@ -787,7 +807,10 @@ export function runSummary(run) {
       harness: ag.harness || n.harness,
       model: ag.model || n.model || '',
       instructions: n.instructions || '',
-      skipPermissions: Boolean(n.skipPermissions),
+      skipPermissions: Boolean(n.skipPermissions || run.skipPermissions),
+      device: n.device || '',
+      setup: { harness: n.harness || 'auto', model: n.model || '' },
+      remoteSessionId: ag.remoteSessionId || null,
       ...(n.quickActions?.length ? { quickActions: n.quickActions } : {}),
       isOrchestrator: Boolean(n.isOrchestrator),
       status: ag.status || 'standby',
@@ -838,7 +861,7 @@ export function buildOrchestratorPrompt({ factory, run, shedCli }) {
   }).filter(Boolean).join('\n');
 
   const roster = workers.length
-    ? workers.map(w => `- \`${w.id}\` — **${w.name}** (${w.role}, harness: ${LABEL[w.harness] || w.harness}${w.model ? ` · ${w.model}` : ''})\n  Role brief: ${w.instructions || 'General specialist worker.'}`).join('\n')
+    ? workers.map(w => `- \`${w.id}\` — **${w.name}** (${w.role}, harness: ${LABEL[w.harness] || w.harness}${w.model ? ` · ${w.model}` : ''}${w.device ? `, runs on another device: ${w.device}` : ''})\n  Role brief: ${w.instructions || 'General specialist worker.'}`).join('\n')
     : '- (No separate worker agents configured; execute the task directly and use common storage.)';
 
   return [
@@ -850,6 +873,7 @@ export function buildOrchestratorPrompt({ factory, run, shedCli }) {
     `\`TASK.md\` and \`BOARD.md\` have already been created in the run storage folder. Keep \`BOARD.md\` updated with your plan, decisions, and artifact paths so all workers stay aligned.`,
     `## Your Agent Team`,
     roster,
+    workers.some(w => w.device) ? `Agents on another device work in that device's copy of the project, so their code changes are not in this project folder. Only files they save in common storage come back here when they finish. Ask them for a patch file there if you need their changes.` : '',
     edgeText ? `## Factory Workflow Connections\n${edgeText}` : '',
     workers.length ? [
       `## How to Orchestrate Your Team`,
@@ -866,7 +890,7 @@ export function buildOrchestratorPrompt({ factory, run, shedCli }) {
   ].filter(Boolean).join('\n\n');
 }
 
-export function buildWorkerPrompt({ factory, run, node, fromAgent, message, shedCli, isFollowup = false }) {
+export function buildWorkerPrompt({ factory, run, node, fromAgent, message, shedCli, isFollowup = false, remote = null }) {
   const fromLabel = fromAgent ? `${fromAgent.name} (${fromAgent.role})` : 'the Factory Orchestrator';
   if (isFollowup) {
     return [
@@ -891,8 +915,9 @@ export function buildWorkerPrompt({ factory, run, node, fromAgent, message, shed
     `## Common Storage`,
     `- **Run Shared Storage** (read \`TASK.md\` and \`BOARD.md\`, save your outputs/artifacts here): \`${run.runStorageDir}\``,
     `- **Factory Persistent Storage** (reusable factory conventions & playbooks): \`${run.storageDir}\``,
-    outgoing.length ? `## Connected Peers\nIf needed, you can ask a connected agent:\n${outgoing.join('\n')}\nCommand: \`${shedCli} factory delegate ${run.id} <agent-id> "your question" --from ${node.id}\`` : '',
-    `You can also log milestones to the Factory Monitor with: \`${shedCli} factory log ${run.id} "short update" --from ${node.id}\``,
+    remote ? `## Where you are running\nYou run on ${remote.device}, while the rest of the factory runs on another device. The project folder here is \`${remote.cwd}\`. Changes to the project stay on this device. Files you save in the run shared storage are copied back when you finish, so save your deliverables there, and a patch file if others need your code changes. Do not edit \`BOARD.md\`; the orchestrator keeps it.` : '',
+    !remote && outgoing.length ? `## Connected Peers\nIf needed, you can ask a connected agent:\n${outgoing.join('\n')}\nCommand: \`${shedCli} factory delegate ${run.id} <agent-id> "your question" --from ${node.id}\`` : '',
+    remote ? '' : `You can also log milestones to the Factory Monitor with: \`${shedCli} factory log ${run.id} "short update" --from ${node.id}\``,
     `## Assignment from ${fromLabel}`,
     message.trim(),
     `Complete this assignment carefully, save any shared notes or deliverables to \`${run.runStorageDir}\`, and return a clear, concrete summary in your reply (Shed returns your reply directly to ${fromLabel}).`,
