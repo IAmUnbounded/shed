@@ -28,6 +28,7 @@ Plain Node (ES modules, no build step, no framework). Three dependencies.
 - Update the Shed agent on the Windows laptop, so factory agents there can be stopped from the Mac.
 
 ## Gotchas
+- Phone styles are the "Phone layout" block at the end of `public/theme.css` (700px and below). There a live run shows Chat, Squad, Storage or Activity one at a time (`fState.phoneChat`). Check changes at 320 to 430px.
 - Codex stops at "Hooks need review" when its hooks change, even with skip permissions. The agent looks stuck until someone answers in its Terminal window.
 - `~/harness-router-web` is the only real copy. Folders under `~/Shed Workspaces/branches` are git worktrees Shed makes per session; their `node_modules` is a symlink to the main one.
 - Data (tasks, settings, factories) is in `.jev-data/` of the main folder and ignored by git.

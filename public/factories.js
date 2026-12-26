@@ -32,6 +32,7 @@ const fState = {
   activeRunId: null,
   runDetail: null,
   runDetailV: '',
+  phoneChat: true, // phone only: the run shows the chat, or one of the side tabs
   runSideTab: 'squad', // 'squad' | 'storage' | 'activity'
   runStorageScope: 'run', // 'run' | 'shared'
   runOpenFile: null, // { scope, path, content, editable, dirty, isNew }
@@ -650,11 +651,12 @@ function renderStudio() {
   const root = $('#factories-root');
   if (!root || !fState.draft) return;
   const d = fState.draft, tab = fState.inspectorTab;
+  const oldMap = $('#fac-canvas-wrap'), mapAt = oldMap && { left: oldMap.scrollLeft, top: oldMap.scrollTop };
   root.dataset.mode = 'studio';
   root.dataset.homePrint = '';
   root.innerHTML = `
-    <div class="fac-studio-bar">
-      <button class="pill" type="button" data-act="back-home">← Factories</button>
+    <div class="fac-studio-bar ${tab === 'agent' ? 'on-map' : ''}">
+      <button class="pill" type="button" data-act="back-home" aria-label="Back to factories">←<span class="fac-back-text"> Factories</span></button>
       <input class="fac-studio-title-input" id="fac-draft-name" value="${esc(d.name)}" maxlength="80" placeholder="Factory name" aria-label="Factory name">
       <span class="fac-dirty-tag ${d.dirty ? '' : 'hidden'}" id="fac-dirty-tag">Unsaved</span>
       <div class="fac-studio-bar-right">
@@ -674,7 +676,7 @@ function renderStudio() {
 
     ${tab === 'agent' ? `<div class="fac-studio-shell">
       <aside class="fac-palette" aria-label="Agent role palette">
-        <div class="fac-pane-label">DRAG AGENTS ONTO CANVAS</div>
+        <div class="fac-pane-label">ADD AN AGENT</div>
         <div class="fac-palette-list">
           ${(fState.presets || []).map(p => `
             <div class="fac-palette-item ${p.isOrchestrator ? 'is-orch' : ''}" draggable="true" data-preset="${esc(p.key)}" title="Drag onto the canvas or click + to add">
@@ -714,6 +716,9 @@ function renderStudio() {
   renderCanvasNodes();
   renderCanvasWires();
   renderStudioInspector();
+  const map = $('#fac-canvas-wrap'), lead = d.nodes.find(n => n.isOrchestrator) || d.nodes[0];
+  if (map && mapAt) { map.scrollLeft = mapAt.left; map.scrollTop = mapAt.top; }
+  else if (map && lead) map.scrollLeft = Math.max(0, lead.x + 108 - map.clientWidth / 2); // a node is 216 wide
 }
 
 function renderCanvasNodes() {
@@ -1027,7 +1032,7 @@ function renderRunView(silent = false) {
   root.dataset.homePrint = '';
   root.innerHTML = `
     <div class="fac-run-bar">
-      <button class="pill" type="button" data-act="back-home">← Factories</button>
+      <button class="pill" type="button" data-act="back-home" aria-label="Back to factories">←<span class="fac-back-text"> Factories</span></button>
       <div class="fac-run-bar-title">
         <strong>⬡ ${esc(run.factoryName)}</strong>
         <span>${esc(run.title)}</span>
@@ -1040,7 +1045,7 @@ function renderRunView(silent = false) {
       </div>
     </div>
 
-    <div class="fac-mission-grid">
+    <div class="fac-mission-grid ${fState.phoneChat ? 'show-chat' : ''}">
       <section class="fac-orch-pane" aria-label="Orchestrator conversation">
         <div class="fac-orch-head">
           ${h.agentSvg(effectiveSpriteHarness(orchAgent?.harness), orchMood.mood)}
@@ -1066,6 +1071,7 @@ function renderRunView(silent = false) {
 
       <aside class="fac-side-pane">
         <div class="fac-insp-tabs" role="tablist">
+          <button type="button" class="fac-chat-tab" data-act="run-chat-tab">Chat</button>
           <button type="button" class="${fState.runSideTab === 'squad' ? 'active' : ''}" data-act="run-side-tab" data-tab="squad">Squad (${(run.agents || []).length})</button>
           <button type="button" class="${fState.runSideTab === 'storage' ? 'active' : ''}" data-act="run-side-tab" data-tab="storage">Storage (${(detail.storage?.run?.files?.length || 0) + (detail.storage?.shared?.files?.length || 0)})</button>
           <button type="button" class="${fState.runSideTab === 'activity' ? 'active' : ''}" data-act="run-side-tab" data-tab="activity">Activity (${(run.delegations?.length || 0) + (run.logs?.length || 0)})</button>
@@ -1506,7 +1512,7 @@ async function launchFromDialog(standby = false) {
     fState.mode = 'run';
     fState.activeRunId = data.run.id;
     fState.runDetailV = '';
-    fState.runSideTab = 'squad';
+    fState.runSideTab = 'squad'; fState.phoneChat = true;
     fState.runOpenFile = null;
     fState.controlledAgentId = null;
     fState.editingAgentId = null;
@@ -1626,7 +1632,7 @@ async function onRootClick(e) {
     fState.mode = 'run';
     fState.activeRunId = openRun.dataset.openFactoryRun;
     fState.runDetailV = '';
-    fState.runSideTab = 'squad';
+    fState.runSideTab = 'squad'; fState.phoneChat = true;
     fState.runOpenFile = null;
     fState.pendingOrchMsgs = [];
     await loadRunDetail(fState.activeRunId, false);
@@ -1730,7 +1736,14 @@ async function onRootClick(e) {
   }
 
   // Run Mission Control actions
-  if (act === 'run-side-tab') { fState.runSideTab = btn.dataset.tab; fState.forceSide = true; renderRunView(true); return; }
+  if (act === 'run-chat-tab' || act === 'run-side-tab') {
+    fState.phoneChat = act === 'run-chat-tab';
+    $('.fac-mission-grid')?.classList.toggle('show-chat', fState.phoneChat);
+    if (fState.phoneChat) { const stream = $('#fac-orch-messages'); if (stream) stream.scrollTop = stream.scrollHeight; return; }
+    fState.runSideTab = btn.dataset.tab; fState.forceSide = true;
+    document.querySelectorAll('[data-act="run-side-tab"]').forEach(el => el.classList.toggle('active', el === btn));
+    renderRunView(true); return;
+  }
   if (act === 'storage-scope') { fState.runStorageScope = btn.dataset.scope; fState.runOpenFile = null; renderRunView(true); return; }
   if (act === 'steer-orch') return sendOrchMessage(true);
   if (act === 'stop-run') {

@@ -1409,3 +1409,87 @@ button.fac-team-who { cursor: pointer; }
 @media (max-width: 700px) {
   .fac-orch-actions .composer-hint { display: none; }
 }
+
+/* Phone layout */
+.fac-chat-tab { display: none; }
+@media (max-width: 1120px) {
+  .fac-canvas-wrap { order: -2; }
+  .fac-inspector { order: -1; }
+}
+@media (pointer: coarse) {
+  /* A finger on the empty map scrolls it; a finger on an agent or its handle drags that. */
+  .fac-canvas { touch-action: auto; }
+  .fac-node, [data-port-out] { touch-action: none; }
+}
+@media (max-width: 700px) {
+  .topbar-root, .live-indicator span, .topbar .avatar { display: none; }
+  .topbar-path { flex: 1; min-width: 0; margin-right: 8px; }
+  .topbar-path b { display: block; font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mobile-menu { flex: none; margin-right: 0; }
+  .topbar-right { flex: none; gap: 8px; }
+  .voice-launch { height: 38px; }
+  .live-indicator { margin-left: 2px; }
+  .page-heading { padding: 24px 0 20px; }
+  .fac-page-head { gap: 0; }
+  .fac-head-actions { padding-bottom: 8px; }
+  .section-head p { max-width: none; }
+
+  .fac-studio-bar, .fac-run-bar { padding: 12px 0; gap: 10px 8px; margin-bottom: 12px; }
+  .fac-back-text { display: none; }
+  .fac-studio-bar > .pill, .fac-run-bar > .pill { width: 44px; height: 44px; justify-content: center; padding: 0; font-size: 18px; flex: none; }
+  .fac-studio-title-input { flex: 1 1 0; min-width: 0; font-size: 21px !important; padding: 4px; text-overflow: ellipsis; }
+  .fac-studio-bar-right, .fac-run-bar-actions { flex: 1 1 100%; min-width: 0; margin: 0; flex-wrap: nowrap; }
+  .fac-studio-bar-right > *, .fac-run-bar-actions > * { min-height: 44px; white-space: nowrap; justify-content: center; }
+  .fac-studio-bar-right .fac-tpl-select { flex: 1 1 0; min-width: 0; }
+  .on-map .fac-tpl-select { display: none; }
+  .on-map .fac-studio-bar-right > *, .fac-run-bar-actions > * { flex: 1 1 auto; }
+  .fac-run-bar-title { flex: 1 1 0; }
+  .fac-run-bar-title span { font-size: 17px; }
+  .fac-studio-tabs { margin-bottom: 12px; }
+  .fac-studio-tabs button { flex: 1; min-height: 44px; padding: 8px 6px; }
+
+  .fac-canvas-wrap { max-height: 58vh; max-height: 58dvh; }
+  .fac-palette-list { grid-template-columns: 1fr 1fr; }
+  .fac-palette-tip { display: none; }
+  .fac-pal-add { width: 36px; height: 36px; }
+
+  /* A run shows one thing at a time: Chat, Squad, Storage or Activity. */
+  .fac-mission-grid { gap: 0; }
+  .fac-side-pane { display: contents; }
+  .fac-mission-grid .fac-insp-tabs { order: -1; margin-bottom: 12px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  .fac-mission-grid .fac-insp-tabs button { min-height: 44px; padding: 8px 2px; font-size: 12.5px; white-space: nowrap; }
+  .fac-chat-tab { display: block; }
+  .show-chat .fac-insp-tabs button.active { background: none; color: var(--muted); box-shadow: none; border-bottom-color: transparent; }
+  .show-chat .fac-insp-tabs .fac-chat-tab { background: var(--surface); color: var(--ink); border-bottom: 2px solid var(--accent); }
+  .show-chat .fac-side-body, .fac-mission-grid:not(.show-chat) .fac-orch-pane { display: none; }
+  .fac-side-body { padding: 0; overflow: visible; }
+  .fac-orch-pane { height: calc(100vh - 268px); height: calc(100dvh - 268px); min-height: 360px; max-height: none; }
+  .fac-orch-messages { min-height: 0; padding: 12px; }
+  .fac-orch-tag { display: none; }
+  .fac-orch-head { padding: 9px 12px; }
+  .fac-orch-composer { padding: 10px; }
+  .fac-orch-actions select { min-height: 44px; }
+  .fac-orch-actions .send-button { margin-left: auto; min-height: 44px; }
+  .fac-worker-info small { white-space: normal; font-size: 11.5px; }
+  .fac-quick-chip { min-height: 38px; padding: 6px 12px; font-size: 12.5px; }
+  .fac-pick select { min-height: 44px; padding: 7px 6px; }
+  .fac-skip { min-height: 44px; box-sizing: border-box; font-size: 13px; }
+
+  /* The Run window fills the screen and keeps its buttons in reach. */
+  .factory-run-dialog { width: 100%; max-width: none; height: 100%; max-height: none; margin: 0; border: 0; border-radius: 0; padding: calc(16px + env(safe-area-inset-top)) 16px 0; }
+  .factory-run-dialog h2 { font-size: 23px; padding-right: 36px; }
+  .factory-run-dialog .dialog-close { top: calc(8px + env(safe-area-inset-top)); right: 8px; width: 44px; height: 44px; }
+  .factory-run-dialog textarea { min-height: 84px; height: 84px; }
+  .fac-run-checks label { min-height: 40px; }
+  .fac-run-actions { position: sticky; bottom: 0; z-index: 2; margin: 0 -16px; padding: 10px 16px calc(10px + env(safe-area-inset-bottom)); background: var(--paper); border-top: 1px solid var(--line); }
+  .fac-run-actions > * { min-height: 44px; justify-content: center; }
+  .fac-run-actions .send-button { flex: 1; }
+
+  /* Devices: the title gets the full width, moving sits under it. */
+  .mesh-session-main { flex: 1 1 100%; }
+  .mesh-session-main > :first-child { flex: none; }
+  .mesh-move { flex: 1 1 100%; }
+  .mesh-move select { flex: 1; min-width: 0; max-width: none; min-height: 40px; padding: 0 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); }
+  .mesh-sessions { max-height: 60vh; }
+}
+@media (max-width: 385px) { .factories-launch span + span { display: none; } }
