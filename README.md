@@ -107,6 +107,8 @@ Agents can do the same from their shell: `shed devices`, `shed sessions <device>
 
 **Windows (and Linux) PCs** run the Shed agent (`server/mesh-agent.js`, needs only Node 20+). It takes files, folders and folder links, lists its Claude and Codex sessions, and runs them headless: new sessions, follow-ups, sessions moved over from a Mac, and messages from other agents. To install it, open PowerShell as Administrator on the PC and run the command shown on its card in the Devices page (`irm http://<mac tailscale ip>:4380/mesh/v1/install.ps1 | iex`). It installs Node with winget if needed, opens port 4380 to Tailscale addresses only, and runs at startup as a background task. Run it again to update; remove it with `%LOCALAPPDATA%\Shed\uninstall.ps1`.
 
+**Pick a device, or switch mid conversation.** The Device menu next to Harness and Model starts a new session on any device running Shed. In an open conversation, the "On <device>" menu under the message box moves it: Claude resumes there with its full history, and other harnesses start a new session that reads the old one first. The copy you leave is closed. A project the other device does not have is copied; one it already has is updated only if you tick the box, and newer files there are kept.
+
 Each Shed listens for the others on its Tailscale address only (port 4380, `SHED_MESH_PORT`), never on Wi-Fi or through a tunnel. A caller is identified with `tailscale whois`. Only devices signed in to your own Tailscale account get in; another person's or a tagged device needs **Trust** on the Devices page. Other devices can only reach your home folder, and never hidden folders like `~/.ssh`. Turn the mesh off on the Devices page, or with `SHED_MESH=0`.
 
 ## Security
