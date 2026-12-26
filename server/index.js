@@ -249,6 +249,7 @@ function startupPrompt(task) {
     reading.pending = true;
     readTerminalAsync(task.tty, 16).then(text => { reading.text = text || ''; }).catch(() => {}).finally(() => { reading.at = Date.now(); reading.pending = false; });
   }
+  if (!reading.at) return 'Reading its window'; // not read yet (Shed just restarted): too early to give up on it
   const screen = reading.text;
   const pattern = task.harness === 'antigravity' ? AG_STARTUP_PROMPT : STARTUP_PROMPT;
   if (!pattern.test(screen)) return '';
