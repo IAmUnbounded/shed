@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import QRCode from 'qrcode';
 import { discoverSessions, sessionSourcesVersion, publicSession, sessionMessages, codexQueuedProgress, claudeTerminalProgress, findCodexTranscript, antigravityCliTranscriptPath, antigravityRunStatus, antigravityTerminalProgress, findAntigravityTranscript } from './sessions.js';
 import { codexWorkState, terminalIsAsking, terminalState, parseTerminalScreen, claudeLiveState, footerMode, activeOnScreen, antigravityLiveState, antigravityConversationForPid } from './live.js';
-import { claudeLiveSessions, typeIntoTerminal, readTerminal, openTerminal, pidOnTty, agentInForeground, typeIntoTerminalAsync, readTerminalAsync, openTerminalAsync, stopAgent, closeTerminalTab, ttyOf, processStartMs, runInTab, canSkipPermissions } from './terminal.js';
+import { claudeLiveSessions, typeIntoTerminal, readTerminal, openTerminal, pidOnTty, agentInForeground, typeIntoTerminalAsync, readTerminalAsync, openTerminalAsync, stopAgent, closeTerminalTab, ttyOf, processStartMs, runInTab, canSkipPermissions, cliPermissionMode } from './terminal.js';
 import { autoClosePrefs, idleSessions } from './idle.js';
 import { exchangeStore, exchangeSummary, refusal, depthFor, messagePrompt, introductionPrompt, describe } from './exchanges.js';
 import { rankSessions, autoRoutePrefs, routableHarnesses } from './router.js';
@@ -230,7 +230,8 @@ function withTrackedTerminals(list) {
     const screen = terminalState(tty, 'antigravity');
     const run = antigravityRunStatus(session.nativeId);
     const dbState = antigravityLiveState({ agStatus:run.status || session.agStatus, updatedAt:run.updatedAt || session.updatedAt }, true);
-    const permissions = canSkipPermissions(pid) ? 'skip' : screen.mode || session.permissions || '';
+    const cliMode = cliPermissionMode(pid);
+    const permissions = cliMode === 'skip' ? 'skip' : screen.mode || cliMode || session.permissions || '';
     return { ...session, tty, liveState:screen.asking ? 'asking' : dbState || (screen.active ? 'working' : 'open'), ...(permissions ? { permissions } : {}) };
   });
 }
@@ -956,7 +957,7 @@ async function launchFactoryRun(factory, input) {
     followup: 'auto',
     attachments: attachmentIds,
     attachmentPaths: [],
-    skipPermissions: Boolean(input.skipPermissions || orch.skipPermissions),
+    skipPermissions: (input.skipPermissions || orch.skipPermissions) ? true : undefined,
   });
   const task = startTask({ ...planned.input, agentPrompt: orchPrompt }, planned.route, planned.model, runCwd);
   Object.assign(task, { factoryRunId: runId, factoryAgentId: orch.id, ...(branch ? { branch, project } : {}) });
@@ -1035,7 +1036,7 @@ async function delegateFactoryAgent(run, { to, message, from = '', fromNode = nu
     followup: isFollowup ? 'stay' : 'auto',
     attachments: [],
     attachmentPaths: [],
-    skipPermissions: Boolean(run.skipPermissions || targetNode.skipPermissions),
+    skipPermissions: (run.skipPermissions || targetNode.skipPermissions) ? true : undefined,
   });
   const task = startTask({ ...planned.input, agentPrompt: workerPrompt }, planned.route, planned.model, isFollowup ? planned.cwd : run.cwd);
   Object.assign(task, { factoryRunId: run.id, factoryAgentId: targetNode.id });
@@ -1174,7 +1175,7 @@ async function messageFactoryOrchestrator(run, input) {
       sessionId: existing.id,
       followup: 'stay',
       attachments: attachmentIds,
-      skipPermissions: Boolean(run.skipPermissions || orch.skipPermissions),
+      skipPermissions: (run.skipPermissions || orch.skipPermissions) ? true : undefined,
     });
     if (status >= 400) throw Object.assign(new Error(value.error || 'Could not message orchestrator.'), { status });
     if (value.task) {
@@ -1205,7 +1206,7 @@ async function messageFactoryOrchestrator(run, input) {
     followup: 'auto',
     attachments: attachmentIds,
     attachmentPaths: [],
-    skipPermissions: Boolean(run.skipPermissions || orch.skipPermissions),
+    skipPermissions: (run.skipPermissions || orch.skipPermissions) ? true : undefined,
   });
   const task = startTask({ ...planned.input, agentPrompt: followPrompt }, planned.route, planned.model, run.cwd);
   Object.assign(task, { factoryRunId: run.id, factoryAgentId: orch.id });
@@ -1269,7 +1270,7 @@ async function drainQueue(targetSessionId = '') {
       const { input:planned, route, cwd, model } = await planTask({
         prompt: next.prompt, mode: next.mode, harness: 'auto', model: next.model || '',
         sessionId: sid, followup: next.followup || 'stay', newSession: false,
-        attachments: next.attachments || [], attachmentPaths: [], skipPermissions: Boolean(next.skipPermissions),
+        attachments: next.attachments || [], attachmentPaths: [], ...(next.skipPermissions !== undefined ? { skipPermissions: Boolean(next.skipPermissions) } : {}),
       });
       const targetCwd = route.session?.cwd || cwd;
       if (next.mode !== 'plan' && targetCwd) {
@@ -1555,6 +1556,13 @@ async function deliverToTerminal(task, route, modelDecision, cwd, agentPrompt, s
   }
 }
 
+const SKIPPABLE_HARNESSES = ['antigravity', 'claude', 'codex'];
+function defaultSkipPrefs(saved = {}) {
+  const out = {};
+  for (const h of SKIPPABLE_HARNESSES) out[h] = Boolean(saved && saved[h]);
+  return out;
+}
+
 function startTask(input, route, modelDecision, requestedCwd = '') {
   const mode = input.mode === 'plan' ? 'plan' : 'build';
   let agentPrompt = (input.agentPrompt || input.prompt).trim();
@@ -1562,6 +1570,7 @@ function startTask(input, route, modelDecision, requestedCwd = '') {
   const harness = route.session?.harness || route.harness;
   if (!available[harness]) throw new Error(`${harness} CLI is not installed on this desktop.`);
   if (harness === 'gemini' && route.session && !route.session.cwd && !requestedCwd) throw new Error('This Gemini record does not include its original project path, so it cannot be resumed safely.');
+  const skip = input.skipPermissions === true || (input.skipPermissions !== false && Boolean(defaultSkipPrefs(settings.defaultSkip)[harness]));
   const cwd = route.session?.cwd && fs.existsSync(route.session.cwd) ? route.session.cwd :
     requestedCwd && fs.existsSync(requestedCwd) && fs.statSync(requestedCwd).isDirectory() ? requestedCwd : root;
   // Attached files move into the project, and the agent is told where they are.
@@ -1584,19 +1593,19 @@ function startTask(input, route, modelDecision, requestedCwd = '') {
     return task;
   }
   if ((harness === 'claude' && process.env.LAYA_HEADLESS_CLAUDE !== '1') || (harness === 'codex' && process.env.LAYA_HEADLESS_CODEX !== '1') || (harness === 'antigravity' && process.env.LAYA_HEADLESS_ANTIGRAVITY !== '1')) {
-    startTerminalTask(task, route, modelDecision, cwd, agentPrompt, Boolean(input.skipPermissions));
+    startTerminalTask(task, route, modelDecision, cwd, agentPrompt, skip);
     return task;
   }
   let command = cliCommand(harness);
   const modelArgs = modelDecision.model ? ['--model', modelDecision.model] : [];
   function buildArgs(resumeSession, promptText) {
-    if (harness === 'codex') return resumeSession ? ['exec', 'resume', '--json', '--skip-git-repo-check', ...modelArgs, resumeSession.nativeId, '-'] : ['exec', '--json', '--skip-git-repo-check', ...modelArgs, '-C', cwd, '-'];
-    if (harness === 'claude') return ['-p', promptText, '--output-format', 'stream-json', '--verbose', ...(mode === 'plan' ? ['--permission-mode', 'plan'] : []), ...modelArgs, ...(resumeSession ? ['--resume', resumeSession.nativeId] : [])];
+    if (harness === 'codex') return resumeSession ? ['exec', 'resume', '--json', '--skip-git-repo-check', ...modelArgs, ...(skip ? ['--dangerously-bypass-approvals-and-sandbox'] : []), resumeSession.nativeId, '-'] : ['exec', '--json', '--skip-git-repo-check', ...modelArgs, ...(skip ? ['--dangerously-bypass-approvals-and-sandbox'] : []), '-C', cwd, '-'];
+    if (harness === 'claude') return ['-p', promptText, '--output-format', 'stream-json', '--verbose', ...(mode === 'plan' ? ['--permission-mode', 'plan'] : []), ...modelArgs, ...(skip ? ['--dangerously-skip-permissions'] : []), ...(resumeSession ? ['--resume', resumeSession.nativeId] : [])];
     if (harness === 'gemini') return ['-p', promptText, '-o', 'stream-json', ...modelArgs, ...(resumeSession ? ['--resume', resumeSession.nativeId] : [])];
     if (harness === 'pi') return ['-p', '--mode', 'json', ...modelArgs, ...(resumeSession ? ['--session', resumeSession.file] : []), promptText];
     if (harness === 'antigravity') {
       trustShedWorkspace('antigravity', cwd);
-      return ['-p', promptText, '--output-format', 'stream-json', ...modelArgs, ...(resumeSession ? ['--conversation', resumeSession.nativeId] : []), ...(input.skipPermissions ? ['--dangerously-skip-permissions'] : [])];
+      return ['-p', promptText, '--output-format', 'stream-json', ...modelArgs, ...(resumeSession ? ['--conversation', resumeSession.nativeId] : []), ...(skip ? ['--dangerously-skip-permissions'] : [])];
     }
     return ['run', '--format', 'json', ...modelArgs, ...(resumeSession ? ['--session', resumeSession.nativeId] : []), promptText];
   }
@@ -1694,7 +1703,7 @@ async function createTask(input) {
   if (ownBranch) cwd = ownBranch.path;
   if (route.session?.liveState === 'working' && !['codex', 'claude'].includes(route.session.harness) && !(route.session.harness === 'antigravity' && route.session.tty)) {
     if (input.queueIfBusy) {
-      const item = queue.enqueue({ sessionId:route.session.id, prompt:input.prompt, mode:input.mode, model:input.model, followup:input.followup, attachments:attachmentIds, skipPermissions:Boolean(input.skipPermissions) });
+      const item = queue.enqueue({ sessionId:route.session.id, prompt:input.prompt, mode:input.mode, model:input.model, followup:input.followup, attachments:attachmentIds, ...(input.skipPermissions !== undefined ? { skipPermissions:Boolean(input.skipPermissions) } : {}) });
       broadcast('queue', { sessionId:route.session.id });
       return { status:202, value:{ queued:true, item:queueSummary(item), items:queue.forSession(route.session.id).map(queueSummary) } };
     }
@@ -1702,7 +1711,7 @@ async function createTask(input) {
   }
   if (route.session && [...active.values()].some(child => child.layaSessionId === route.session.id)) {
     if (input.queueIfBusy) {
-      const item = queue.enqueue({ sessionId:route.session.id, prompt:input.prompt, mode:input.mode, model:input.model, followup:input.followup, attachments:attachmentIds, skipPermissions:Boolean(input.skipPermissions) });
+      const item = queue.enqueue({ sessionId:route.session.id, prompt:input.prompt, mode:input.mode, model:input.model, followup:input.followup, attachments:attachmentIds, ...(input.skipPermissions !== undefined ? { skipPermissions:Boolean(input.skipPermissions) } : {}) });
       broadcast('queue', { sessionId:route.session.id });
       return { status:202, value:{ queued:true, item:queueSummary(item), items:queue.forSession(route.session.id).map(queueSummary) } };
     }
@@ -1722,7 +1731,7 @@ async function createTask(input) {
 }
 function meInfo(req) {
   const status = remoteStatus();
-  return { ok:true, local:isLocalRequest(req), lanEnabled, pendingDevices:isLocalRequest(req) ? devices().filter(d => d.status === 'pending' && Date.now() - Date.parse(d.createdAt) < 86400000).map(d => publicDevice(d)) : [], phoneConnectedAt:settings.phoneConnectedAt || null, available, laya:layaStatus(), hostname:os.hostname(), phoneUrl:lanEnabled ? `http://${lanAddress()}:${port}` : '', remoteUrl:status.url, remote:status };
+  return { ok:true, local:isLocalRequest(req), lanEnabled, pendingDevices:isLocalRequest(req) ? devices().filter(d => d.status === 'pending' && Date.now() - Date.parse(d.createdAt) < 86400000).map(d => publicDevice(d)) : [], phoneConnectedAt:settings.phoneConnectedAt || null, available, laya:layaStatus(), hostname:os.hostname(), phoneUrl:lanEnabled ? `http://${lanAddress()}:${port}` : '', remoteUrl:status.url, remote:status, defaultSkip:defaultSkipPrefs(settings.defaultSkip) };
 }
 // Static files are kept in memory with an ETag and ready-compressed copies (rebuilt when a file changes on disk), so a
 // phone that already has the app gets a 304 with no body, and one that doesn't gets a small download.
@@ -1820,7 +1829,7 @@ async function runShare({ url, text, note }) {
   try {
     fetched = url ? await fetchShared(url, { cookiesBrowser:settings.shareCookiesBrowser || '' }) : null;
     const attachments = (fetched?.files || []).slice(0, 10).map(file => uploads.adopt(file));
-    const input = { prompt:sharePrompt({ url, text, note, fetched }), harness:'auto', model:'', cwd:'', newWorkspace:'', newSession:true, sessionId:null, followup:'auto', attachments, attachmentPaths:[], skipPermissions:false };
+    const input = { prompt:sharePrompt({ url, text, note, fetched }), harness:'auto', model:'', cwd:'', newWorkspace:'', newSession:true, sessionId:null, followup:'auto', attachments, attachmentPaths:[] };
     const { input:planned, route, cwd, model } = await planTask(input);
     startTask(planned, route, model, cwd);
   } catch (error) {
@@ -2216,7 +2225,7 @@ const server = http.createServer(async (req, res) => {
         } else if (baseCwd) {
           entryCwd = autoWorkspace(`${path.basename(baseCwd)}-${h}`, false);
         }
-        const planned = await planTask({ prompt, harness:h, model:String(input.models?.[h] || ''), cwd:entryCwd, newSession:true, sessionId:null, followup:'auto', attachments:[], attachmentPaths:sharedAttachments, skipPermissions:Boolean(input.skipPermissions) });
+        const planned = await planTask({ prompt, harness:h, model:String(input.models?.[h] || ''), cwd:entryCwd, newSession:true, sessionId:null, followup:'auto', attachments:[], attachmentPaths:sharedAttachments, ...(input.skipPermissions !== undefined ? { skipPermissions:Boolean(input.skipPermissions) } : {}) });
         // planTask may normalize cwd only against known sessions, so pass our isolated entryCwd explicitly to startTask
         const task = startTask(planned.input, planned.route, planned.model, entryCwd);
         Object.assign(task, { compareId:compId, ...(branch ? { branch, project } : {}) });
@@ -2253,7 +2262,7 @@ const server = http.createServer(async (req, res) => {
       const st = await gitChanges(author.cwd).catch(() => ({ repo:false, files:[] }));
       const canAskAuthor = author.liveState !== 'history' && TALKERS.includes(author.harness) && TALKERS.includes(targetHarness);
       const reviewText = buildReviewPrompt({ authorSession:author, branch:st.branch || '', files:st.files || [], focus:String(input.focus || '').slice(0, 2000), shedCli, canAskAuthor });
-      const planned = await planTask({ prompt:`Review ${label[author.harness] || author.harness}'s changes in ${projectLabel(author.cwd)}`, agentPrompt:reviewText, harness:targetHarness, model:String(input.model || ''), cwd:author.cwd, newSession:true, sessionId:null, followup:'auto', attachments:[], attachmentPaths:[], skipPermissions:Boolean(input.skipPermissions) });
+      const planned = await planTask({ prompt:`Review ${label[author.harness] || author.harness}'s changes in ${projectLabel(author.cwd)}`, agentPrompt:reviewText, harness:targetHarness, model:String(input.model || ''), cwd:author.cwd, newSession:true, sessionId:null, followup:'auto', attachments:[], attachmentPaths:[], ...(input.skipPermissions !== undefined ? { skipPermissions:Boolean(input.skipPermissions) } : {}) });
       const task = startTask({ ...planned.input, agentPrompt:reviewText }, planned.route, planned.model, author.cwd);
       Object.assign(task, { reviewOf:author.id });
       saveTasks();
@@ -2469,6 +2478,14 @@ const server = http.createServer(async (req, res) => {
       settings = { ...settings, autoRoute:autoRoutePrefs({ off:input.off }, harnesses) }; saveSettings();
       return send(res, 200, { prefs:settings.autoRoute });
     }
+    if (pathname === '/api/default-skip' && req.method === 'GET') return send(res, 200, { prefs:defaultSkipPrefs(settings.defaultSkip) });
+    if (pathname === '/api/default-skip' && req.method === 'POST') {
+      const input = await body(req);
+      const next = defaultSkipPrefs(settings.defaultSkip);
+      for (const h of SKIPPABLE_HARNESSES) if (input[h] !== undefined) next[h] = Boolean(input[h]);
+      settings = { ...settings, defaultSkip:next }; saveSettings();
+      return send(res, 200, { prefs:next });
+    }
     if (pathname === '/api/push/prefs' && req.method === 'POST') {
       const input = await body(req);
       settings = { ...settings, notify:{ finished:input.finished !== false, asking:input.asking !== false } }; saveSettings();
@@ -2574,7 +2591,7 @@ const server = http.createServer(async (req, res) => {
       if (kind === 'queue' && req.method === 'POST') {
         const input = await body(req, PROMPT_BODY);
         const attachmentIds = Array.isArray(input.attachments) ? input.attachments.filter(id => typeof id === 'string' && UPLOAD_ID.test(id)).slice(0, 10) : [];
-        const item = queue.enqueue({ sessionId:sid, prompt:input.prompt, mode:input.mode, model:input.model, followup:input.followup, attachments:attachmentIds, skipPermissions:Boolean(input.skipPermissions) });
+        const item = queue.enqueue({ sessionId:sid, prompt:input.prompt, mode:input.mode, model:input.model, followup:input.followup, attachments:attachmentIds, ...(input.skipPermissions !== undefined ? { skipPermissions:Boolean(input.skipPermissions) } : {}) });
         broadcast('queue', { sessionId:sid });
         // If the session is already idle, drain immediately!
         drainQueue(sid).catch(() => {});
@@ -2704,16 +2721,50 @@ const server = http.createServer(async (req, res) => {
         return send(res, 200, { ok:true });
       }
     }
-    // Changing an open Claude session's permission mode: Shift+Tab until its footer names the mode asked for.
-    // Skipping permissions is only in that cycle when Claude was started with --allow-dangerously-skip-permissions.
-    // Otherwise, asked with restart:true, Shed ends Claude and resumes the same conversation in the same tab with skip on.
+    // Changing an open Claude or Antigravity session's permission mode.
+    // Claude cycles with Shift+Tab (or restarts with --dangerously-skip-permissions if started without allow-skip).
+    // Antigravity takes --dangerously-skip-permissions / --mode as CLI startup flags, so switching restarts agy in the same tab with --conversation.
     const permMatch = pathname.match(/^\/api\/sessions\/(.+)\/permissions$/);
     if (permMatch && req.method === 'POST') {
       const input = await body(req);
       const target = input.mode;
       if (!['ask', 'edits', 'plan', 'auto', 'skip'].includes(target)) return send(res, 400, { error:'That mode can\'t be chosen from Shed.' });
       const session = sessions(true).find(s => s.id === decodeURIComponent(permMatch[1]));
-      if (!session || session.harness !== 'claude' || !session.tty) return send(res, 409, { error:'Only Claude sessions open in a Terminal window can change mode here.' });
+      if (!session || !['claude', 'antigravity'].includes(session.harness) || !session.tty) return send(res, 409, { error:'Only Claude or Antigravity sessions open in a Terminal window can change mode here.' });
+      if (session.harness === 'antigravity') {
+        const procNames = cliProcessNames('antigravity');
+        if (!agentInForeground(session.tty, procNames)) return send(res, 409, { error:'Antigravity is no longer running in that Terminal tab.' });
+        const screen = await readTerminalAsync(session.tty, 18) || '';
+        const parsed = parseTerminalScreen(screen, 'antigravity');
+        const pid = pidOnTty(session.tty, procNames, { fresh:true });
+        const cliMode = cliPermissionMode(pid, { fresh:true });
+        const current = cliMode === 'skip' ? 'skip' : parsed.mode || cliMode || 'ask';
+        if (current === target) return send(res, 200, { ok:true, mode:target });
+        if (parsed.asking) return send(res, 409, { error:'Antigravity is asking something. Answer it from the Terminal tab first.' });
+        if (session.liveState === 'working' || parsed.active) return send(res, 409, { error:'Antigravity is in the middle of a reply. Wait for it to finish, or Stop it, then try again.' });
+        if (input.restart !== true) return send(res, 409, { error:'Changing Antigravity permission mode restarts agy in this Terminal tab (your conversation carries on).', mode:current, restart:true });
+        const result = await endAgent(endTarget(session) || {});
+        if (!result.stopped) return send(res, 409, { error:'Antigravity did not stop. Close its Terminal window on the Mac.' });
+        cancelSessionTasks(session.id, target === 'skip' ? 'Restarted with permissions skipped.' : 'Restarted with updated permissions.');
+        const model = /^[\w.:\[\]-]{1,80}$/.test(session.currentModel || '') ? ['--model', session.currentModel] : [];
+        const modeArgs = target === 'skip' ? ['--dangerously-skip-permissions'] : target === 'auto' ? ['--mode', 'auto'] : target === 'edits' ? ['--mode', 'accept-edits'] : target === 'plan' ? ['--mode', 'plan'] : [];
+        await runInTab(session.tty, session.cwd || os.homedir(), ['agy', '--conversation', session.nativeId, '--settings', '{"altScreenMode":"never"}', ...model, ...modeArgs]);
+        let newPid = null, mode = '';
+        for (let waited = 0; waited < 12000; waited += 1000) {
+          await new Promise(resolve => setTimeout(resolve, 1000));
+          newPid = pidOnTty(session.tty, procNames, { fresh:true });
+          if (!newPid) continue;
+          const nextCli = cliPermissionMode(newPid, { fresh:true });
+          if (target === 'skip') { if (nextCli === 'skip') { mode = 'skip'; break; } continue; }
+          if (nextCli === target) { mode = target; break; }
+          const nextScreen = parseTerminalScreen(await readTerminalAsync(session.tty, 18) || '', 'antigravity');
+          mode = nextScreen.mode || (target === 'ask' && !nextCli ? 'ask' : '');
+          if (mode === target) break;
+        }
+        sessions(true); broadcast('sessions', {});
+        if (mode === target || (newPid && target === 'ask' && !cliPermissionMode(newPid, { fresh:true }))) return send(res, 200, { ok:true, mode:target, restarted:true });
+        return send(res, 409, { error:`Antigravity was restarted${target === 'skip' ? ' with permissions skipped' : ''}, but Shed can't see it ready yet. Check the Terminal tab.`, mode });
+      }
       if (!agentInForeground(session.tty, 'claude')) return send(res, 409, { error:'Claude is no longer running in that Terminal tab.' });
       let screen = await readTerminalAsync(session.tty, 14) || '';
       if (QUESTION_ON_SCREEN.test(screen)) return send(res, 409, { error:'Claude is asking something. Answer it from the Terminal tab first.' });

@@ -2,7 +2,7 @@ import { renderMarkdown } from './markdown.js';
 import { initDevices, showDevices } from './devices.js';
 import { initFactories, showFactories, onFactoriesUpdate, renderInboxFactories } from './factories.js';
 import { cleanTextForSpeech, splitSpeechChunks, mergeTranscript, pickPreferredVoice, detectSpeechSupport, loadVoicePrefs, saveVoicePrefs } from './voice.js';
-const state = { sessions: [], tasks: [], comparisons: [], available: {}, health: {}, view: 'inbox', filter: 'all', selectedSession: null, selectedTask: null, selectedComparison: null, sessionMessages: [], composerMode: 'single', runMode: 'build', compareHarnesses: new Set(), queueItems: [], previewTimer: null };
+const state = { sessions: [], tasks: [], comparisons: [], available: {}, health: {}, defaultSkip: {}, view: 'inbox', filter: 'all', selectedSession: null, selectedTask: null, selectedComparison: null, sessionMessages: [], composerMode: 'single', runMode: 'build', compareHarnesses: new Set(), queueItems: [], previewTimer: null };
 // Messages sent from Shed, shown in the conversation until the session's transcript records them.
 state.pending = [];
 state.v = {}; // last version of each polled resource
@@ -21,7 +21,7 @@ let loadedVersion = document.querySelector('meta[name="shed-version"]')?.content
 // The app's files are kept on the phone by the service worker (sw.js) so it opens without waiting for the tunnel.
 // When the Mac runs a newer Shed, every file is fetched fresh first, all of them, then stored together, then the page
 // reloads, so a reload never mixes old and new files.
-const SHELL_CACHE = 'shed-shell-v4', SHELL_FILES = ['/', '/app.js', '/markdown.js', '/voice.js', '/devices.js', '/factories.js', '/styles.css', '/theme.css', '/logo.svg', '/manifest.webmanifest'];
+const SHELL_CACHE = 'shed-shell-v5', SHELL_FILES = ['/', '/app.js', '/markdown.js', '/voice.js', '/devices.js', '/factories.js', '/styles.css', '/theme.css', '/logo.svg', '/manifest.webmanifest'];
 async function reloadFresh() {
   try {
     if (window.caches) {
@@ -107,7 +107,7 @@ async function showAuth() {
   } catch {}
 }
 function hideAuth() { $('#auth-screen').classList.add('hidden'); }
-function setView(view) { state.view = view; showDevices(view === 'devices'); showFactories(view === 'factories'); $('#topbar-factories-btn')?.classList.toggle('active', view === 'factories'); if (view === 'settings') { loadRemote(true); loadShareSettings(); prepareShareLink(); loadAutoClose(); loadAutoRoute(); loadBranchSetting(); loadWorktrees(); renderVoiceSettings(); } $('#phone-message').classList.toggle('hidden', view !== 'inbox'); $$('.view').forEach(el => el.classList.toggle('hidden', el.id !== `view-${view}`)); $$('.nav-item').forEach(el => el.classList.toggle('active', el.dataset.view === view)); $('#page-name').textContent = ({ inbox:'Command center', sessions:'Sessions', factories:'Factories', activity:'Activity', devices:'Devices', settings:'Settings' })[view]; const url = new URL(location.href); if (view === 'inbox') url.searchParams.delete('view'); else url.searchParams.set('view', view); history.replaceState(null, '', url); document.querySelector('.sidebar').classList.remove('open'); $('#mobile-scrim').classList.add('hidden'); render(); }
+function setView(view) { state.view = view; showDevices(view === 'devices'); showFactories(view === 'factories'); $('#topbar-factories-btn')?.classList.toggle('active', view === 'factories'); if (view === 'settings') { loadRemote(true); loadShareSettings(); prepareShareLink(); loadAutoClose(); loadAutoRoute(); loadDefaultSkip(); loadBranchSetting(); loadWorktrees(); renderVoiceSettings(); } $('#phone-message').classList.toggle('hidden', view !== 'inbox'); $$('.view').forEach(el => el.classList.toggle('hidden', el.id !== `view-${view}`)); $$('.nav-item').forEach(el => el.classList.toggle('active', el.dataset.view === view)); $('#page-name').textContent = ({ inbox:'Command center', sessions:'Sessions', factories:'Factories', activity:'Activity', devices:'Devices', settings:'Settings' })[view]; const url = new URL(location.href); if (view === 'inbox') url.searchParams.delete('view'); else url.searchParams.set('view', view); history.replaceState(null, '', url); document.querySelector('.sidebar').classList.remove('open'); $('#mobile-scrim').classList.add('hidden'); render(); }
 function hasHarnessSessions(name) { return state.sessions.some(s => s.harness === name); }
 function renderHarnesses() {
   const names = harnessNames;
@@ -215,10 +215,11 @@ const PERMISSIONS = {
   plan:['PLAN', 'Plan mode: plans only, changes nothing'],
   ask:['', 'Asks before acting'],
 };
-// An open Claude session gets a picker: Shed presses Shift+Tab in its Terminal until Claude shows the chosen mode.
+// Open Claude and Antigravity Terminal sessions get a live permission picker:
+// Claude cycles Shift+Tab (or restarts for skip); Antigravity restarts agy in the same Terminal tab carrying the conversation.
 const PICKABLE = [['ask', 'Ask before acting'], ['edits', 'Accept edits, ask before commands'], ['plan', 'Plan only, change nothing'], ['auto', 'Auto: checks risky actions itself'], ['skip', 'Skip permissions: never asks']];
 function permissionLine(session) {
-  if (session.harness === 'claude' && session.tty) {
+  if (['claude', 'antigravity'].includes(session.harness) && session.tty) {
     const current = session.permissions || 'ask';
     const options = PICKABLE.map(([id, text]) => `<option value="${id}"${id === current ? ' selected' : ''}>${text}</option>`).join('');
     return `<label class="permission-pick ${escapeHtml(current)}">Permissions <select id="permission-select" data-session="${escapeHtml(session.id)}" aria-label="Permission mode">${options}</select></label>`;
@@ -536,10 +537,11 @@ const BOOT_CACHE = 'shed-boot';
 function applyBoot(boot, fromCache = false) {
   Object.assign(state, boot.me);
   if (boot.device) state.device = boot.device;
+  state.defaultSkip = boot.me?.defaultSkip || state.defaultSkip || {};
   state.sessions = boot.sessions; state.tasks = boot.tasks; state.exchanges = boot.exchanges || []; state.comparisons = boot.comparisons || []; state.health = boot.harnesses || {};
   if (!fromCache) { state.v.sessions = boot.sessionsV; state.v.tasks = boot.tasksV; }
   modelState.configs = boot.models;
-  hideAuth(); renderHarnesses(); renderHarnessAvailability(); updateHarnessReadiness(); syncPhoneHarness();
+  hideAuth(); renderHarnesses(); renderHarnessAvailability(); updateHarnessReadiness(); syncPhoneHarness(); syncNewSkipDefault();
   renderModelChoices(); setEditorHarness($('#model-editor-harness').value); renderProjects(); render();
   onFactoriesUpdate(boot.factoryRuns || []);
 }
@@ -558,7 +560,7 @@ async function init() {
 async function previewRoute() { if (state.composerMode === 'compare') { $('#route-preview').classList.add('hidden'); return; } const prompt = $('#prompt').value.trim(); if (prompt.length < 9) { $('#route-preview').classList.add('hidden'); return; } try { const selectedProject = $('#project-select').value; const data = await api('/api/route', { method:'POST', body:JSON.stringify({prompt:prompt.slice(0, 20000), harness:$('#harness-select').value, model:$('#model-select').value, cwd:selectedProject === '__new__' ? '' : selectedProject, newWorkspace:selectedProject === '__new__' ? $('#new-workspace').value : '', newSession:true}) }); if ($('#prompt').value.trim() !== prompt) return; const route = data.route; $('#route-preview').innerHTML = `<span class="route-symbol">✦</span><span><b>Local preview:</b> New ${escapeHtml(route.harness)} session · ${escapeHtml(route.reason)} · ${escapeHtml(route.model || 'harness default')} model</span>`; $('#route-preview').classList.remove('hidden'); } catch { $('#route-preview').classList.add('hidden'); } }
 async function sendTask(prompt, options = {}) {
   if (!options.sessionId && !options.phone && state.composerMode === 'compare') return sendComparison(prompt);
-  const attachKey = options.sessionId ? 'followup' : options.phone ? 'phone' : 'new', files = attached[attachKey]; if (files.some(f => f.status === 'uploading')) { showFeedback('Wait for the files to finish uploading.'); return false; } if (!prompt.trim() && !files.length) return; const button = options.sessionId ? $('#followup-send') : $('#send-button'); button.disabled = true; try { const selectedProject = $('#project-select').value; const isNew = !options.sessionId; if (files.some(f => f.status === 'failed')) throw new Error('Remove the files that failed to upload, then send again.'); const runMode = options.mode || (options.sessionId ? ($('#followup-mode')?.value || 'build') : state.runMode); const resp = await api('/api/tasks', { method:'POST', body:JSON.stringify({ prompt, mode:runMode, queueIfBusy:Boolean(options.sessionId), harness:options.harness || $('#harness-select').value, model:options.model ?? (options.sessionId ? $('#followup-model').value : $('#model-select').value), cwd:options.cwd ?? (selectedProject === '__new__' ? '' : selectedProject), newWorkspace:isNew && selectedProject === '__new__' ? $('#new-workspace').value : '', newSession:isNew, sessionId:options.sessionId || null, followup:options.followup || 'auto', attachments:files.map(f => f.id), skipPermissions:options.sessionId ? $('#followup-skip').checked : $('#skip-permissions').checked }) }); attached[attachKey] = []; renderAttachments(attachKey); $('#prompt').value = ''; $('#followup-prompt').value = ''; $('#followup-prompt').style.height = ''; state.followupPreviewKey = null; $('#followup-preview').classList.add('hidden'); $('#new-workspace').value = ''; $('#route-preview').classList.add('hidden');
+  const attachKey = options.sessionId ? 'followup' : options.phone ? 'phone' : 'new', files = attached[attachKey]; if (files.some(f => f.status === 'uploading')) { showFeedback('Wait for the files to finish uploading.'); return false; } if (!prompt.trim() && !files.length) return; const button = options.sessionId ? $('#followup-send') : $('#send-button'); button.disabled = true; try { const selectedProject = $('#project-select').value; const isNew = !options.sessionId; if (files.some(f => f.status === 'failed')) throw new Error('Remove the files that failed to upload, then send again.'); const runMode = options.mode || (options.sessionId ? ($('#followup-mode')?.value || 'build') : state.runMode); const chosenHarness = options.harness || $('#harness-select').value; const skipValue = options.sessionId ? ($('#followup-skip-wrap').classList.contains('hidden') ? undefined : $('#followup-skip').checked) : (chosenHarness === 'auto' && !$('#skip-permissions').checked ? undefined : $('#skip-permissions').checked); const resp = await api('/api/tasks', { method:'POST', body:JSON.stringify({ prompt, mode:runMode, queueIfBusy:Boolean(options.sessionId), harness:chosenHarness, model:options.model ?? (options.sessionId ? $('#followup-model').value : $('#model-select').value), cwd:options.cwd ?? (selectedProject === '__new__' ? '' : selectedProject), newWorkspace:isNew && selectedProject === '__new__' ? $('#new-workspace').value : '', newSession:isNew, sessionId:options.sessionId || null, followup:options.followup || 'auto', attachments:files.map(f => f.id), ...(skipValue !== undefined ? { skipPermissions:skipValue } : {}) }) }); attached[attachKey] = []; renderAttachments(attachKey); $('#prompt').value = ''; $('#followup-prompt').value = ''; $('#followup-prompt').style.height = ''; state.followupPreviewKey = null; $('#followup-preview').classList.add('hidden'); $('#new-workspace').value = ''; $('#route-preview').classList.add('hidden');
   if (resp.queued && options.sessionId) { state.queueItems = resp.items || []; renderSessionQueue(); showFeedback('Queued — will run automatically when this turn finishes.'); return true; }
   const { task } = resp;
   if (options.sessionId && !task.handoffFrom) { state.pending.push({ taskId:task.id, sessionId:options.sessionId, text:prompt.trim(), at:Date.now() }); state.pinBottom = true; await refresh(); return true; }
@@ -742,17 +744,31 @@ $('#share-copy-key').addEventListener('click', () => manualKey ? copyText(manual
 $('#followup-permissions').addEventListener('change', async e => {
   const select = e.target.closest('#permission-select');
   if (!select) return;
+  const session = state.selectedSession;
+  const isAg = session?.harness === 'antigravity';
+  const name = harnessNames[session?.harness] || 'Agent';
   const url = `/api/sessions/${encodeURIComponent(select.dataset.session)}/permissions`, target = select.value;
   const done = mode => showFeedback(`Now: ${PICKABLE.find(([id]) => id === mode)?.[1] || mode}.`);
-  if (target === 'skip' && !confirm('Skip permissions? Claude will edit files, run commands and use the web on this Mac without asking.')) { $('#followup-permissions').dataset.line = ''; if (state.selectedSession) openSession(state.selectedSession.id, true); return; }
-  select.disabled = true; showFeedback('Switching Claude\'s mode in its Terminal…');
-  try { done((await api(url, { method:'POST', body:JSON.stringify({ mode:target }), timeout:60000 })).mode); }
-  catch (error) {
-    // Started without the option to skip: Claude is restarted in the same tab with skip on, and the conversation carries on.
-    if (error.data?.restart && confirm('This session was started without the option to skip permissions. Restart Claude in its Terminal with permissions skipped? The conversation carries on where it left off.')) {
-      showFeedback('Restarting Claude with permissions skipped…');
-      try { done((await api(url, { method:'POST', body:JSON.stringify({ mode:'skip', restart:true }), timeout:60000 })).mode); } catch (again) { showFeedback(again.message); }
-    } else showFeedback(error.message);
+  if (isAg) {
+    const label = PICKABLE.find(([id]) => id === target)?.[1] || target;
+    const msg = target === 'skip'
+      ? 'Restart Antigravity in its Terminal with permissions skipped? It will edit files, run commands and use the web on this Mac without asking. Your conversation carries on where it left off.'
+      : `Restart Antigravity in its Terminal in "${label}" mode? Your conversation carries on where it left off.`;
+    if (!confirm(msg)) { $('#followup-permissions').dataset.line = ''; if (session) openSession(session.id, true); return; }
+    select.disabled = true; showFeedback(`Restarting ${name} with updated permissions…`);
+    try { done((await api(url, { method:'POST', body:JSON.stringify({ mode:target, restart:true }), timeout:60000 })).mode); }
+    catch (error) { showFeedback(error.message); }
+  } else {
+    if (target === 'skip' && !confirm(`Skip permissions? ${name} will edit files, run commands and use the web on this Mac without asking.`)) { $('#followup-permissions').dataset.line = ''; if (session) openSession(session.id, true); return; }
+    select.disabled = true; showFeedback(`Switching ${name}'s mode in its Terminal…`);
+    try { done((await api(url, { method:'POST', body:JSON.stringify({ mode:target }), timeout:60000 })).mode); }
+    catch (error) {
+      // Started without the option to skip: Claude is restarted in the same tab with skip on, and the conversation carries on.
+      if (error.data?.restart && confirm(`This session was started without the option to skip permissions. Restart ${name} in its Terminal with permissions skipped? The conversation carries on where it left off.`)) {
+        showFeedback(`Restarting ${name} with permissions skipped…`);
+        try { done((await api(url, { method:'POST', body:JSON.stringify({ mode:'skip', restart:true }), timeout:60000 })).mode); } catch (again) { showFeedback(again.message); }
+      } else showFeedback(error.message);
+    }
   }
   select.disabled = false; select.blur(); $('#followup-permissions').dataset.line = '';
   if (state.selectedSession) openSession(state.selectedSession.id, true);
@@ -832,6 +848,59 @@ async function loadAutoRoute() {
   } catch { /* Settings still work without it. */ }
 }
 $('#autoroute-list').addEventListener('change', () => api('/api/autoroute', { method:'POST', body:JSON.stringify({ off:$$('#autoroute-list input').filter(box => !box.checked).map(box => box.value) }) }).catch(error => showFeedback(error.message)));
+const DEFAULT_SKIP_HARNESSES = [
+  ['antigravity', 'Antigravity (agy) — always pass --dangerously-skip-permissions'],
+  ['claude', 'Claude Code — always pass --dangerously-skip-permissions'],
+  ['codex', 'Codex — always pass --dangerously-bypass-approvals-and-sandbox'],
+];
+function syncNewSkipDefault() {
+  const h = $('#harness-select')?.value || 'auto';
+  const box = $('#skip-permissions');
+  if (box && ['antigravity', 'claude', 'codex'].includes(h)) box.checked = Boolean(state.defaultSkip?.[h]);
+  const ph = $('#phone-harness')?.value || 'auto';
+  const pp = $('#phone-perms');
+  if (pp && ['antigravity', 'claude', 'codex'].includes(ph)) pp.value = state.defaultSkip?.[ph] ? 'skip' : 'ask';
+}
+function syncFollowupSkip(session = state.selectedSession, resetDefault = false) {
+  const wrap = $('#followup-skip-wrap'), box = $('#followup-skip');
+  if (!wrap || !box || !session || session.remote) { wrap?.classList.add('hidden'); return; }
+  const routeVal = $('#followup-route')?.value || 'auto';
+  const isHandoff = Boolean(routeVal && !['auto', 'stay', session.harness].includes(routeVal));
+  const targetHarness = isHandoff ? routeVal : session.harness;
+  const supportsSkip = ['claude', 'codex', 'antigravity'].includes(targetHarness);
+  const show = supportsSkip && (!session.tty || isHandoff);
+  wrap.classList.toggle('hidden', !show);
+  if (show && resetDefault) {
+    box.checked = Boolean(state.defaultSkip?.[targetHarness] || (isHandoff && session.permissions === 'skip'));
+  }
+}
+async function loadDefaultSkip() {
+  try {
+    const { prefs } = await api('/api/default-skip');
+    state.defaultSkip = prefs || {};
+    const list = $('#default-skip-list');
+    if (!list) return;
+    list.replaceChildren();
+    for (const [name, title] of DEFAULT_SKIP_HARNESSES) {
+      const label = document.createElement('label'), box = document.createElement('input');
+      box.type = 'checkbox'; box.value = name; box.checked = Boolean(state.defaultSkip[name]);
+      label.append(box, ` ${title}`); list.append(label);
+    }
+    syncNewSkipDefault();
+    syncFollowupSkip(state.selectedSession, true);
+  } catch { /* Settings still work without it. */ }
+}
+$('#default-skip-list')?.addEventListener('change', async () => {
+  const payload = {};
+  for (const box of $$('#default-skip-list input')) payload[box.value] = box.checked;
+  try {
+    const { prefs } = await api('/api/default-skip', { method:'POST', body:JSON.stringify(payload) });
+    state.defaultSkip = prefs || payload;
+    syncNewSkipDefault();
+    syncFollowupSkip(state.selectedSession, true);
+    showFeedback('Saved default permission settings.');
+  } catch (error) { showFeedback(error.message); }
+});
 async function setupPush() {
   if ('serviceWorker' in navigator && window.isSecureContext) {
     try { push.registration = await navigator.serviceWorker.register('/sw.js'); } catch { push.supported = false; }
@@ -1417,7 +1486,7 @@ async function openSession(id, silent = false) {
     $('#drawer-tabs [data-pane=changes]').classList.toggle('hidden', !session.cwd);
     if (!silent) { state.files = { key:'', list:[] }; state.changes = { id:session.id, v:'', scope:'uncommitted', data:null, open:new Set(), diffs:new Map(), notes:[], activeLine:null, checkpoints:[], cpDiff:null, scripts:[], scriptRuns:{}, activeScriptId:'', runningScriptId:'' }; $('#changes-count').classList.add('hidden'); showPane('conversation'); if (session.cwd) loadChanges(true); loadSessionQueue(session.id); fetchFiles(`/api/sessions/${encodeURIComponent(session.id)}`).then(() => openSession(session.id, true)); }
     else if (!session.tty && state.pane === 'terminal') showPane('conversation');
-    $('#followup-skip-wrap').classList.toggle('hidden', Boolean(session.tty));
+    syncFollowupSkip(session, !silent);
     $('.drawer-composer').classList.remove('hidden');
     const missingGeminiProject = session.harness === 'gemini' && !session.cwd;
     const isWorking = session.liveState === 'working';
@@ -1552,7 +1621,11 @@ $('#harness-list').addEventListener('click', e => {
   composer.classList.remove('flash'); void composer.offsetWidth; composer.classList.add('flash');
   $('#prompt').focus({ preventScroll:true });
 });
-function toggleSkipPermissions() { $('#skip-wrap').classList.toggle('hidden', !['auto', 'claude', 'codex', 'antigravity'].includes($('#harness-select').value)); }
+function toggleSkipPermissions() {
+  const h = $('#harness-select').value;
+  $('#skip-wrap').classList.toggle('hidden', !['auto', 'claude', 'codex', 'antigravity'].includes(h));
+  if (['claude', 'codex', 'antigravity'].includes(h)) $('#skip-permissions').checked = Boolean(state.defaultSkip?.[h]);
+}
 $('#harness-select').addEventListener('change', () => { renderModelChoices(); toggleSkipPermissions(); previewRoute(); }); $('#model-select').addEventListener('change', previewRoute); $('#project-select').addEventListener('change', () => { toggleNewWorkspace(); previewRoute(); }); $('#new-workspace').addEventListener('input', previewRoute);
 $('#send-button').addEventListener('click', () => sendTask($('#prompt').value));
 $('#prompt').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); sendTask($('#prompt').value); } });
@@ -1720,14 +1793,15 @@ function syncPhoneHarness() {
   syncPhoneModel();
 }
 // The phone's model picker: shown once an agent is picked, listing that agent's models from Settings.
-function syncPhoneModel() {
+function syncPhoneModel(applyDefault = false) {
   const harness = $('#phone-harness').value, picker = $('#phone-model'), current = picker.value;
   setOptions(picker, '<option value="">✦ Model</option>' + (harness === 'auto' ? '' : modelOptions(harness)));
   picker.value = [...picker.options].some(o => o.value === current) ? current : '';
   picker.classList.toggle('hidden', picker.options.length < 2);
   $('#phone-perms').classList.toggle('hidden', !['auto', 'claude', 'codex', 'antigravity'].includes(harness));
+  if (applyDefault && ['claude', 'codex', 'antigravity'].includes(harness)) $('#phone-perms').value = state.defaultSkip?.[harness] ? 'skip' : 'ask';
 }
-$('#phone-harness').addEventListener('change', syncPhoneModel);
+$('#phone-harness').addEventListener('change', () => syncPhoneModel(true));
 async function sendPhoneMessage() {
   const box = $('#phone-message-input'), text = box.value;
   if (!text.trim() && !attached.phone.length) return;
@@ -1784,7 +1858,7 @@ $('#attach-input').addEventListener('change', e => {
 function followupMode() { return $('#followup-route').value; }
 function sendFollowup() { if (state.selectedSession?.remote) return sendRemoteFollowup(state.selectedSession); if (state.selectedSession) sendTask($('#followup-prompt').value, { sessionId:state.selectedSession.id, followup:followupMode() }); }
 $('#followup-send').addEventListener('click', sendFollowup);
-$('#followup-route').addEventListener('change', () => { $('#followup-model').value = ''; renderModelChoices(); if (state.selectedSession) openSession(state.selectedSession.id, true); previewFollowup(); });
+$('#followup-route').addEventListener('change', () => { $('#followup-model').value = ''; renderModelChoices(); syncFollowupSkip(state.selectedSession, true); if (state.selectedSession) openSession(state.selectedSession.id, true); previewFollowup(); });
 $('#followup-model').addEventListener('change', previewFollowup);
 $('#followup-prompt').addEventListener('input', () => { clearTimeout(state.followupTimer); state.followupTimer = setTimeout(previewFollowup, 700); });
 const desktopKeys = matchMedia('(min-width: 701px) and (pointer: fine)');
@@ -1911,7 +1985,7 @@ async function sendComparison(prompt) {
       prompt, harnesses:chosen,
       cwd: selectedProject === '__new__' ? '' : selectedProject,
       newWorkspace: selectedProject === '__new__' ? $('#new-workspace').value : '',
-      skipPermissions: $('#skip-permissions').checked,
+      ...($('#skip-permissions').checked ? { skipPermissions: true } : {}),
       attachments: files.map(f => f.id),
     }), timeout:60000 });
     attached.new = []; renderAttachments('new'); $('#prompt').value = ''; $('#new-workspace').value = '';

@@ -64,10 +64,10 @@ export function agentInForeground(tty, command) {
   });
 }
 
-export function pidOnTty(tty, command) {
+export function pidOnTty(tty, command, { fresh = false } = {}) {
   if (!tty) return null;
   const names = Array.isArray(command) ? command : [command];
-  const snap = procs();
+  const snap = fresh ? null : procs();
   if (snap) {
     for (const row of snap.byPid.values()) if (row.tty === tty && names.includes(path.basename(row.comm))) return row.pid;
     return null;
@@ -284,12 +284,23 @@ end run`, [tty]);
   // "closed" also covers a profile that closes the tab by itself once its shell exits.
   return { closed:result === 'closed', reason:result === 'closed' ? '' : 'other-tabs' };
 }
-// Whether a running Claude was started with skipping permissions on, or offered in its Shift+Tab cycle.
-export function canSkipPermissions(pid) {
+// Whether a running CLI was started with skipping permissions on, or offered in its Shift+Tab cycle.
+export function canSkipPermissions(pid, { fresh = false } = {}) {
   if (!pid) return false;
-  const cached = procs()?.byPid.get(pid);
+  const cached = fresh ? null : procs()?.byPid.get(pid);
   const args = cached ? cached.args : spawnSync('/bin/ps', ['-o', 'args=', '-p', String(pid)], { encoding:'utf8', timeout:2000 }).stdout || '';
   return /(^|\s)--(allow-)?dangerously-skip-permissions(\s|$)/.test(args);
+}
+// Permission mode passed on the CLI command line (used for Antigravity, where --dangerously-skip-permissions and --mode are startup flags).
+export function cliPermissionMode(pid, { fresh = false } = {}) {
+  if (!pid) return '';
+  const cached = fresh ? null : procs()?.byPid.get(pid);
+  const args = cached ? cached.args : spawnSync('/bin/ps', ['-o', 'args=', '-p', String(pid)], { encoding:'utf8', timeout:2000 }).stdout || '';
+  if (/(^|\s)--dangerously-skip-permissions(\s|$)/.test(args)) return 'skip';
+  const mode = args.match(/(?:^|\s)--mode(?:=|\s+)(auto|accept-edits|plan)(?:\s|$)/i)?.[1]?.toLowerCase();
+  if (mode === 'accept-edits') return 'edits';
+  if (mode === 'auto' || mode === 'plan') return mode;
+  return '';
 }
 // Starts a command in a tab whose agent has just ended (to restart it with other flags). Typed only while nothing but
 // the shell is left on the tab, so it never lands in a running program.

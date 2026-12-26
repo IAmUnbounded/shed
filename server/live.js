@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFile, spawnSync } from 'node:child_process';
-import { claudeLiveSessions, ttyOf, readTerminalAsync, canSkipPermissions } from './terminal.js';
+import { claudeLiveSessions, ttyOf, readTerminalAsync, cliPermissionMode } from './terminal.js';
 import { parseMenu } from './menu.js';
 import { procs, parseOpenFiles, watchAgents, startProcWatch } from './procs.js';
 
@@ -277,7 +277,8 @@ export function liveSessionStates(sessions) {
       if (tty) {
         const screen = terminalState(tty, 'antigravity');
         const liveState = screen.asking ? 'asking' : dbState || (screen.active ? 'working' : 'open');
-        const permissions = canSkipPermissions(agPid) ? 'skip' : screen.mode || '';
+        const cliMode = cliPermissionMode(agPid);
+        const permissions = cliMode === 'skip' ? 'skip' : screen.mode || cliMode || '';
         states.set(session.id, { liveState, livePid:agPid, tty, ...(permissions ? { permissions } : {}) });
       } else {
         states.set(session.id, { liveState:dbState || 'working', livePid:agPid, tty:'' });
