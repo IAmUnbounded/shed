@@ -37,6 +37,12 @@ const q = obj => new URLSearchParams(Object.fromEntries(Object.entries(obj).filt
 
 // Everything Shed does across devices: the listener other devices call, the pages' /api/mesh routes, the agent CLI's
 // cross-device commands, moving files and sessions, and folder links. `ctx` is the rest of Shed (sessions and tasks).
+// Whether a Claude transcript picks up where another copy of it left off: it holds the last answer of that copy.
+export function continues(ours, incoming) {
+  const last = ours.split('\n').reverse().find(line => /"type":\s*"assistant"/.test(line) && /"uuid":\s*"[^"]+"/.test(line));
+  const uuid = last && (() => { try { return JSON.parse(last).uuid; } catch { return ''; } })();
+  return uuid ? incoming.includes(uuid) : ours.length <= incoming.length;
+}
 export function createMesh(ctx) {
   const { store, label, shedCli } = ctx;
   const home = os.homedir();
@@ -63,7 +69,7 @@ export function createMesh(ctx) {
     if (!peer) throw err(`There is no device called "${name}" on your tailnet. Run \`shed devices\` to see them.`, 404);
     if (!peer.online) throw err(`${peer.name} is offline.`, 409);
     const info = await hello(peer);
-    return { ...peer, shed:Boolean(info && !info.refused && info.shed), home:info?.home || '', harnesses:info?.harnesses || [], refused:info?.refused || '' };
+    return { ...peer, shed:Boolean(info && !info.refused && info.shed), home:info?.home || '', kind:info?.kind || '', harnesses:info?.harnesses || [], refused:info?.refused || '' };
   }
   async function requireShed(name) {
     const device = await resolve(name);
@@ -202,14 +208,14 @@ export function createMesh(ctx) {
     if (query.get('harness') !== 'claude') throw err('Only Claude sessions can be imported.');
     const id = query.get('id') || '';
     if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)) throw err('Invalid session id.');
-    const { abs: cwd } = checkPath(query.get('cwd') || '~/Shed Workspaces', { roots:store.roots() });
     const existing = ctx.sessions(true).find(s => s.id === `claude:${id}`);
+    // A session that has been here before goes back to its own file and folder.
+    const back = existing?.file && existing.cwd && fs.existsSync(existing.file) ? existing : null;
+    const { abs: cwd } = checkPath(back?.cwd || query.get('cwd') || '~/Shed Workspaces', { roots:store.roots() });
     if (existing && existing.liveState !== 'history') throw err(`That session is open on ${os.hostname()} right now. End it there first.`, 409);
     const incoming = rewriteTranscript((await readBuffer(req, 512 * 1024 * 1024)).toString('utf8'), query.get('fromCwd') || '', cwd);
-    const dir = path.join(home, '.claude', 'projects', claudeProjectDir(cwd));
-    const file = path.join(dir, `${id}.jsonl`);
-    if (fs.existsSync(file) && fs.statSync(file).size > Buffer.byteLength(incoming)) throw err(`The copy of this session on this device is further along than the one from ${fromDevice}. Continue it here instead.`, 409);
-    if (existing?.file && existing.file !== file && fs.existsSync(existing.file)) throw err('This session already lives in another folder on this device. Continue it here instead.', 409);
+    const file = back?.file || path.join(home, '.claude', 'projects', claudeProjectDir(cwd), `${id}.jsonl`), dir = path.dirname(file);
+    if (fs.existsSync(file) && !continues(fs.readFileSync(file, 'utf8'), incoming)) throw err(`The copy of this session on this device is further along than the one from ${fromDevice}. Continue it here instead.`, 409);
     fs.mkdirSync(cwd, { recursive:true });
     fs.mkdirSync(dir, { recursive:true });
     fs.writeFileSync(`${file}.tmp`, incoming, { mode:0o600 });
@@ -363,7 +369,7 @@ export function createMesh(ctx) {
       if (p === '/mesh/v1/files/list' && req.method === 'GET') return json(res, 200, localFiles(url.searchParams.get('path')));
       if (p === '/mesh/v1/files/pack' && req.method === 'GET') {
         const { abs } = checkPath(url.searchParams.get('path'), { roots:store.roots(), mustExist:true });
-        const pack = packTar(abs);
+        const pack = packTar(abs, { exclude:url.searchParams.get('project') === '1' ? PROJECT_EXCLUDES : [] });
         res.writeHead(200, { 'Content-Type':'application/x-tar', 'X-Shed-Entry':path.basename(abs) });
         pack.stdout.pipe(res);
         res.on('close', () => { if (pack.exitCode === null) pack.kill(); });

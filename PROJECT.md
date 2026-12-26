@@ -9,6 +9,7 @@ Plain Node (ES modules, no build step, no framework). Three dependencies.
 - `server/index.js`: HTTP API, task planning and starting, factory runs
 - `server/factories.js`: factory blueprints, storage, prompts. `server/factory-remote.js`: factory agents on another device
 - `server/mesh.js`, `mesh-api.js`: devices over Tailscale (port 4380). `mesh-agent.js`: headless agent for Windows/Linux
+- `server/device-switch.js`: jobs that start a session on another device or move a conversation there (`/api/mesh/jobs`)
 - `server/terminal.js`: types into and reads Terminal.app
 - `public/`: `app.js`, `factories.js`, `devices.js`, `theme.css`
 - `bin/shed`: the CLI agents use. `site/`: website and installer. `video/`: promo videos (Remotion)
@@ -20,7 +21,8 @@ Plain Node (ES modules, no build step, no framework). Three dependencies.
 
 ## Current state
 - Factories: Team tab with device, harness, model and skip permissions per agent; same controls in the Run dialog and on live agents.
-- Command center and Sessions have a device picker (All, this Mac, each other device running Shed). It only filters what is shown; a new session started there still runs on this Mac.
+- Command center and Sessions have a device picker (All, this Mac, each other device running Shed). Picking one also makes new sessions start there; the composers have their own Device choice too.
+- An open conversation can switch device from its message box ("On mac" menu). Claude resumes with its full history; other harnesses start a new session that reads the old one. Not possible yet: attaching files when starting on or switching to another device, and switching between two devices that are both not this Mac when the project has to be copied.
 - Skip permissions is offered everywhere an agent is started.
 - Branch `wip/launch-teaser-video` (local only) holds an unfinished launch teaser; its renders are in `video/out/shed-launch-teaser` (ignored by git).
 - Not tried yet: Gemini `--yolo` and OpenCode `--auto` from Shed (neither was signed in on 2026-12-26).

@@ -1500,3 +1500,12 @@ button.fac-team-who { cursor: pointer; }
 .device-picks .pill { flex: none; white-space: nowrap; padding: 7px 12px; font-size: 12px; }
 .device-picks .pill span { margin-left: 5px; font: 500 10px var(--mono); opacity: .7; }
 .other-device #inbox-factories, .other-device #compare-strip, .other-device #session-talk { display: none; }
+
+/* Switch an open conversation to another device */
+.switch-note { margin: 8px 0; padding: 10px 12px; border: 1px solid #dfc59c; border-radius: 10px; background: #fbf4e6; font-size: 12.5px; line-height: 1.45; color: var(--ink); }
+.switch-note p { margin: 0; }
+.switch-note label { display: flex; align-items: center; gap: 8px; margin-top: 8px; cursor: pointer; }
+.switch-note input { flex: none; accent-color: var(--accent); }
+.detail-drawer.switching :is(#followup-route, #followup-model, #followup-mode, #followup-steer, #open-talk, #followup-preview, #followup-permissions, [data-attach="followup"]) { display: none; }
+.phone-message .phone-options #phone-device { flex: none; max-width: 40%; }
+@media (max-width: 700px) { .switch-note { font-size: 13.5px; } .switch-note label { min-height: 40px; } }

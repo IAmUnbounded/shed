@@ -33,6 +33,7 @@ import { cleanupSuggestions } from './cleanup.js';
 import { trustShedWorkspace } from './trust.js';
 import { meshStore, tailnet, whois, isTailnetIp, deviceName as tailnetName } from './mesh.js';
 import { createMesh } from './mesh-api.js';
+import { deviceSwitch } from './device-switch.js';
 import { factoryRemote } from './factory-remote.js';
 import { factoryStore, factorySummary, runSummary, findFactoryAgent, applyAgentSetup, buildOrchestratorPrompt, buildWorkerPrompt, ROLE_PRESETS, STARTER_TEMPLATES } from './factories.js';
 
@@ -1494,8 +1495,9 @@ async function agentRoute(req, res, pathname) {
   return send(res, 404, { error:'Unknown command.' });
 }
 // Shed on the other devices of your tailnet (server/mesh-api.js).
+const meshSettings = meshStore(dataDir);
 const mesh = createMesh({
-  store:meshStore(dataDir), label, shedCli, talkers:TALKERS, exchanges,
+  store:meshSettings, label, shedCli, talkers:TALKERS, exchanges,
   sessions, publicSession, sessionMessages, createTask, sendExchange, refreshQueuedTasks, syncExchanges, broadcast,
   task:id => tasks.find(t => t.id === id), publicTask, markTask:(id, patch) => { const t = tasks.find(x => x.id === id); if (t) updateTask(t, patch); },
   cancelTask,
@@ -1504,6 +1506,17 @@ const mesh = createMesh({
 // Factory agents that run on another device (server/factory-remote.js).
 const remoteAgents = factoryRemote({ mesh, tasks:() => tasks, save:saveTasks, onChange:task => { if (task.factoryRunId) syncFactories(); } });
 setInterval(() => remoteAgents.poll().catch(error => console.error(`Remote agents: ${error.message}`)), 4000).unref();
+const moves = deviceSwitch({
+  mesh, sessions:() => sessions(true), roots:() => meshSettings.roots(),
+  endOwn:async session => {
+    const target = endTarget(session);
+    if (!target) return;
+    const result = await endAgent(target);
+    cancelSessionTasks(session.id, 'Moved to another device.');
+    sessions(true); broadcast('sessions', {});
+    if (!result.stopped) throw new Error('close its Terminal window on the Mac.');
+  },
+});
 function transcriptSize(file) { try { return fs.statSync(file).size; } catch { return 0; } }
 function titleFor(prompt) { return prompt.replace(/\s+/g, ' ').trim().slice(0, 90); }
 function updateTask(task, patch) { Object.assign(task, patch); saveTasks(); }
@@ -2009,6 +2022,16 @@ const server = http.createServer(async (req, res) => {
       return agentRoute(req, res, pathname);
     }
     if (!isAuthorized(req)) return send(res, 401, { error: 'Authentication required.' });
+    // Starting on another device, or moving an open conversation there (server/device-switch.js).
+    const jobRoute = pathname.match(/^\/api\/mesh\/jobs(?:\/([\w-]+))?$/);
+    if (jobRoute) {
+      try {
+        if (req.method === 'GET' && jobRoute[1]) return send(res, 200, { job:moves.get(jobRoute[1]) });
+        if (req.method !== 'POST' || jobRoute[1]) return send(res, 405, { error:'Not allowed.' });
+        const input = await body(req, PROMPT_BODY);
+        return send(res, 202, { job:moves.view(moves.run(input.kind, input)) });
+      } catch (error) { return send(res, error.status || 500, { error:error.message }); }
+    }
     if (pathname === '/api/mesh' || pathname.startsWith('/api/mesh/')) return mesh.uiRoute(req, res, pathname, req.method === 'POST' ? await body(req, PROMPT_BODY) : {}, send);
     // Getting the Shortcut takes two steps: a signed-in request makes a one-time link, and opening that link (a plain
     // download, which iOS hands to the Shortcuts app) makes the key and the signed file.

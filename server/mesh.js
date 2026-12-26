@@ -163,10 +163,11 @@ export async function unpackTar(stream, destDir, entry, { onExists = 'rename' } 
     return { path:target, bytes:sizeOf(target) };
   } finally { fs.rmSync(staging, { recursive:true, force:true }); }
 }
-// A project folder that comes with a session lands on top of the folder that is already there, if any.
-export async function mergeTar(stream, destDir) {
+// A project folder that comes with a session lands on top of the folder that is already there, if any. A file there that
+// is newer than the one arriving is kept.
+export async function mergeTar(stream, destDir, { exclude = [] } = {}) {
   fs.mkdirSync(destDir, { recursive:true });
-  const child = spawn(TAR, ['-x', '-o', '-f', '-', '-C', destDir], { stdio:['pipe', 'ignore', 'pipe'] });
+  const child = spawn(TAR, ['-x', '-o', '--keep-newer-files', ...exclude.flatMap(e => ['--exclude', e]), '-f', '-', '-C', destDir], { stdio:['pipe', 'ignore', 'pipe'] });
   let stderr = '';
   child.stderr.on('data', d => { stderr = (stderr + d).slice(-2000); });
   child.stdin.on('error', () => {});
