@@ -27,7 +27,7 @@ import { remoteStore, probeTailscale, findCloudflared } from './remote.js';
 import { interruptCodexThread } from './codex-app.js';
 import { inlinePrompt, MAX_INLINE_PROMPT } from './long-prompt.js';
 import { uploadStore, attachmentNote, UPLOAD_ID, MAX_UPLOAD_BYTES } from './uploads.js';
-import { parseMenu, keysToChoose } from './menu.js';
+import { parseMenu, keysToChoose, antigravityAsking } from './menu.js';
 import { extractUrl, fetchShared, sharePrompt, signedShortcut } from './share.js';
 import { cleanupSuggestions } from './cleanup.js';
 import { trustShedWorkspace } from './trust.js';
@@ -240,7 +240,8 @@ function withTrackedTerminals(list) {
 // A new Claude, Codex or Antigravity window can stop at a startup question (trust this folder, onboarding, update, pick an option)
 // before it takes the message. Shed reads the window, keeps the task open while it waits, and tells the person once.
 const STARTUP_PROMPT = /trust|Update available|update now|Press enter|Enter to confirm|Esc to cancel|enter Confirm|enter Toggle|Terms of Service|Choose your color scheme|Allow .*\?|\(y\/n\)|\[y\/n\]|❯\s*1\.|›\s*1\.\s|Would you like|Do you want/i;
-const AG_STARTUP_PROMPT = /trust|Update available|update now|Press enter|Enter to confirm|enter Confirm|enter Toggle|Terms of Service|Choose your color scheme|Allow .*\?|\(y\/n\)|\[y\/n\]|❯\s*1\.|›\s*1\.\s|Would you like|Do you want/i;
+// A new window takes a few seconds to start its agent, so no agent there only means "closed" after this long.
+const WINDOW_START_MS = 30000;
 const startupScreens = new Map(); // task id -> last background reading of its window
 function startupPrompt(task) {
   if (!task.tty || Date.now() - Date.parse(task.createdAt) < 12000) return '';
@@ -252,8 +253,7 @@ function startupPrompt(task) {
   }
   if (!reading.at) return 'Reading its window'; // not read yet (Shed just restarted): too early to give up on it
   const screen = reading.text;
-  const pattern = task.harness === 'antigravity' ? AG_STARTUP_PROMPT : STARTUP_PROMPT;
-  if (!pattern.test(screen)) return '';
+  if (!(task.harness === 'antigravity' ? antigravityAsking(screen) : STARTUP_PROMPT.test(screen))) return '';
   const waiting = screen.split('\n').map(l => l.trim()).filter(Boolean).slice(-4).join(' · ').slice(0, 220);
   if (!task.waitNotified) {
     task.waitNotified = true;
@@ -278,6 +278,7 @@ function refreshCodexTerminalTask(task) {
   if (progress) return { status:progress.status, output:progress.output || task.output, error:progress.error || '' };
   // Typed but not in the transcript yet: if Codex is idle, the message is probably sitting unsent in its input box.
   const alive = pidOnTty(task.tty, 'codex');
+  if (!alive && age < WINDOW_START_MS) return null;
   if (!alive) return { status:'failed', undelivered:true, error:'The Codex window closed before it received this message.' };
   if (age > 8000 && codexWorkState(task.transcriptFile) !== 'working' && (task.submitRetries || 0) < 3 && Date.now() - (task.lastSubmitRetry || 0) > 6000) {
     typeIntoTerminalAsync(task.tty, '', { agent:'codex' }).catch(() => {});
@@ -312,6 +313,7 @@ function refreshAntigravityTerminalTask(task) {
     const done = (progress.finalReply && !dbRunning && !dbWaiting) || (Boolean(progress.output) && dbIdle) || !pid;
     return { status:done ? 'completed' : 'running', output:progress.output || task.output, error:'' };
   }
+  if (!pid && age < WINDOW_START_MS) return null;
   if (!pid) return { status:'failed', undelivered:true, error:'The Antigravity window closed before it received this message.' };
   if (startupPrompt(task)) return null;
   if (task.permissions === 'terminal' && age > 8000 && !dbRunning && !dbWaiting && (task.submitRetries || 0) < 3 && Date.now() - (task.lastSubmitRetry || 0) > 6000) {
@@ -1548,7 +1550,7 @@ const CONTROL_KEYS = ['\u0003', '\u001b[Z', '1', '2', '3', 'y', 'n', ''];
 const loginCommands = { codex:['codex', 'login'], claude:['claude', 'auth', 'login'], gemini:['gemini'], opencode:['opencode', 'auth', 'login'], pi:['pi'], antigravity:['agy'] };
 const loginTerminals = new Map();
 // A terminal reading for the phone: the screen text plus, when the agent is asking, the options it offers.
-function terminalReading(tty, text) { return { tty, text, menu:parseMenu(text.split('\n').slice(-40).join('\n')) }; }
+function terminalReading(tty, text) { return { tty, text, menu:parseMenu(text.split('\n').slice(-40).join('\n')), asking:antigravityAsking(text) }; }
 // Choosing an option: the screen is read again and the option must still be there with the same text, so a tap made
 // while the question changed cannot land on something else. The pointer moves with arrow keys, then Return chooses.
 async function chooseOption(tty, input) {

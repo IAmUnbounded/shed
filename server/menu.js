@@ -15,7 +15,54 @@ const RULE = /^\s*[─━]{3,}\s*$/;
 // Questions with several options and a description under each put the hint far below the pointer.
 const HINT_REACH = 30;
 
+// Antigravity's questions end with a line of keys where its input box normally is, and its pointer is a plain ">":
+//
+//    Run this command?
+//    > 1. Yes, run command
+//      2. Yes, and always allow in this conversation for commands that start with 'npm
+//    test'
+//      3. No, cancel
+//
+//      ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command
+//    esc to cancel                                              auto · Gemini Neon · high
+//
+// Only that line counts: its replies can hold any words ("Trust This Computer?", "Do you want to…"), and the footer says
+// "esc to cancel" both while it works and while it asks.
+const AG_KEYS = /[↑↓]\s*Navigate\b|enter (Confirm|Toggle|Select)\b|Enter to confirm|Press enter to|\[y\/n\]|\(y\/n\)/i;
+function agyKeysAt(lines) {
+  for (let i = lines.length - 1, seen = 0; i >= 0 && seen < 3; i--) {
+    if (!lines[i].trim()) continue;
+    if (RULE.test(lines[i])) return -1; // the input box: nothing is being asked
+    if (AG_KEYS.test(lines[i])) return i;
+    seen++;
+  }
+  return -1;
+}
+const linesOf = screen => String(screen || '').replace(/\r/g, '').split('\n').map(line => line.replace(/\s+$/, ''));
+export const antigravityAsking = screen => agyKeysAt(linesOf(screen)) >= 0;
+function parseAntigravityMenu(lines) {
+  const keys = agyKeysAt(lines);
+  if (keys < 0 || !/Navigate/i.test(lines[keys])) return null;
+  let end = keys - 1;
+  while (end >= 0 && !lines[end].trim()) end--;
+  let start = end;
+  while (start > 0 && lines[start - 1].trim()) start--;
+  const block = lines.slice(start, end + 1);
+  const numbered = block.some(line => /^\s*>\s+\d+\.\s/.test(line));
+  const row = numbered ? /^\s*(>?)\s+(\d+\.\s.*)$/ : /^\s*(>?)\s+(\S.*)$/;
+  const options = [];
+  let current = -1;
+  for (const line of block) {
+    const m = line.match(row);
+    if (m) { if (m[1]) current = options.length; options.push(m[2].trim()); }
+    else if (options.length) options[options.length - 1] += ` ${line.trim()}`;
+  }
+  return options.length < 2 || current < 0 || options.length > 12 ? null : { options, current };
+}
+
 export function parseMenu(screen) {
+  const agy = parseAntigravityMenu(linesOf(screen));
+  if (agy) return agy;
   const lines = String(screen || '').replace(/\r/g, '').split('\n').map(line => line.replace(/\s+$/, '')).slice(-70);
   // The last pointer line with a hint below it (the input box's own ❯ has no hint, so it is skipped).
   let at = -1, hint = -1;

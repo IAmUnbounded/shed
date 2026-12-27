@@ -82,3 +82,15 @@ test('classifies Antigravity terminal screens accurately as working, paused/open
   assert.equal(parseTerminalScreen(askingScreen, 'antigravity').asking, true);
   assert.equal(parseTerminalScreen(askingScreen, 'antigravity').active, false);
 });
+
+const agyFooter = left => `${left}                                        auto · Gemini Neon · high`;
+const RULE = '─'.repeat(60);
+test('words in an Antigravity reply are not taken for a question', () => {
+  const reply = ['  2. Unlock the phone and tap Trust on the "Trust This Computer?" popup (and Allow it?).', '  Do you want to proceed? Press enter to continue [y/n]', '', RULE];
+  const idle = [...reply, '> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)', RULE, agyFooter('? for shortcuts')].join('\n');
+  assert.deepEqual(parseTerminalScreen(idle, 'antigravity'), { asking:false, active:false, mode:'auto' });
+  const busy = [...reply, '> a half typed message', RULE, agyFooter('esc to cancel')].join('\n');
+  assert.deepEqual(parseTerminalScreen(busy, 'antigravity'), { asking:false, active:true, mode:'auto' });
+  const survey = [...reply.slice(0, 2), "How's the CLI experience so far? Help us improve:", '[1] Good  [2] Fine  [3] Bad  [0] Skip', '', agyFooter('? for shortcuts')].join('\n');
+  assert.equal(parseTerminalScreen(survey, 'antigravity').asking, false);
+});

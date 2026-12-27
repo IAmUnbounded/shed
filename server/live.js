@@ -2,18 +2,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFile, spawnSync } from 'node:child_process';
 import { claudeLiveSessions, ttyOf, readTerminalAsync, cliPermissionMode } from './terminal.js';
-import { parseMenu } from './menu.js';
+import { antigravityAsking } from './menu.js';
 import { procs, parseOpenFiles, watchAgents, startProcWatch } from './procs.js';
 
 export { parseOpenFiles };
 
-// Approval prompts and menus end with these lines; a session showing one is waiting on the user.
-// Note: Antigravity CLI shows "esc to cancel" in its footer while *actively running* (the equivalent of Claude's
-// "esc to interrupt"), so bare "esc to cancel" must NOT be treated as an approval prompt for Antigravity.
+// Approval prompts and menus end with these lines; a session showing one is waiting on the user. Antigravity's are read by
+// their layout instead (see menu.js).
 const askingPatterns = {
   claude:/Do you want to|Esc to cancel|Enter to confirm|❯\s*1\./,
   codex:/Would you like to|Allow .*\?|Press enter to confirm|esc to cancel|[›❯]\s*1\.\s/i,
-  antigravity:/Do you want to|Allow .*\?|trust this|Proceed\?|\[y\/n\]|\(y\/n\)|enter Confirm|enter Toggle|Enter to confirm|Terms of Service|Choose your color scheme|[›❯]\s*1\.\s/i,
 };
 // Mid-turn, CLIs show "esc to interrupt" / "Working (" (Claude/Codex) or "esc to cancel" / braille spinner (Antigravity).
 const activePattern = /esc to interrupt|Working \(/i;
@@ -38,16 +36,15 @@ export function antigravityFooterMode(screen) {
   if (/(?:^|\s)auto\s*·/i.test(tail)) return 'auto';
   return '';
 }
+const READABLE = ['claude', 'codex', 'antigravity'];
 export function parseTerminalScreen(screen, harness) {
   const text = String(screen || '');
-  if (!harness || !askingPatterns[harness]) return { asking:false, active:false, mode:'' };
+  if (!READABLE.includes(harness)) return { asking:false, active:false, mode:'' };
   if (harness === 'antigravity') {
     const lines = text.split('\n').map(l => l.trim()).filter(Boolean);
     const footer = lines.slice(-3).join('\n');
     const tail = lines.slice(-14).join('\n');
-    const runningInputBox = agCancelFooterPattern.test(footer) && /[─━]{8,}\n>\s*\n[─━]{8,}/m.test(lines.slice(-6).join('\n'));
-    const menu = runningInputBox ? null : parseMenu(text);
-    const asking = !runningInputBox && (Boolean(menu) || askingPatterns.antigravity.test(tail));
+    const asking = antigravityAsking(text);
     let active = false;
     if (!asking) {
       // Antigravity's bottom footer is authoritative: "esc to cancel" = actively running, "? for shortcuts" = idle/paused.
@@ -67,7 +64,7 @@ export function parseTerminalScreen(screen, harness) {
 // 1.8 seconds per window) and the last one is returned straight away, so session discovery never waits on Terminal.
 const screenCache = new Map();
 export function terminalState(tty, harness) {
-  if (!tty || !askingPatterns[harness]) return { asking:false, active:false };
+  if (!tty || !READABLE.includes(harness)) return { asking:false, active:false };
   const key = `${tty}:${harness}`;
   let entry = screenCache.get(key);
   if (!entry) { entry = { at:0, state:{ asking:false, active:false }, pending:false }; screenCache.set(key, entry); }

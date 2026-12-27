@@ -32,6 +32,7 @@ Plain Node (ES modules, no build step, no framework). Three dependencies.
 - Allow attachments when starting on or switching to another device.
 
 ## Gotchas
+- Tell whether Antigravity is asking from its layout (the "↑/↓ Navigate" line in place of the input box, `antigravityAsking` in `server/menu.js`), never from words on screen: its replies contain them. Its footer says "esc to cancel" both while working and while asking.
 - On Windows agy's sign-in sits in Credential Manager, which the Shed agent (a background task) and SSH cannot read. The scheduled task "Shed Antigravity helper" runs agy inside the signed-in Windows session instead. No helper or no sign-in: Antigravity is greyed out for that device.
 - Phone styles are the "Phone layout" block at the end of `public/theme.css` (700px and below). There a live run shows Chat, Squad, Storage or Activity one at a time (`fState.phoneChat`). Check changes at 320 to 430px.
 - Codex stops at "Hooks need review" when its hooks change, even with skip permissions. The agent looks stuck until someone answers in its Terminal window.

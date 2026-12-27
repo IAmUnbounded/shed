@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseMenu, keysToChoose } from '../server/menu.js';
+import { parseTerminalScreen } from '../server/live.js';
 
 const trust = `
  Quick safety check: Is this a project you created or one you trust? (Like your own code, a well-known open source
@@ -136,4 +137,43 @@ Ready to submit your answers?
   assert.deepEqual(parseMenu(review), { options:['1. Submit answers', '2. Cancel'], current:0 });
   // The input box with typed text that happens to start with a number is not a question.
   assert.equal(parseMenu('⏺ Done.\n\n────\n❯ 1. do this next\n────\n  ⏵⏵ auto mode on'), null);
+});
+
+// Real Antigravity 1.5 screens.
+const agyCommand = `
+Requesting permission for:
+   npm publish
+
+Run this command?
+> 1. Yes, run command
+  2. Yes, and always allow in this conversation for commands that start with 'npm
+publish'
+  3. No, cancel
+
+  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command
+esc to cancel                                   auto · Gemini Neon · high`;
+const agyTrust = `
+Do you trust the contents of this project?
+
+Antigravity CLI requires permission to read, edit, and execute files here.
+
+> Yes, I trust this folder
+  No, exit
+
+  ↑/↓ Navigate · enter Confirm
+
+                                                auto · Gemini Neon · high`;
+const agyQuestion = `
+Question 1/1: Pick a colour:
+  1. Red
+> 2. Blue
+  3. Write-in...
+
+  ↑/↓ Navigate · enter Select · esc Skip
+esc to cancel                                   auto · Gemini Neon · high`;
+test('Antigravity questions are noticed and their options read', () => {
+  assert.deepEqual(parseMenu(agyCommand), { options:['1. Yes, run command', "2. Yes, and always allow in this conversation for commands that start with 'npm publish'", '3. No, cancel'], current:0 });
+  assert.deepEqual(parseMenu(agyTrust), { options:['Yes, I trust this folder', 'No, exit'], current:0 });
+  assert.deepEqual(parseMenu(agyQuestion), { options:['1. Red', '2. Blue', '3. Write-in...'], current:1 });
+  for (const screen of [agyCommand, agyTrust, agyQuestion]) assert.deepEqual([parseTerminalScreen(screen, 'antigravity').asking, parseTerminalScreen(screen, 'antigravity').active], [true, false]);
 });
