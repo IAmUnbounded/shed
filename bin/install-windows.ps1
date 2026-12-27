@@ -9,6 +9,7 @@ $Port = __SHED_PORT__
 $Dir = Join-Path $env:LOCALAPPDATA 'Shed'
 $TaskName = 'Shed agent'
 $HelperName = 'Shed Antigravity helper'
+$Me = [Security.Principal.WindowsIdentity]::GetCurrent().Name # USERDOMAIN is wrong over SSH
 
 function Say($text) { Write-Host "Shed: $text" -ForegroundColor Cyan }
 $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -52,7 +53,7 @@ $log = Join-Path $Dir 'agent.log'
 $action = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument "/c `"`"$node`" `"$Dir\server\mesh-agent.js`" >> `"$log`" 2>&1`"" -WorkingDirectory $Dir
 $trigger = New-ScheduledTaskTrigger -AtStartup
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -StartWhenAvailable
-$principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType S4U -RunLevel Limited
+$principal = New-ScheduledTaskPrincipal -UserId $Me -LogonType S4U -RunLevel Limited
 Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Force | Out-Null
 Start-ScheduledTask -TaskName $TaskName
 
@@ -60,8 +61,8 @@ Start-ScheduledTask -TaskName $TaskName
 if (Get-Command agy -ErrorAction SilentlyContinue) {
   $helperLog = Join-Path $Dir 'agy-helper.log'
   $helper = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -WindowStyle Hidden -Command `"& '$node' '$Dir\server\agy-helper.js' *>> '$helperLog'`"" -WorkingDirectory $Dir
-  $atSignIn = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
-  $you = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Limited
+  $atSignIn = New-ScheduledTaskTrigger -AtLogOn -User $Me
+  $you = New-ScheduledTaskPrincipal -UserId $Me -LogonType Interactive -RunLevel Limited
   Register-ScheduledTask -TaskName $HelperName -Action $helper -Trigger $atSignIn -Settings $settings -Principal $you -Force | Out-Null
   Start-ScheduledTask -TaskName $HelperName
   Say 'Antigravity found. It is offered while you are signed in to Windows.'
