@@ -86,7 +86,7 @@ function renderPipes() {
 
 // --- One device: its sessions, and a new session there ---------------------------------------------------------------
 function selectDevice(name) {
-  if (ui.device !== name) { ui.device = name; ui.sessions = []; ui.session = null; $('#mesh-conversation').classList.add('hidden'); $('#mesh-sessions').innerHTML = '<p class="settings-note">Loading…</p>'; }
+  if (ui.device !== name) { ui.device = name; ui.sessions = []; ui.session = null; $('#mesh-conversation').classList.add('hidden'); $('#mesh-conversation').dataset.html = ''; $('#mesh-sessions').dataset.html = ''; $('#mesh-sessions').innerHTML = '<p class="settings-note">Loading…</p>'; }
   const d = [ui.mesh.self && { ...ui.mesh.self, isSelf:true }, ...ui.mesh.peers].find(x => x?.name === name);
   $('#mesh-device').classList.remove('hidden');
   $('#mesh-device-title').textContent = d?.isSelf ? `${name} (this device)` : name;
@@ -99,7 +99,7 @@ function selectDevice(name) {
 async function loadSessions() {
   const name = ui.device;
   try { const { sessions } = await h.api(`/api/mesh/d/${enc(name)}/sessions`, { timeout:20000 }); if (name === ui.device) { ui.sessions = sessions; renderSessions(); } }
-  catch (error) { if (name === ui.device) $('#mesh-sessions').innerHTML = `<p class="mesh-bad">${esc(error.message)}</p>`; }
+  catch (error) { if (name === ui.device) { $('#mesh-sessions').dataset.html = ''; $('#mesh-sessions').innerHTML = `<p class="mesh-bad">${esc(error.message)}</p>`; } }
 }
 const stateLabel = s => ({ working:'working', asking:'needs an answer', open:'open', idle:'open' })[s.liveState] || (s.liveState === 'history' ? '' : s.liveState);
 function renderSessions() {
@@ -159,7 +159,7 @@ async function loadConversation() {
     const { session, messages } = await h.api(`/api/mesh/d/${enc(device)}/sessions/${enc(id)}`);
     if (ui.session?.id !== id || device !== ui.device) return;
     ui.session = session; ui.messages = messages; renderConversation();
-  } catch (error) { $('#mesh-conversation').innerHTML = `<p class="mesh-bad">${esc(error.message)}</p>`; }
+  } catch (error) { $('#mesh-conversation').classList.remove('hidden'); $('#mesh-conversation').dataset.html = ''; $('#mesh-conversation').innerHTML = `<p class="mesh-bad">${esc(error.message)}</p>`; }
 }
 function renderConversation() {
   const s = ui.session, box = $('#mesh-conversation');
@@ -221,8 +221,13 @@ async function browse() {
     const listing = await h.api(`/api/mesh/d/${enc(ui.browse.device)}/files?path=${enc(ui.browse.path)}`);
     ui.browse.path = listing.path;
     if (listing.file) { $('#mesh-from-path').value = listing.path; box.classList.add('hidden'); return; }
-    const up = listing.path.split('/').slice(0, -1).join('/') || '/';
-    box.innerHTML = `<div class="mesh-browser-head"><button class="pill" type="button" data-act="browse-to" data-path="${esc(up)}">↑ Up</button><code>${esc(listing.path)}</code><button class="pill" type="button" data-act="browse-pick" data-path="${esc(listing.path)}">Use this folder</button></div>${listing.entries.map(e => `<button type="button" class="mesh-entry" data-act="${e.dir ? 'browse-to' : 'browse-pick'}" data-path="${esc(`${listing.path}/${e.name}`)}">${e.dir ? '📁' : '📄'} ${esc(e.name)}${e.dir ? '/' : `<small>${size(e.size)}</small>`}</button>`).join('') || '<p class="settings-note">Empty folder.</p>'}`;
+    const isWin = /^[A-Za-z]:[\\/]/.test(listing.path);
+    const trimmed = isWin ? listing.path.replace(/[\\/]+$/, '') : listing.path.replace(/\/+$/, '');
+    const up = isWin
+      ? (/^[A-Za-z]:$/.test(trimmed) ? `${trimmed}\\` : `${trimmed.split(/[\\/]/).slice(0, -1).join('\\').replace(/^([A-Za-z]:)$/, '$1\\')}`)
+      : (trimmed.split('/').slice(0, -1).join('/') || '/');
+    const joinEntry = name => isWin ? `${trimmed}\\${name}` : `${trimmed}/${name}`;
+    box.innerHTML = `<div class="mesh-browser-head"><button class="pill" type="button" data-act="browse-to" data-path="${esc(up)}">↑ Up</button><code>${esc(listing.path)}</code><button class="pill" type="button" data-act="browse-pick" data-path="${esc(listing.path)}">Use this folder</button></div>${listing.entries.map(e => `<button type="button" class="mesh-entry" data-act="${e.dir ? 'browse-to' : 'browse-pick'}" data-path="${esc(joinEntry(e.name))}">${e.dir ? '📁' : '📄'} ${esc(e.name)}${e.dir ? '/' : `<small>${size(e.size)}</small>`}</button>`).join('') || '<p class="settings-note">Empty folder.</p>'}`;
   } catch (error) { box.innerHTML = `<p class="mesh-bad">${esc(error.message)}</p>`; }
 }
 const size = n => n > 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n > 1e6 ? `${(n / 1e6).toFixed(1)} MB` : n > 1e3 ? `${Math.round(n / 1e3)} KB` : `${n || 0} B`;
@@ -266,7 +271,7 @@ async function onClick(e) {
     else if (act === 'browse-pick') { $('#mesh-from-path').value = el.dataset.path; $('#mesh-browser').classList.add('hidden'); }
     else if (act === 'pipe-remove') { if (confirm('Remove this folder link? Files already sent stay where they are.')) { await h.api(`/api/mesh/pipes/${enc(el.dataset.id)}/remove`, { method:'POST', body:'{}' }); loadMesh(); } }
     else if (act === 'pipe-toggle') { await h.api(`/api/mesh/pipes/${enc(el.dataset.id)}/toggle`, { method:'POST', body:'{}' }); loadMesh(); }
-    else if (act === 'pipe-run') { el.disabled = true; const r = await h.api(`/api/mesh/pipes/${enc(el.dataset.id)}/run`, { method:'POST', body:'{}', timeout:30 * 60 * 1000 }); h.showFeedback(r.error ? r.error : `Sent ${r.sent} item${r.sent === 1 ? '' : 's'}.`); el.disabled = false; loadMesh(); }
+    else if (act === 'pipe-run') { el.disabled = true; try { const r = await h.api(`/api/mesh/pipes/${enc(el.dataset.id)}/run`, { method:'POST', body:'{}', timeout:30 * 60 * 1000 }); h.showFeedback(r.error ? r.error : `Sent ${r.sent} item${r.sent === 1 ? '' : 's'}.`); loadMesh(); } finally { el.disabled = false; } }
   } catch (error) { h.showFeedback(error.message); }
 }
 async function onChange(e) {

@@ -3,15 +3,17 @@ const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '
 // Agents reply in Markdown. Everything is escaped first, then only a small, known set of formatting is turned into HTML,
 // and only http(s) links become clickable, so a reply can never inject markup into the page.
 function inlineMarkdown(text) {
-  const codes = [];
+  const codes = [], tokens = [];
+  const stash = html => `\u0001${tokens.push(html) - 1}\u0001`;
   let out = escapeHtml(text).replace(/`([^`\n]+)`/g, (_, code) => `\u0000${codes.push(code) - 1}\u0000`);
   out = out
-    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
-    .replace(/\[([^\]\n]+)\]\(([^)\s]+)\)/g, '<span class="md-path" title="$2">$1</span>')
-    .replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" target="_blank" rel="noopener noreferrer">$2</a>')
+    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, label, url) => stash(`<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`))
+    .replace(/\[([^\]\n]+)\]\(([^)\s]+)\)/g, (_, label, target) => stash(`<span class="md-path" title="${target}">${label}</span>`))
+    .replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, (_, lead, url) => `${lead}${stash(`<a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>`)}`)
     .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
     .replace(/(^|[^\w*])\*([^*\n]+)\*(?!\w)/g, '$1<em>$2</em>')
     .replace(/(^|[^\w])_([^_\n]+)_(?!\w)/g, '$1<em>$2</em>');
+  out = out.replace(/\u0001(\d+)\u0001/g, (_, i) => tokens[Number(i)]);
   return out.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${codes[Number(i)]}</code>`);
 }
 export function renderMarkdown(text) {
@@ -42,7 +44,7 @@ export function renderMarkdown(text) {
     }
     const heading = line.match(/^\s*(#{1,6})\s+(.*)$/);
     if (heading) { flush(); const level = Math.min(heading[1].length + 2, 6); html.push(`<h${level}>${inlineMarkdown(heading[2])}</h${level}>`); continue; }
-    if (/^\s*([-*_])\s*\1\s*\1[\s\1]*$/.test(line)) { flush(); html.push('<hr>'); continue; }
+    if (/^\s*([-*_])(?:\s*\1){2,}\s*$/.test(line)) { flush(); html.push('<hr>'); continue; }
     const quote = line.match(/^\s*>\s?(.*)$/);
     if (quote) { flush(); html.push(`<blockquote>${inlineMarkdown(quote[1])}</blockquote>`); continue; }
     const bullet = line.match(/^\s*[-*•]\s+(.*)$/), numbered = line.match(/^\s*\d+[.)]\s+(.*)$/);

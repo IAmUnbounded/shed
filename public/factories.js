@@ -94,6 +94,7 @@ export function initFactories(helpers) {
   }
   window.addEventListener('pointermove', onWindowPointerMove);
   window.addEventListener('pointerup', onWindowPointerUp);
+  window.addEventListener('pointercancel', onWindowPointerUp);
 
   // Run launcher dialog
   $('#factory-run-team')?.addEventListener('change', onPick);
@@ -147,13 +148,24 @@ export function onFactoriesUpdate(bootRuns) {
   }
 }
 
-export function openFactoryRunFromAnywhere(runId) {
-  if (!h || !runId) return;
+function enterRun(runId) {
   fState.mode = 'run';
   fState.activeRunId = runId;
   fState.runDetailV = '';
+  fState.runSideTab = 'squad';
+  fState.phoneChat = true;
   fState.runOpenFile = null;
+  fState.controlledAgentId = null;
+  fState.editingAgentId = null;
+  fState.instrDrafts = {};
+  fState.agentDrafts = {};
   fState.pendingOrchMsgs = [];
+  fState.forceSide = true;
+}
+
+export function openFactoryRunFromAnywhere(runId) {
+  if (!h || !runId) return;
+  enterRun(runId);
   h.setView('factories');
   loadRunDetail(runId, false);
 }
@@ -524,7 +536,7 @@ async function onPick(e) {
   if (ctx === 'run') {
     try {
       for (const [node, change] of changes) await h.api(`/api/factory-runs/${enc(fState.activeRunId)}/agents/${enc(node.id)}`, { method: 'PATCH', body: JSON.stringify({ ...change, saveToBlueprint: true }) });
-      h.showFeedback('Saved. It applies from the next instruction.');
+      if (changes.length) h.showFeedback('Saved. It applies from the next instruction.');
     } catch (err) { h.showFeedback(err.message); }
     fState.runDetailV = ''; fState.forceSide = true;
     await loadRunDetail(fState.activeRunId, false);
@@ -994,9 +1006,20 @@ function renderRunView(silent = false) {
   const sideHtml = renderRunSidePanelHtml(detail);
 
   // If already rendered for this run, do targeted DOM updates so textarea focus & typing are NEVER interrupted!
+  const orchHeadHtml = `${h.agentSvg(effectiveSpriteHarness(orchAgent?.harness), orchMood.mood)}
+          <div class="fac-orch-id">
+            <div><span class="fac-orch-tag">★ MAIN ORCHESTRATOR</span> <strong>${esc(orchAgent?.name || 'Orchestrator')}</strong></div>
+            <small>${esc(harnessLabel(orchAgent?.harness || 'auto'))}${orchAgent?.model ? ` · ${esc(orchAgent.model)}` : ''} · ${esc(h.projectName(run.cwd))}${run.branch ? ` (${esc(run.branch)})` : ''}</small>
+          </div>`;
+  const orchHeadPrint = h.fingerprint(orchHeadHtml);
   if (root.dataset.mode === 'run' && root.dataset.runId === run.id) {
     const badgeEl = $('#fac-run-status-pill');
     if (badgeEl) { badgeEl.className = `fac-status-pill ${meta.cls}`; badgeEl.innerHTML = `<i></i>${meta.label}`; }
+    const orchHeadEl = root.querySelector('.fac-orch-head');
+    if (orchHeadEl && orchHeadEl.dataset.print !== orchHeadPrint) {
+      orchHeadEl.innerHTML = orchHeadHtml;
+      orchHeadEl.dataset.print = orchHeadPrint;
+    }
     const stopBtn = $('#fac-run-stop-btn');
     if (stopBtn) stopBtn.classList.toggle('hidden', !isLive);
     const termBtn = $('#fac-orch-term-btn');
@@ -1019,7 +1042,7 @@ function renderRunView(silent = false) {
     // Avoid clobbering active inline storage editor or subagent control/settings editing (including after iOS keyboard blur!)
     const hasUnsentAgentDraft = Boolean(fState.controlledAgentId && (fState.agentDrafts[fState.controlledAgentId] || '').trim());
     const editingInline = Boolean(document.activeElement?.closest('.fac-file-editor, .fac-worker-control')) || Boolean(fState.editingAgentId) || hasUnsentAgentDraft;
-    if (sideBox && (!editingInline || fState.forceSide) && sideBox.dataset.print !== sidePrint) {
+    if (sideBox && (fState.forceSide || (!editingInline && sideBox.dataset.print !== sidePrint))) {
       sideBox.innerHTML = sideHtml;
       sideBox.dataset.print = sidePrint;
     }
@@ -1054,12 +1077,8 @@ function renderRunView(silent = false) {
 
     <div class="fac-mission-grid ${fState.phoneChat ? 'show-chat' : ''}">
       <section class="fac-orch-pane" aria-label="Orchestrator conversation">
-        <div class="fac-orch-head">
-          ${h.agentSvg(effectiveSpriteHarness(orchAgent?.harness), orchMood.mood)}
-          <div class="fac-orch-id">
-            <div><span class="fac-orch-tag">★ MAIN ORCHESTRATOR</span> <strong>${esc(orchAgent?.name || 'Orchestrator')}</strong></div>
-            <small>${esc(harnessLabel(orchAgent?.harness || 'auto'))}${orchAgent?.model ? ` · ${esc(orchAgent.model)}` : ''} · ${esc(h.projectName(run.cwd))}${run.branch ? ` (${esc(run.branch)})` : ''}</small>
-          </div>
+        <div class="fac-orch-head" data-print="${orchHeadPrint}">
+          ${orchHeadHtml}
         </div>
         <div class="fac-orch-messages" id="fac-orch-messages" data-print="${h.fingerprint(chatHtml)}">${chatHtml}</div>
         <form class="fac-orch-composer" id="fac-orch-form">
@@ -1516,14 +1535,7 @@ async function launchFromDialog(standby = false) {
       timeout: 30000,
     });
     $('#factory-run-dialog').close();
-    fState.mode = 'run';
-    fState.activeRunId = data.run.id;
-    fState.runDetailV = '';
-    fState.runSideTab = 'squad'; fState.phoneChat = true;
-    fState.runOpenFile = null;
-    fState.controlledAgentId = null;
-    fState.editingAgentId = null;
-    fState.pendingOrchMsgs = [];
+    enterRun(data.run.id);
     await loadRunDetail(data.run.id, false);
   } catch (err) {
     h.showFeedback(err.message);
@@ -1570,7 +1582,7 @@ async function openStorageFile(ctx, relPath) {
     const { file } = await h.api(`/api/factories/${enc(factoryId)}/storage/file?path=${enc(relPath)}${runId ? `&runId=${enc(runId)}` : ''}`);
     const opened = { ...file, scope: fState.runStorageScope, isNew: false };
     if (ctx === 'studio') { fState.studioOpenFile = opened; renderStudioInspector(); }
-    else { fState.runOpenFile = opened; renderRunView(true); }
+    else { fState.runOpenFile = opened; fState.forceSide = true; renderRunView(true); }
   } catch (err) { h.showFeedback(err.message); }
 }
 
@@ -1594,6 +1606,7 @@ async function saveStorageFile(ctx) {
     } else {
       fState.runOpenFile = { ...file, content, scope: fState.runStorageScope, isNew: false };
       fState.runDetailV = '';
+      fState.forceSide = true;
       await loadRunDetail(fState.activeRunId, false);
     }
   } catch (err) { h.showFeedback(err.message); }
@@ -1608,7 +1621,7 @@ async function deleteStorageFile(ctx, relPath) {
     await h.api(`/api/factories/${enc(factoryId)}/storage/file?path=${enc(relPath)}${runId ? `&runId=${enc(runId)}` : ''}`, { method: 'DELETE' });
     h.showFeedback(`Deleted ${relPath}.`);
     if (ctx === 'studio') { fState.studioOpenFile = null; await loadStudioStorage(factoryId); }
-    else { fState.runOpenFile = null; fState.runDetailV = ''; await loadRunDetail(fState.activeRunId, false); }
+    else { fState.runOpenFile = null; fState.runDetailV = ''; fState.forceSide = true; await loadRunDetail(fState.activeRunId, false); }
   } catch (err) { h.showFeedback(err.message); }
 }
 
@@ -1628,7 +1641,7 @@ async function onStorageUploadPicked(e) {
     if (!res.ok) throw new Error(data.error || 'Upload failed.');
     h.showFeedback(`Uploaded ${data.file.path} to common storage.`);
     if (ctx === 'studio') await loadStudioStorage(factoryId);
-    else { fState.runDetailV = ''; await loadRunDetail(fState.activeRunId, false); }
+    else { fState.runDetailV = ''; fState.forceSide = true; await loadRunDetail(fState.activeRunId, false); }
   } catch (err) { h.showFeedback(err.message); }
 }
 
@@ -1636,12 +1649,7 @@ async function onStorageUploadPicked(e) {
 async function onRootClick(e) {
   const openRun = e.target.closest('[data-open-factory-run]');
   if (openRun) {
-    fState.mode = 'run';
-    fState.activeRunId = openRun.dataset.openFactoryRun;
-    fState.runDetailV = '';
-    fState.runSideTab = 'squad'; fState.phoneChat = true;
-    fState.runOpenFile = null;
-    fState.pendingOrchMsgs = [];
+    enterRun(openRun.dataset.openFactoryRun);
     await loadRunDetail(fState.activeRunId, false);
     return;
   }
@@ -1693,7 +1701,7 @@ async function onRootClick(e) {
     const id = btn.dataset.node;
     fState.draft.nodes = fState.draft.nodes.filter(n => n.id !== id);
     fState.draft.edges = fState.draft.edges.filter(ed => ed.from !== id && ed.to !== id);
-    if (!fState.draft.nodes.some(n => n.isOrchestrator)) fState.draft.nodes[0].isOrchestrator = true;
+    if (!fState.draft.nodes.some(n => n.isOrchestrator)) { fState.draft.nodes[0].isOrchestrator = true; applyLeadHome(fState.draft.nodes[0]); }
     fState.selectedNodeId = fState.draft.nodes[0]?.id || null;
     markDirty();
     renderCanvasNodes();
@@ -1726,12 +1734,12 @@ async function onRootClick(e) {
   if (act === 'storage-new') {
     const fresh = { path: 'NOTES.md', content: '# Notes\n\n', editable: true, isNew: true, scope: fState.runStorageScope };
     if (btn.dataset.ctx === 'studio') { fState.studioOpenFile = fresh; renderStudioInspector(); }
-    else { fState.runOpenFile = fresh; renderRunView(true); }
+    else { fState.runOpenFile = fresh; fState.forceSide = true; renderRunView(true); }
     return;
   }
   if (act === 'storage-close-file') {
     if (btn.dataset.ctx === 'studio') { fState.studioOpenFile = null; renderStudioInspector(); }
-    else { fState.runOpenFile = null; renderRunView(true); }
+    else { fState.runOpenFile = null; fState.forceSide = true; renderRunView(true); }
     return;
   }
   if (act === 'storage-save-file') return saveStorageFile(btn.dataset.ctx);
@@ -1751,7 +1759,7 @@ async function onRootClick(e) {
     document.querySelectorAll('[data-act="run-side-tab"]').forEach(el => el.classList.toggle('active', el === btn));
     renderRunView(true); return;
   }
-  if (act === 'storage-scope') { fState.runStorageScope = btn.dataset.scope; fState.runOpenFile = null; renderRunView(true); return; }
+  if (act === 'storage-scope') { fState.runStorageScope = btn.dataset.scope; fState.runOpenFile = null; fState.forceSide = true; renderRunView(true); return; }
   if (act === 'steer-orch') return sendOrchMessage(true);
   if (act === 'stop-run') {
     if (!confirm('Stop all running agents in this factory run?')) return;
@@ -1799,7 +1807,7 @@ async function onRootClick(e) {
         timeout: 45000,
       });
       h.showFeedback(`Sent "${qa.label}" to ${agent.name}.`);
-      fState.runDetailV = '';
+      fState.runDetailV = ''; fState.forceSide = true;
       await loadRunDetail(fState.activeRunId, false);
     } catch (err) { h.showFeedback(err.message); }
     finally { btn.disabled = false; }
@@ -1822,7 +1830,7 @@ async function onRootClick(e) {
       delete fState.agentDrafts[nid];
       if (box) box.value = '';
       h.showFeedback(steer ? 'Steered subagent.' : 'Instruction sent to subagent.');
-      fState.runDetailV = '';
+      fState.runDetailV = ''; fState.forceSide = true;
       await loadRunDetail(fState.activeRunId, false);
     } catch (err) { h.showFeedback(err.message); }
     finally { btn.disabled = false; }
@@ -1834,7 +1842,7 @@ async function onRootClick(e) {
     try {
       await h.api(`/api/factory-runs/${enc(fState.activeRunId)}/agents/${enc(nid)}/stop`, { method: 'POST' });
       h.showFeedback('Subagent stopped.');
-      fState.runDetailV = '';
+      fState.runDetailV = ''; fState.forceSide = true;
       await loadRunDetail(fState.activeRunId, false);
     } catch (err) { h.showFeedback(err.message); btn.disabled = false; }
     return;
@@ -1848,7 +1856,7 @@ async function onRootClick(e) {
         body: JSON.stringify({ instructions: document.querySelector(`[data-instr-draft="${CSS.escape(nid)}"]`)?.value, saveToBlueprint: true }),
       });
       fState.editingAgentId = null;
-      fState.runDetailV = '';
+      fState.runDetailV = ''; fState.forceSide = true;
       await loadRunDetail(fState.activeRunId, false);
       delete fState.instrDrafts[nid];
       h.showFeedback('Saved instructions.');
@@ -1859,7 +1867,7 @@ async function onRootClick(e) {
     btn.disabled = true;
     try {
       await h.api(`/api/factory-runs/${enc(fState.activeRunId)}/agents/${enc(btn.dataset.node)}/start`, { method: 'POST', body: JSON.stringify({}) });
-      fState.runDetailV = '';
+      fState.runDetailV = ''; fState.forceSide = true;
       await loadRunDetail(fState.activeRunId, false);
     } catch (err) { h.showFeedback(err.message); btn.disabled = false; }
   }

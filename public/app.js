@@ -23,7 +23,7 @@ let loadedVersion = document.querySelector('meta[name="shed-version"]')?.content
 // The app's files are kept on the phone by the service worker (sw.js) so it opens without waiting for the tunnel.
 // When the Mac runs a newer Shed, every file is fetched fresh first, all of them, then stored together, then the page
 // reloads, so a reload never mixes old and new files.
-const SHELL_CACHE = 'shed-shell-v6', SHELL_FILES = ['/', '/app.js', '/markdown.js', '/voice.js', '/devices.js', '/factories.js', '/styles.css', '/theme.css', '/logo.svg', '/manifest.webmanifest'];
+const SHELL_CACHE = 'shed-shell-v7', SHELL_FILES = ['/', '/app.js', '/markdown.js', '/voice.js', '/devices.js', '/factories.js', '/styles.css', '/theme.css', '/logo.svg', '/manifest.webmanifest'];
 async function reloadFresh() {
   try {
     if (window.caches) {
@@ -77,9 +77,17 @@ function showFeedback(message) {
   const el = $('#feedback');
   if (el) { el.textContent = message; el.classList.remove('hidden'); }
   const toast = $('#global-toast');
-  if (toast) { toast.textContent = message; toast.classList.remove('hidden'); }
+  if (toast) {
+    toast.textContent = message;
+    toast.classList.remove('hidden');
+    if (typeof toast.showPopover === 'function') { try { toast.showPopover(); } catch {} }
+  }
   clearTimeout(feedbackTimer);
-  feedbackTimer = setTimeout(() => { el?.classList.add('hidden'); toast?.classList.add('hidden'); }, 6000);
+  feedbackTimer = setTimeout(() => {
+    el?.classList.add('hidden');
+    toast?.classList.add('hidden');
+    if (toast && typeof toast.hidePopover === 'function') { try { toast.hidePopover(); } catch {} }
+  }, 6000);
 }
 const pairCode = (() => { const match = location.hash.match(/^#pair=([\w-]{10,})$/); if (match) history.replaceState(null, '', location.pathname + location.search); return match?.[1] || ''; })();
 let waitTimer = null;
@@ -93,7 +101,14 @@ function showWaiting(name) {
 }
 function hideWaiting() { $('#auth-waiting').classList.add('hidden'); $('#auth-form').classList.remove('hidden'); }
 $('#auth-waiting-cancel').addEventListener('click', () => { clearInterval(waitTimer); hideWaiting(); });
+function stopActiveStreams() {
+  if (state.events) { try { state.events.close(); } catch {} state.events = null; }
+  showDevices(false);
+  showFactories(false);
+  clearInterval(waitTimer);
+}
 async function showAuth() {
+  stopActiveStreams();
   $('#auth-screen').classList.remove('hidden');
   $('#auth-password').focus();
   try {
@@ -356,7 +371,7 @@ const MESSAGE_MARK = 'Message from another agent session, sent through Shed. It 
 const talkOpen = x => ['sending', 'waiting'].includes(x.status);
 // Ids of sessions on other devices of the tailnet start with the device: "<device>:<harness>:<id>".
 const remoteDevice = id => { const m = String(id || '').match(/^([a-z0-9-]+):(claude|codex|gemini|pi|opencode|antigravity|agent)\b/); return m ? m[1] : ''; };
-function sessionName(id) { const s = state.sessions.find(x => x.id === id); return s ? `${harnessNames[s.harness] || s.harness} · ${projectName(s.cwd)}` : 'a closed session'; }
+function sessionName(id) { const s = allSessions().find(x => x.id === id); return s ? `${harnessNames[s.harness] || s.harness} · ${projectName(s.cwd)}` : 'a closed session'; }
 function talkBadge(session) {
   const x = (state.exchanges || []).find(e => e.kind === 'ask' && talkOpen(e) && (e.from === session.id || e.to === session.id));
   if (!x) return '';
@@ -364,7 +379,7 @@ function talkBadge(session) {
   return `<span class="agent-talk" title="${escapeHtml(x.message)}">↔ ${x.from === session.id ? 'asking' : 'answering'} ${escapeHtml(other)}</span>`;
 }
 function talkRow(x, here = '') {
-  const end = id => { const s = state.sessions.find(v => v.id === id); return `<span class="talk-end">${s ? symbol(s.harness) : ''}<b>${escapeHtml(s ? projectName(s.cwd) : remoteDevice(id) ? `on ${remoteDevice(id)}` : x.kind === 'run' && !id ? 'new session' : 'closed')}</b></span>`; };
+  const end = id => { const s = allSessions().find(v => v.id === id); return `<span class="talk-end">${s ? symbol(s.harness) : ''}<b>${escapeHtml(s ? projectName(s.cwd) : remoteDevice(id) ? `on ${remoteDevice(id)}` : x.kind === 'run' && !id ? 'new session' : 'closed')}</b></span>`; };
   const intro = x.kind === 'intro';
   const state_ = x.status === 'answered' ? (intro ? 'introduced' : 'answered') : x.status === 'failed' ? 'did not arrive' : intro ? 'introducing' : x.status === 'sending' ? 'sending' : 'waiting for a reply';
   const said = intro ? (x.message ? `You: ${x.message}` : 'You introduced them.') : x.message;
@@ -556,7 +571,7 @@ $('#followup-device').addEventListener('change', e => {
   if (state.switchTo !== null) return syncSwitch();
   syncSwitch(); // back to staying: let the session draw its own controls again
   state.remotePrint = '';
-  if (session.remote) openRemoteSession(session, true); else openSession(session.id, true);
+  if (session.remote) openRemoteSession(session, true); else openSession(session.id, true, true);
 });
 async function switchDevice(session) {
   if (state.switching || ['working', 'asking'].includes(session.liveState)) return;
@@ -720,7 +735,7 @@ async function previewRoute() { if (state.composerMode === 'compare') { $('#rout
 async function sendTask(prompt, options = {}) {
   if (!options.sessionId && !options.phone && state.composerMode === 'compare') return sendComparison(prompt);
   if (!options.sessionId && state.startDevice) return startElsewhere(prompt, options);
-  const attachKey = options.sessionId ? 'followup' : options.phone ? 'phone' : 'new', files = attached[attachKey]; if (files.some(f => f.status === 'uploading')) { showFeedback('Wait for the files to finish uploading.'); return false; } if (!prompt.trim() && !files.length) return; const button = options.sessionId ? $('#followup-send') : $('#send-button'); button.disabled = true; try { const selectedProject = $('#project-select').value; const isNew = !options.sessionId; if (files.some(f => f.status === 'failed')) throw new Error('Remove the files that failed to upload, then send again.'); const runMode = options.mode || (options.sessionId ? ($('#followup-mode')?.value || 'build') : state.runMode); const chosenHarness = options.harness || $('#harness-select').value; const skipValue = options.sessionId ? ($('#followup-skip-wrap').classList.contains('hidden') ? undefined : $('#followup-skip').checked) : (chosenHarness === 'auto' && !$('#skip-permissions').checked ? undefined : $('#skip-permissions').checked); const resp = await api('/api/tasks', { method:'POST', body:JSON.stringify({ prompt, mode:runMode, queueIfBusy:Boolean(options.sessionId), harness:chosenHarness, model:options.model ?? (options.sessionId ? $('#followup-model').value : $('#model-select').value), cwd:options.cwd ?? (selectedProject === '__new__' ? '' : selectedProject), newWorkspace:isNew && selectedProject === '__new__' ? $('#new-workspace').value : '', newSession:isNew, sessionId:options.sessionId || null, followup:options.followup || 'auto', attachments:files.map(f => f.id), ...(skipValue !== undefined ? { skipPermissions:skipValue } : {}) }) }); attached[attachKey] = []; renderAttachments(attachKey); $('#prompt').value = ''; $('#followup-prompt').value = ''; $('#followup-prompt').style.height = ''; state.followupPreviewKey = null; $('#followup-preview').classList.add('hidden'); $('#new-workspace').value = ''; $('#route-preview').classList.add('hidden');
+  const attachKey = options.sessionId ? 'followup' : options.phone ? 'phone' : 'new', files = attached[attachKey]; if (files.some(f => f.status === 'uploading')) { showFeedback('Wait for the files to finish uploading.'); return false; } if (!prompt.trim() && !files.length) return; const button = options.sessionId ? $('#followup-send') : options.phone ? $('#phone-message button[type=submit]') : $('#send-button'); button.disabled = true; try { const selectedProject = $('#project-select').value; const isNew = !options.sessionId; if (files.some(f => f.status === 'failed')) throw new Error('Remove the files that failed to upload, then send again.'); const runMode = options.mode || (options.sessionId ? ($('#followup-mode')?.value || 'build') : state.runMode); const chosenHarness = options.harness || $('#harness-select').value; const skipValue = options.sessionId ? ($('#followup-skip-wrap').classList.contains('hidden') ? undefined : $('#followup-skip').checked) : (chosenHarness === 'auto' && !$('#skip-permissions').checked ? undefined : $('#skip-permissions').checked); const resp = await api('/api/tasks', { method:'POST', body:JSON.stringify({ prompt, mode:runMode, queueIfBusy:Boolean(options.sessionId), harness:chosenHarness, model:options.model ?? (options.sessionId ? $('#followup-model').value : $('#model-select').value), cwd:options.cwd ?? (selectedProject === '__new__' ? '' : selectedProject), newWorkspace:isNew && selectedProject === '__new__' ? $('#new-workspace').value : '', newSession:isNew, sessionId:options.sessionId || null, followup:options.followup || 'auto', attachments:files.map(f => f.id), ...(skipValue !== undefined ? { skipPermissions:skipValue } : {}) }) }); attached[attachKey] = []; renderAttachments(attachKey); if (options.sessionId) { $('#followup-prompt').value = ''; $('#followup-prompt').style.height = ''; state.followupPreviewKey = null; $('#followup-preview').classList.add('hidden'); } else if (options.phone) { $('#phone-message-input').value = ''; $('#phone-message-input').style.height = ''; $('#route-preview').classList.add('hidden'); } else { $('#prompt').value = ''; $('#new-workspace').value = ''; $('#route-preview').classList.add('hidden'); }
   if (resp.queued && options.sessionId) { state.queueItems = resp.items || []; renderSessionQueue(); showFeedback('Queued — will run automatically when this turn finishes.'); return true; }
   const { task } = resp;
   if (options.sessionId && !task.handoffFrom) { state.pending.push({ taskId:task.id, sessionId:options.sessionId, text:prompt.trim(), at:Date.now() }); state.pinBottom = true; await refresh(); return true; }
@@ -914,12 +929,12 @@ $('#followup-permissions').addEventListener('change', async e => {
     const msg = target === 'skip'
       ? 'Restart Antigravity in its Terminal with permissions skipped? It will edit files, run commands and use the web on this Mac without asking. Your conversation carries on where it left off.'
       : `Restart Antigravity in its Terminal in "${label}" mode? Your conversation carries on where it left off.`;
-    if (!confirm(msg)) { $('#followup-permissions').dataset.line = ''; if (session) openSession(session.id, true); return; }
+    if (!confirm(msg)) { $('#followup-permissions').dataset.line = ''; if (session) openSession(session.id, true, true); return; }
     select.disabled = true; showFeedback(`Restarting ${name} with updated permissions…`);
     try { done((await api(url, { method:'POST', body:JSON.stringify({ mode:target, restart:true }), timeout:60000 })).mode); }
     catch (error) { showFeedback(error.message); }
   } else {
-    if (target === 'skip' && !confirm(`Skip permissions? ${name} will edit files, run commands and use the web on this Mac without asking.`)) { $('#followup-permissions').dataset.line = ''; if (session) openSession(session.id, true); return; }
+    if (target === 'skip' && !confirm(`Skip permissions? ${name} will edit files, run commands and use the web on this Mac without asking.`)) { $('#followup-permissions').dataset.line = ''; if (session) openSession(session.id, true, true); return; }
     select.disabled = true; showFeedback(`Switching ${name}'s mode in its Terminal…`);
     try { done((await api(url, { method:'POST', body:JSON.stringify({ mode:target }), timeout:60000 })).mode); }
     catch (error) {
@@ -931,7 +946,7 @@ $('#followup-permissions').addEventListener('change', async e => {
     }
   }
   select.disabled = false; select.blur(); $('#followup-permissions').dataset.line = '';
-  if (state.selectedSession) openSession(state.selectedSession.id, true);
+  if (state.selectedSession) openSession(state.selectedSession.id, true, true);
 });
 $('#share-mac').addEventListener('click', async () => {
   try { await api('/api/share/install-on-mac', { method:'POST' }); showFeedback('Check the Mac: click Add Shortcut. It shows up on your iPhone within a minute.'); setTimeout(loadShareSettings, 3000); }
@@ -1064,16 +1079,21 @@ $('#default-skip-list')?.addEventListener('change', async () => {
     showFeedback('Saved default permission settings.');
   } catch (error) { showFeedback(error.message); }
 });
+let swListenerBound = false;
 async function setupPush() {
   if ('serviceWorker' in navigator && window.isSecureContext) {
     try { push.registration = await navigator.serviceWorker.register('/sw.js'); } catch { push.supported = false; }
-    navigator.serviceWorker.addEventListener('message', event => { if (event.data?.type === 'open') openFromUrl(event.data.url); });
+    if (!swListenerBound) {
+      swListenerBound = true;
+      navigator.serviceWorker.addEventListener('message', event => { if (event.data?.type === 'open') openFromUrl(event.data.url); });
+    }
   }
   refreshNotifyUi();
 }
-// A notification opens Shed at /?session=… or /?task=…
+// A notification opens Shed at /?session=…, /?task=…, or /?view=…
 function openFromUrl(href) {
-  const url = new URL(href, location.href), session = url.searchParams.get('session'), task = url.searchParams.get('task');
+  const url = new URL(href, location.href), session = url.searchParams.get('session'), task = url.searchParams.get('task'), view = url.searchParams.get('view');
+  if (['inbox', 'sessions', 'factories', 'activity', 'devices', 'settings'].includes(view)) setView(view);
   if (session) openSession(session); else if (task) openTask(task);
   if (session || task) { url.searchParams.delete('session'); url.searchParams.delete('task'); history.replaceState(null, '', url); }
 }
@@ -1167,12 +1187,14 @@ async function loadChanges(quiet = false) {
   if (!c.data && !quiet) box.innerHTML = '<div class="files-empty">Reading git…</div>';
   try {
     const scopeParam = c.scope === 'branch' ? 'scope=branch&' : '';
-    const data = await api(`${changesBase()}/changes?${scopeParam}v=${c.v}`);
+    const data = await api(`${changesBase()}/changes?${scopeParam}v=${session.remote ? '' : c.v}`);
     if (state.selectedSession?.id !== session.id) return;
-    if (!data.same) { c.v = data.v; c.data = data; for (const file of c.diffs.keys()) c.diffs.delete(file); }
+    const remoteV = session.remote ? (data.v || fingerprint(JSON.stringify(data))) : '';
+    const same = Boolean(data.same || (session.remote && c.data && c.v === remoteV));
+    if (!same) { c.v = session.remote ? remoteV : data.v; c.data = data; for (const file of c.diffs.keys()) c.diffs.delete(file); }
     const count = c.data.repo ? c.data.files.length : 0;
     $('#changes-count').textContent = count; $('#changes-count').classList.toggle('hidden', !count);
-    if (state.pane === 'changes' && (!data.same || !box.dataset.drawn)) { renderChanges(); for (const file of c.open) loadDiff(file); }
+    if (state.pane === 'changes' && (!same || !box.dataset.drawn)) { renderChanges(); for (const file of c.open) loadDiff(file); }
     if (state.pane === 'changes' && c.data.repo && !session.remote && (!c.pr || Date.now() - c.pr.at > 20000)) loadPr();
     if (state.pane === 'changes' && !quiet && !session.remote) { loadCheckpoints(); loadScripts(); }
   } catch (error) { if (!quiet) box.innerHTML = `<div class="files-empty">${escapeHtml(error.message)}</div>`; }
@@ -1189,7 +1211,11 @@ function renderPr() {
   if (pr.error) { line.innerHTML = `<span class="pr-note">${escapeHtml(pr.error)}</span>`; return; }
   const ck = pr.checks, failed = ck.failed.length;
   const checks = ck.total ? `<span class="pr-checks">${ck.passed ? `<i class="ok">✓ ${ck.passed}</i>` : ''}${failed ? `<i class="bad">✗ ${failed}</i>` : ''}${ck.pending ? `<i class="wait">◷ ${ck.pending}</i>` : ''}</span>` : '';
-  line.innerHTML = `<a class="pr-chip ${escapeHtml(pr.state.toLowerCase())}" href="${escapeHtml(pr.url)}" target="_blank" rel="noopener">#${pr.number} ${pr.draft ? 'Draft' : escapeHtml(pr.state[0] + pr.state.slice(1).toLowerCase())} ↗</a>${checks}${failed ? '<button class="text-action" type="button" id="fix-checks">Fix failing checks</button>' : ''}`;
+  const safeUrl = /^https?:\/\//i.test(pr.url || '') ? pr.url : '';
+  const prChip = safeUrl
+    ? `<a class="pr-chip ${escapeHtml(pr.state.toLowerCase())}" href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener">#${pr.number} ${pr.draft ? 'Draft' : escapeHtml(pr.state[0] + pr.state.slice(1).toLowerCase())} ↗</a>`
+    : `<span class="pr-chip ${escapeHtml(pr.state.toLowerCase())}">#${pr.number} ${pr.draft ? 'Draft' : escapeHtml(pr.state[0] + pr.state.slice(1).toLowerCase())}</span>`;
+  line.innerHTML = `${prChip}${checks}${failed ? '<button class="text-action" type="button" id="fix-checks">Fix failing checks</button>' : ''}`;
 }
 const commitSubject = session => { const line = topicLine(session.title || '').replace(/…$/, ''); return (line[0] || '').toUpperCase() + line.slice(1, 72); };
 function reviewOptionsFor(session) {
@@ -1466,15 +1492,16 @@ $('#drawer-changes').addEventListener('click', async e => {
   const message = $('#commit-message')?.value.trim() || '';
   const verify = Boolean($('#git-verify')?.checked);
   const nothing = !c.data.files.length;
-  if (!nothing && action !== 'push' && !message) { $('#commit-message').focus(); return showFeedback('Write a commit message first.'); }
-  // "Commit & push" on a clean tree is a plain push; with changes it commits first.
-  const steps = action === 'push' && !nothing ? 'ship-no-pr' : action;
+  const hasUncommitted = c.scope === 'uncommitted' && !nothing;
+  if (hasUncommitted && action !== 'push' && !message) { $('#commit-message').focus(); return showFeedback('Write a commit message first.'); }
+  // "Commit & push" on a clean tree (or whole-branch view) is a plain push; with uncommitted changes it commits first.
+  const steps = action === 'push' && hasUncommitted ? 'ship-no-pr' : action === 'ship' && !hasUncommitted ? 'pr' : action;
   $$('#ship-box button').forEach(b => { b.disabled = true; });
-  showFeedback({ commit:'Committing…', push:'Pushing…', 'ship-no-pr':'Committing and pushing…', ship:'Committing, pushing and opening the pull request…' }[steps]);
+  showFeedback({ commit:'Committing…', push:'Pushing…', 'ship-no-pr':'Committing and pushing…', pr:'Pushing and opening the pull request…', ship:'Committing, pushing and opening the pull request…' }[steps]);
   try {
     let result;
     if (steps === 'ship-no-pr') { await api(`${changesBase()}/git`, { method:'POST', body:JSON.stringify({ action:'commit', message, verify }), timeout:120000 }); result = await api(`${changesBase()}/git`, { method:'POST', body:JSON.stringify({ action:'push' }), timeout:120000 }); }
-    else result = await api(`${changesBase()}/git`, { method:'POST', body:JSON.stringify({ action, message, verify, draft:$('#pr-draft')?.checked }), timeout:120000 });
+    else result = await api(`${changesBase()}/git`, { method:'POST', body:JSON.stringify({ action:steps, message, verify, draft:$('#pr-draft')?.checked }), timeout:120000 });
     c.data = result.changes; c.v = ''; c.diffs.clear(); c.open.clear(); renderChanges();
     if (result.pr?.url) { showFeedback(result.pr.existing ? 'Pushed. The pull request is updated.' : 'Pull request opened.'); loadPr(true); }
     else showFeedback(result.push ? `Pushed ${result.push.branch}.` : `Committed ${result.commit?.sha || ''}.`);
@@ -1576,7 +1603,7 @@ async function loadTerminal(reset = false) {
     view.textContent = wideTerminal.matches ? text.split('\n').map(line => line.replace(/\s+$/, '')).join('\n').replace(/\n{3,}/g, '\n\n') : tidyTerminal(text);
 
     if (atBottom) scroller.scrollTop = scroller.scrollHeight;
-  } catch (error) { view.textContent = error.message; }
+  } catch (error) { state.terminalV = null; view.textContent = error.message; }
 }
 function openDrawer() { $('#detail-drawer').classList.remove('hidden'); $('#drawer-backdrop').classList.remove('hidden'); }
 function closeDrawer() { $('#detail-drawer').classList.remove('wide'); state.selectedSession = null; state.selectedTask = null; state.selectedComparison = null; state.login = null; $('#detail-drawer').classList.remove('login-mode'); $('#detail-drawer').classList.add('hidden'); $('#drawer-backdrop').classList.add('hidden'); }
@@ -1603,7 +1630,7 @@ function topicLine(text, max = 160) {
   const cut = plain.slice(0, max);
   return `${cut.slice(0, Math.max(cut.lastIndexOf(' '), max * 0.6)).replace(/[\s,;:.-]+$/, '')}…`;
 }
-async function openSession(id, silent = false) {
+async function openSession(id, silent = false, force = false) {
   const remote = (state.remoteSessions || []).find(s => s.id === id) || (state.selectedSession?.remote && state.selectedSession.id === id ? state.selectedSession : null);
   if (remote) return openRemoteSession(remote, silent);
   $('#detail-drawer').classList.remove('remote-mode');
@@ -1612,8 +1639,8 @@ async function openSession(id, silent = false) {
     let data = await api(`/api/sessions/${encodeURIComponent(id)}?v=${silent ? known : ''}`);
     if (silent && state.selectedSession?.id !== id) return;
     if (data.same) {
-      // The conversation has not changed; redraw only if a sent message's delivery status may have.
-      if (!state.pending.some(p => p.sessionId === id)) return;
+      // The conversation has not changed; redraw only when forced or a sent message's delivery status may have.
+      if (!force && !state.pending.some(p => p.sessionId === id)) return;
       data = state.sessionV.data;
     } else state.sessionV = { id, v:data.v, data };
     const { session, messages } = data;
@@ -1648,7 +1675,7 @@ async function openSession(id, silent = false) {
     $('#drawer-tabs [data-pane=terminal]').classList.toggle('hidden', !session.tty);
     $('#drawer-tabs [data-pane=files]').classList.toggle('hidden', !session.cwd);
     $('#drawer-tabs [data-pane=changes]').classList.toggle('hidden', !session.cwd);
-    if (!silent) { state.files = { key:'', list:[] }; state.changes = { id:session.id, v:'', scope:'uncommitted', data:null, open:new Set(), diffs:new Map(), notes:[], activeLine:null, checkpoints:[], cpDiff:null, scripts:[], scriptRuns:{}, activeScriptId:'', runningScriptId:'' }; $('#changes-count').classList.add('hidden'); showPane('conversation'); if (session.cwd) loadChanges(true); loadSessionQueue(session.id); fetchFiles(`/api/sessions/${encodeURIComponent(session.id)}`).then(() => openSession(session.id, true)); }
+    if (!silent) { state.files = { key:'', list:[] }; state.changes = { id:session.id, v:'', scope:'uncommitted', data:null, open:new Set(), diffs:new Map(), notes:[], activeLine:null, checkpoints:[], cpDiff:null, scripts:[], scriptRuns:{}, activeScriptId:'', runningScriptId:'' }; delete $('#drawer-changes').dataset.drawn; $('#drawer-changes').innerHTML = ''; $('#changes-count').classList.add('hidden'); showPane('conversation'); if (session.cwd) loadChanges(true); loadSessionQueue(session.id); fetchFiles(`/api/sessions/${encodeURIComponent(session.id)}`).then(() => openSession(session.id, true, true)); }
     else if (!session.tty && state.pane === 'terminal') showPane('conversation');
     syncFollowupSkip(session, !silent);
     $('.drawer-composer').classList.remove('hidden');
@@ -1702,9 +1729,11 @@ async function openRemoteSession(remote, silent = false) {
     const status = session.liveState === 'history' ? 'HISTORY' : session.liveState === 'working' ? 'WORKING NOW' : `OPEN ON ${session.device.toUpperCase()}`;
     $('#drawer-harness').innerHTML = `${symbol(session.harness)} <span style="vertical-align:middle;margin-left:7px">${escapeHtml(session.harness.toUpperCase())} · ${escapeHtml(status)}</span>`;
     const changed = setDrawerContent(`<header class="chat-head"><h2 class="drawer-title">${escapeHtml(projectName(session.cwd) || 'Untitled project')}</h2><p class="chat-topic" title="${escapeHtml(session.title)}">${escapeHtml(topicLine(session.title))}</p><div class="drawer-path">On ${escapeHtml(session.device)} · ${escapeHtml(session.cwd || 'Unknown folder')} · updated ${relative(session.updatedAt)}</div></header>${messages.length ? messages.map((m, idx) => messageHtml(m, session, idx)).join('') : '<div class="table-empty">No messages found in this session record.</div>'}`, !silent);
+    syncVoiceWithSession(session, messages);
     if (!silent) {
       state.files = { key:'', list:[] };
       state.changes = { id:session.id, v:'', scope:'uncommitted', data:null, open:new Set(), diffs:new Map(), notes:[], activeLine:null, checkpoints:[], cpDiff:null, scripts:[], scriptRuns:{}, activeScriptId:'', runningScriptId:'' };
+      delete $('#drawer-changes').dataset.drawn; $('#drawer-changes').innerHTML = '';
       $('#changes-count').classList.add('hidden'); showPane('conversation');
       if (session.cwd) { loadChanges(true); fetchFiles(`/api/sessions/${encodeURIComponent(session.id)}`).then(() => { state.remotePrint = ''; openRemoteSession(session, true); }); }
     } else if (state.pane === 'terminal') showPane('conversation');
@@ -1731,22 +1760,22 @@ async function sendRemoteFollowup(session) {
   } catch (error) { showFeedback(error.message); }
   finally { button.disabled = false; }
 }
-async function openTask(id, silent = false) {
+async function openTask(id, silent = false, force = false) {
   $('#detail-drawer').classList.remove('remote-mode');
   const known = state.taskDetail?.id === id ? state.taskDetail : null;
   try {
     const data = await api(`/api/tasks/${encodeURIComponent(id)}?v=${known?.v || ''}`);
     if (silent && state.selectedTask !== id) return;
-    if (data.same && silent) return; // nothing changed since it was drawn
+    if (data.same && silent && !force) return; // nothing changed since it was drawn
     state.taskDetail = data.same ? known : { id, v:data.v, task:data.task };
   } catch (error) { if (!silent) showFeedback(error.message); return; }
   renderTask(state.taskDetail.task, silent);
 }
-function renderTask(task, silent = false) { const id = task.id; $('#followup-device').classList.add('hidden'); $('#switch-note').classList.add('hidden'); $('#detail-drawer').classList.remove('switching'); $('#end-session').classList.add('hidden'); $('#drawer-voice-btn')?.classList.add('hidden'); $('#open-talk').classList.add('hidden'); $('#followup-permissions').classList.add('hidden'); if (state.followTask === task.id && task.sessionId && state.sessions.some(s => s.id === task.sessionId)) { state.followTask = null; state.pinBottom = true; return openSession(task.sessionId); } if (!silent) { state.files = { key:'', list:[] }; if (task.cwd) fetchFiles(`/api/tasks/${encodeURIComponent(task.id)}`).then(() => openTask(task.id, true)); } state.selectedTask = id; state.selectedSession = null; state.selectedComparison = null; state.login = null; $('#detail-drawer').classList.remove('login-mode'); $('#drawer-harness').innerHTML = `${symbol(task.harness)} <span style="vertical-align:middle;margin-left:7px">TASK · ${escapeHtml(task.status.toUpperCase())}</span>`; const scroll = $('#drawer-content').scrollTop; const changed = setDrawerContent(`<h2 class="drawer-title">${escapeHtml(task.title)}</h2><div class="drawer-path">${escapeHtml(task.cwd)} · ${relative(task.createdAt)}</div><div class="message"><div class="message-label">ROUTING · ${escapeHtml((task.routeSource || 'local').toUpperCase())}</div><div class="message-body">${escapeHtml(task.routeReason)}${task.handoffFrom ? `\nHanded off from: ${escapeHtml(task.handoffFrom)}` : ''}${task.sessionId ? `\nSession: ${escapeHtml(task.sessionId)}` : ''}${task.waitingOn && task.status === 'running' ? `\nWaiting for your answer in its Terminal tab: ${escapeHtml(task.waitingOn)}` : ''}${task.tty ? `\nTerminal on the Mac: ${escapeHtml(task.tty.replace('/dev/', ''))}${task.permissions === 'skip' ? ' · permissions skipped' : task.permissions === 'default' ? ' · asks before using tools' : " · uses that terminal's own permissions"}` : ''}${task.routeFallbackReason ? `\n${escapeHtml(task.routeFallbackReason)}` : ''}</div></div><div class="message"><div class="message-label">MODEL · ${escapeHtml((task.modelSource || 'harness-default').toUpperCase())}</div><div class="message-body">${escapeHtml(task.model || (task.modelSource === 'session' ? 'Current session model' : 'Harness default'))} · ${escapeHtml(task.modelReason || '')}${task.modelFallbackReason ? `\n${escapeHtml(task.modelFallbackReason)}` : ''}</div></div><div class="message user"><div class="message-label">YOUR PROMPT</div><div class="message-body">${escapeHtml(task.prompt)}${(task.attachments || []).length ? `<ul class="attached-paths">${task.attachments.map(p => `<li title="${escapeHtml(p)}">📎 ${escapeHtml(p.split('/').pop())}<small>${escapeHtml(p)}</small></li>`).join('')}</ul>` : ''}</div></div><div class="message"><div class="message-label">${escapeHtml(task.harness.toUpperCase())} · ${escapeHtml(task.status.toUpperCase())}</div><div class="message-body md">${task.output ? renderMarkdown(task.output) : escapeHtml(task.status === 'running' ? 'Working on it…' : 'No output yet.')}</div>${fileChips(task.output)}</div>${task.error ? `<div class="message"><div class="message-label">DETAILS</div><div class="message-body">${escapeHtml(task.error)}</div></div>` : ''}${task.delivery !== 'queue' && ['running','cancelling'].includes(task.status) ? `<button class="pill" id="cancel-task" ${task.status === 'cancelling' ? 'disabled' : ''}>Cancel task</button>` : ''}${task.mode === 'plan' && task.status === 'completed' && task.sessionId ? `<button class="send-button" id="approve-plan" data-plan-session="${escapeHtml(task.sessionId)}" style="margin-left:8px">Approve &amp; execute plan ↗</button>` : ''}${task.sessionId ? `<button class="pill" id="open-task-session" style="margin-left:8px">Open session ↗</button>` : ''}`, !silent); if (!silent) $('#drawer-content').scrollTop = 0; else if (changed) $('#drawer-content').scrollTop = scroll; $('#drawer-tabs').classList.toggle('hidden', !task.tty); $('#drawer-tabs [data-pane=terminal]').classList.toggle('hidden', !task.tty); $('#drawer-tabs [data-pane=files]').classList.add('hidden'); if (!silent || !task.tty) showPane('conversation'); $('.drawer-composer').classList.add('hidden'); if (!silent) openDrawer(); syncVoiceWithTask(task); }
+function renderTask(task, silent = false) { const id = task.id; $('#followup-device').classList.add('hidden'); $('#switch-note').classList.add('hidden'); $('#detail-drawer').classList.remove('switching'); $('#end-session').classList.add('hidden'); $('#hide-session').classList.add('hidden'); $('#drawer-voice-btn')?.classList.add('hidden'); $('#open-talk').classList.add('hidden'); $('#followup-permissions').classList.add('hidden'); if (state.followTask === task.id && task.sessionId && state.sessions.some(s => s.id === task.sessionId)) { state.followTask = null; state.pinBottom = true; return openSession(task.sessionId); } if (!silent) { state.files = { key:'', list:[] }; if (task.cwd) fetchFiles(`/api/tasks/${encodeURIComponent(task.id)}`).then(() => openTask(task.id, true, true)); } state.selectedTask = id; state.selectedSession = null; state.selectedComparison = null; state.login = null; $('#detail-drawer').classList.remove('login-mode'); $('#drawer-harness').innerHTML = `${symbol(task.harness)} <span style="vertical-align:middle;margin-left:7px">TASK · ${escapeHtml(task.status.toUpperCase())}</span>`; const scroll = $('#drawer-content').scrollTop; const changed = setDrawerContent(`<h2 class="drawer-title">${escapeHtml(task.title)}</h2><div class="drawer-path">${escapeHtml(task.cwd)} · ${relative(task.createdAt)}</div><div class="message"><div class="message-label">ROUTING · ${escapeHtml((task.routeSource || 'local').toUpperCase())}</div><div class="message-body">${escapeHtml(task.routeReason)}${task.handoffFrom ? `\nHanded off from: ${escapeHtml(task.handoffFrom)}` : ''}${task.sessionId ? `\nSession: ${escapeHtml(task.sessionId)}` : ''}${task.waitingOn && task.status === 'running' ? `\nWaiting for your answer in its Terminal tab: ${escapeHtml(task.waitingOn)}` : ''}${task.tty ? `\nTerminal on the Mac: ${escapeHtml(task.tty.replace('/dev/', ''))}${task.permissions === 'skip' ? ' · permissions skipped' : task.permissions === 'default' ? ' · asks before using tools' : " · uses that terminal's own permissions"}` : ''}${task.routeFallbackReason ? `\n${escapeHtml(task.routeFallbackReason)}` : ''}</div></div><div class="message"><div class="message-label">MODEL · ${escapeHtml((task.modelSource || 'harness-default').toUpperCase())}</div><div class="message-body">${escapeHtml(task.model || (task.modelSource === 'session' ? 'Current session model' : 'Harness default'))} · ${escapeHtml(task.modelReason || '')}${task.modelFallbackReason ? `\n${escapeHtml(task.modelFallbackReason)}` : ''}</div></div><div class="message user"><div class="message-label">YOUR PROMPT</div><div class="message-body">${escapeHtml(task.prompt)}${(task.attachments || []).length ? `<ul class="attached-paths">${task.attachments.map(p => `<li title="${escapeHtml(p)}">📎 ${escapeHtml(p.split('/').pop())}<small>${escapeHtml(p)}</small></li>`).join('')}</ul>` : ''}</div></div><div class="message"><div class="message-label">${escapeHtml(task.harness.toUpperCase())} · ${escapeHtml(task.status.toUpperCase())}</div><div class="message-body md">${task.output ? renderMarkdown(task.output) : escapeHtml(task.status === 'running' ? 'Working on it…' : 'No output yet.')}</div>${fileChips(task.output)}</div>${task.error ? `<div class="message"><div class="message-label">DETAILS</div><div class="message-body">${escapeHtml(task.error)}</div></div>` : ''}${task.delivery !== 'queue' && ['running','cancelling'].includes(task.status) ? `<button class="pill" id="cancel-task" ${task.status === 'cancelling' ? 'disabled' : ''}>Cancel task</button>` : ''}${task.mode === 'plan' && task.status === 'completed' && task.sessionId ? `<button class="send-button" id="approve-plan" data-plan-session="${escapeHtml(task.sessionId)}" style="margin-left:8px">Approve &amp; execute plan ↗</button>` : ''}${task.sessionId ? `<button class="pill" id="open-task-session" style="margin-left:8px">Open session ↗</button>` : ''}`, !silent); if (!silent) $('#drawer-content').scrollTop = 0; else if (changed) $('#drawer-content').scrollTop = scroll; $('#drawer-tabs').classList.toggle('hidden', !task.tty); $('#drawer-tabs [data-pane=terminal]').classList.toggle('hidden', !task.tty); $('#drawer-tabs [data-pane=changes]').classList.add('hidden'); $('#drawer-tabs [data-pane=files]').classList.add('hidden'); if (!silent || !task.tty) showPane('conversation'); $('.drawer-composer').classList.add('hidden'); if (!silent) openDrawer(); syncVoiceWithTask(task); }
 $('#auth-form').addEventListener('submit', async e => { e.preventDefault(); try { const code = pairCode || ($('#auth-pair-code')?.value || '').trim(); const result = await api('/api/auth', { method:'POST', body:JSON.stringify({ password:$('#auth-password').value, pairCode:code }) }); $('#auth-error').textContent = ''; $('#auth-password').value = ''; if ($('#auth-pair-code')) $('#auth-pair-code').value = ''; if (result.status === 'pending') return showWaiting(result.device?.name); await init(); } catch (error) { $('#auth-error').textContent = error.message; } });
 $('#show-password-setup').addEventListener('click', () => { $('#password-setup').classList.toggle('hidden'); $('#setup-password').focus(); });
 $('#password-setup').addEventListener('submit', async e => { e.preventDefault(); const password = $('#setup-password').value; if (password !== $('#setup-password-confirm').value) { $('#auth-error').textContent = 'Passwords do not match.'; return; } try { await api('/api/password/setup', { method:'POST', body:JSON.stringify({ password }) }); $('#auth-error').textContent = 'Password saved. Unlocking…'; await api('/api/auth', { method:'POST', body:JSON.stringify({ password }) }); $('#password-setup').reset(); await init(); } catch (error) { $('#auth-error').textContent = error.message; } });
-$('#logout-button').addEventListener('click', async () => { forgetBoot(); await api('/api/logout', { method:'POST' }); closeDrawer(); showAuth(); });
+$('#logout-button').addEventListener('click', async () => { stopActiveStreams(); forgetBoot(); await api('/api/logout', { method:'POST' }); closeDrawer(); showAuth(); });
 $$('.nav-item').forEach(button => button.addEventListener('click', () => setView(button.dataset.view)));
 $('#view-live').addEventListener('click', () => { state.filter = 'live'; $$('#session-filters .pill').forEach(p => p.classList.toggle('active', p.dataset.filter === 'live')); setView('sessions'); });
 $('#view-sessions').addEventListener('click', () => setView('sessions'));
@@ -1756,7 +1785,7 @@ $('#prompt').addEventListener('input', () => { clearTimeout(state.previewTimer);
 async function openLogin(name) {
   try {
     const { tty } = await api(`/api/harnesses/${name}/login`, { method:'POST' });
-    state.selectedSession = null; state.selectedTask = null; state.login = { harness:name, tty, ready:false }; $('#end-session').classList.add('hidden'); $('#drawer-voice-btn')?.classList.add('hidden'); $('#open-talk').classList.add('hidden');
+    state.selectedSession = null; state.selectedTask = null; state.login = { harness:name, tty, ready:false }; $('#end-session').classList.add('hidden'); $('#hide-session').classList.add('hidden'); $('#drawer-voice-btn')?.classList.add('hidden'); $('#open-talk').classList.add('hidden');
     setView(state.view); // closes the phone sidebar
     $('#drawer-harness').innerHTML = `${symbol(name)} <span style="vertical-align:middle;margin-left:7px">${escapeHtml(harnessNames[name].toUpperCase())} · SIGN IN</span>`;
     $('#detail-drawer').classList.add('login-mode');
@@ -1878,7 +1907,7 @@ $('#hide-session').addEventListener('click', async () => {
 });
 $('#end-session').addEventListener('click', async () => {
   const session = state.selectedSession;
-  const inCodexApp = session?.harness === 'codex' && !session.tty;
+  const inCodexApp = !session?.remote && session?.harness === 'codex' && !session.tty;
   if (!session || !confirm(inCodexApp
     ? 'Stop what Codex is doing in this session? Its current turn ends at once. The session stays open in the Codex app.'
     : `End this ${harnessNames[session.harness] || session.harness} session? The agent stops at once, including any command it is running. You can resume it later.`)) return;
@@ -1889,7 +1918,8 @@ $('#end-session').addEventListener('click', async () => {
       : result.mode === 'idle' ? 'Codex was not working on anything, so there was nothing to stop.'
       : result.forced ? 'The session did not exit on its own, so Shed force-stopped it.' : 'Session ended.');
     if (!inCodexApp) button.classList.add('hidden');
-    await refresh(); openSession(session.id, true);
+    if (session.remote) { state.remotePrint = ''; await loadRemoteSessions(); openRemoteSession(session, true); }
+    else { await refresh(); openSession(session.id, true, true); }
   } catch (error) { showFeedback(error.message); }
   finally { button.disabled = false; button.textContent = inCodexApp ? 'Stop Codex' : 'End session'; }
 });
@@ -1949,7 +1979,7 @@ $('#talk-form').addEventListener('submit', async event => {
 document.addEventListener('click', e => {
   if (e.target.id === 'open-talk') return openTalk();
   const row = e.target.closest('.talk-row');
-  if (row?.dataset.session && state.sessions.some(s => s.id === row.dataset.session)) openSession(row.dataset.session);
+  if (row?.dataset.session && allSessions().some(s => s.id === row.dataset.session)) openSession(row.dataset.session);
 });
 $('#connect-dialog').addEventListener('click', e => { if (e.target === e.currentTarget) e.currentTarget.close(); });
 // On a phone, the command center has a message bar: type and send, and Laya picks the agent.
@@ -2026,7 +2056,7 @@ $('#attach-input').addEventListener('change', e => {
 function followupMode() { return $('#followup-route').value; }
 function sendFollowup() { if (state.selectedSession && $('#detail-drawer').classList.contains('switching')) return switchDevice(state.selectedSession); if (state.selectedSession?.remote) return sendRemoteFollowup(state.selectedSession); if (state.selectedSession) sendTask($('#followup-prompt').value, { sessionId:state.selectedSession.id, followup:followupMode() }); }
 $('#followup-send').addEventListener('click', sendFollowup);
-$('#followup-route').addEventListener('change', () => { $('#followup-model').value = ''; renderModelChoices(); syncFollowupSkip(state.selectedSession, true); if (state.selectedSession) openSession(state.selectedSession.id, true); previewFollowup(); });
+$('#followup-route').addEventListener('change', () => { $('#followup-model').value = ''; renderModelChoices(); syncFollowupSkip(state.selectedSession, true); if (state.selectedSession) openSession(state.selectedSession.id, true, true); previewFollowup(); });
 $('#followup-model').addEventListener('change', previewFollowup);
 $('#followup-prompt').addEventListener('input', () => { clearTimeout(state.followupTimer); state.followupTimer = setTimeout(previewFollowup, 700); });
 const desktopKeys = matchMedia('(min-width: 701px) and (pointer: fine)');
@@ -2042,7 +2072,7 @@ document.addEventListener('click', e => {
   if (compRow) return openComparison(compRow.dataset.compare);
   const pickBtn = e.target.closest('[data-pick-winner]');
   if (pickBtn) return pickComparisonWinner(pickBtn.dataset.pickComp, pickBtn.dataset.pickWinner);
-  const row = e.target.closest('[data-session]'); if (row) openSession(row.dataset.session); const task = e.target.closest('[data-task]'); if (task) openTask(task.dataset.task); if (e.target.id === 'cancel-task' && state.selectedTask) api(`/api/tasks/${state.selectedTask}/cancel`, { method:'POST' }).then(refresh).catch(err => showFeedback(err.message)); if (e.target.id === 'open-task-session') { const item = state.tasks.find(t => t.id === state.selectedTask); if (item?.sessionId) openSession(item.sessionId); }
+  const row = e.target.closest('button[data-session]:not([data-act]):not(.talk-row)'); if (row) openSession(row.dataset.session); const task = e.target.closest('[data-task]'); if (task) openTask(task.dataset.task); if (e.target.id === 'cancel-task' && state.selectedTask) api(`/api/tasks/${state.selectedTask}/cancel`, { method:'POST' }).then(refresh).catch(err => showFeedback(err.message)); if (e.target.id === 'open-task-session') { const item = state.tasks.find(t => t.id === state.selectedTask); if (item?.sessionId) openSession(item.sessionId); }
 });
 
 // Fan-out & Compare ("Race Agents"): run one prompt across 2–4 harnesses in parallel worktrees and pick a winner.
@@ -2130,8 +2160,9 @@ document.addEventListener('click', async e => {
   if (!sid) return;
   planBtn.disabled = true;
   try {
-    await sendTask('The plan looks good — go ahead and implement it now, then verify with tests.', { sessionId:sid, mode:'build', followup:'stay' });
-    showFeedback('Plan approved — implementing now in Build mode.');
+    const ok = await sendTask('The plan looks good — go ahead and implement it now, then verify with tests.', { sessionId:sid, mode:'build', followup:'stay', model:'' });
+    if (ok) showFeedback('Plan approved — implementing now in Build mode.');
+    else planBtn.disabled = false;
   } catch (error) { showFeedback(error.message); planBtn.disabled = false; }
 });
 $('#compare-picker')?.addEventListener('change', e => {
@@ -2501,7 +2532,7 @@ function startListening(mode) {
 function voiceCurrentSession() {
   if (!voice.sessionId) return null;
   if (state.selectedSession?.id === voice.sessionId) return state.selectedSession;
-  return state.sessions.find(s => s.id === voice.sessionId) || null;
+  return allSessions().find(s => s.id === voice.sessionId) || null;
 }
 
 function syncVoiceToggleButtons() {
@@ -2653,6 +2684,7 @@ async function sendVoiceTranscript() {
         $('#project-select').value = project === '__new__' ? '' : project;
       }
       ok = await sendTask(text, { phone: mobile });
+      if (!mobile && state.composerMode === 'compare') voice.awaitingReply = false;
     }
     if (ok) {
       box.value = '';
@@ -2752,7 +2784,7 @@ $('#voice-orb')?.addEventListener('click', () => {
   if (voice.listening) {
     const hasText = Boolean($('#voice-transcript')?.value.trim());
     stopListening();
-    if (hasText) sendVoiceTranscript();
+    if (hasText && voice.prefs.autoSend) sendVoiceTranscript();
     return;
   }
   startListening('overlay');
@@ -2801,7 +2833,7 @@ document.addEventListener('click', e => {
   }
 });
 
-document.addEventListener('keydown', e => { if (e.key === 'Escape') { if (voice.open) closeVoiceMode(); else closeDrawer(); } if ((e.metaKey || e.ctrlKey) && ['1','2','3','4'].includes(e.key)) { e.preventDefault(); setView(({1:'inbox',2:'sessions',3:'factories',4:'activity'})[e.key]); } });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') { if (voice.open) closeVoiceMode(); else if (!document.querySelector('dialog[open]')) closeDrawer(); } if ((e.metaKey || e.ctrlKey) && ['1','2','3','4'].includes(e.key)) { e.preventDefault(); setView(({1:'inbox',2:'sessions',3:'factories',4:'activity'})[e.key]); } });
 function updateClock() { $('#clock').textContent = new Date().toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}); }
 initDevices({ api, escapeHtml, relative, renderMarkdown, symbol, harnessNames, projectName, showFeedback, openSession:(device, id, isSelf) => isSelf ? openSession(id) : openRemoteSession({ id:`${device}:${id}`, remoteId:id, device }) });
 initFactories({

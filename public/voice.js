@@ -55,7 +55,7 @@ export function cleanTextForSpeech(markdown, { maxChars = 1400 } = {}) {
   text = text.replace(/~~~[^\n]*\n[\s\S]*?~~~/g, '\nCode snippet omitted.\n');
 
   // Collapse multi-line Markdown tables into a short note.
-  text = text.replace(/(?:^\|[^\n]+\|\s*\n){2,}/gm, '\nTable omitted.\n');
+  text = text.replace(/(?:^\|[^\n]+\|[ \t]*(?:\n|$)){2,}/gm, '\nTable omitted.\n');
 
   // Markdown images ![alt](url) -> alt, links [label](url) -> label.
   text = text.replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1');

@@ -38,6 +38,10 @@ button:disabled { opacity: .47; }
   padding: 28px 15px 18px;
   background: var(--sidebar);
   border-color: var(--line);
+  height: 100vh;
+  height: 100dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .brand { gap: 10px; padding: 0 11px; margin-bottom: 50px; }
 .brand-mark {
@@ -244,6 +248,7 @@ img.brand-mark { background: none; image-rendering: pixelated; }
 .activity-main strong { color: var(--ink); font-size: 13px; font-weight: 600; }
 
 .drawer-backdrop, .mobile-scrim { background: #26231e8c; }
+.mobile-scrim { z-index: 28; }
 .detail-drawer { color: var(--ink); background: var(--paper); border-color: var(--line); box-shadow: -18px 0 60px #3330282b; }
 .drawer-header { color: var(--muted); border-color: var(--line); }
 .drawer-header button { color: var(--muted); }
@@ -449,8 +454,9 @@ img.brand-mark { background: none; image-rendering: pixelated; }
   #drawer-harness { flex: 1; min-width: 0; display: flex; align-items: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #drawer-harness span { overflow: hidden; text-overflow: ellipsis; }
   #close-drawer { width: 44px; height: 44px; margin-right: -8px; }
-  .drawer-tabs { order: 3; flex-basis: 100%; margin: 0; }
-  .drawer-tabs button { flex: 1; padding: 9px 10px; font-size: 14px; }
+  .drawer-tabs { order: 3; flex-basis: 100%; margin: 0; overflow-x: auto; scrollbar-width: none; }
+  .drawer-tabs::-webkit-scrollbar { display: none; }
+  .drawer-tabs button { flex: 1 0 auto; padding: 8px 6px; font-size: 13px; white-space: nowrap; }
   .terminal-controls { gap: 8px; }
   .terminal-controls button { min-height: 42px; min-width: 44px; padding: 8px 14px; font-size: 14px; }
   .drawer-actions select, .drawer-composer button { min-height: 44px; }
@@ -779,7 +785,7 @@ img.brand-mark { background: none; image-rendering: pixelated; }
   .ship-box { margin: auto -14px 0; padding: 10px 14px calc(10px + env(safe-area-inset-bottom)); }
   #commit-message { font-size: 16px; }
   .ship-box { gap: 8px; }
-  .ship-actions { flex-wrap: nowrap; align-items: center; }
+  .ship-actions { flex-wrap: wrap; align-items: center; }
   .ship-actions button { min-height: 40px; }
   .ship-actions .send-button { flex: 1; margin-left: 0; padding: 10px 12px; }
 }
@@ -1043,7 +1049,7 @@ img.brand-mark { background: none; image-rendering: pixelated; }
 .mesh-install code { display: block; margin: 6px 0; padding: 8px; background: #f2f0e9; border-radius: 6px; font: 11px/1.5 var(--mono); overflow-wrap: anywhere; }
 .session-row .sub .device-tag { margin-left: 8px; padding: 1px 6px; border-radius: 4px; background: rgba(127,140,160,.14); color: var(--quiet); }
 .detail-drawer.remote-mode #followup-route, .detail-drawer.remote-mode #followup-model, .detail-drawer.remote-mode #followup-mode, .detail-drawer.remote-mode [data-attach="followup"], .detail-drawer.remote-mode #followup-steer { display: none; }
-.detail-drawer.remote-mode .review-bar, .detail-drawer.remote-mode .scripts-bar, .detail-drawer.remote-mode #ship-box, .detail-drawer.remote-mode #pr-line, .detail-drawer.remote-mode [data-diff-scope="checkpoints"] { display: none; }
+.detail-drawer.remote-mode .review-bar, .detail-drawer.remote-mode .scripts-bar, .detail-drawer.remote-mode #ship-box, .detail-drawer.remote-mode #pr-line, .detail-drawer.remote-mode [data-diff-scope="checkpoints"], .detail-drawer.remote-mode .change-discard { display: none; }
 
 /* Software Factories: drag-and-drop multi-agent studio, common storage, live squad monitor, Orchestrator chat */
 .factories-launch.active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-dark); }
@@ -1338,6 +1344,7 @@ img.brand-mark { background: none; image-rendering: pixelated; }
 .fac-worker-control-row .pill:first-child { margin-right: auto; }
 .fac-worker-edit { display: flex; flex-direction: column; gap: 8px; padding: 9px; border-radius: 8px; background: #f5f2ea; border: 1px solid #e5dfd2; }
 .global-toast { position: fixed; left: 50%; bottom: max(22px, env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 140; max-width: min(520px, calc(100vw - 28px)); padding: 10px 16px; border-radius: 10px; background: #262420; color: #fffdf8; border: 1px solid #444038; box-shadow: 0 12px 32px rgba(0, 0, 0, .28); font: 500 13px/1.4 var(--sans); text-align: center; }
+.global-toast:popover-open { inset: auto; margin: 0; position: fixed; left: 50%; bottom: max(22px, env(safe-area-inset-bottom)); transform: translateX(-50%); }
 
 .fac-activity-feed { display: flex; flex-direction: column; gap: 8px; }
 .fac-feed-item { padding: 10px 11px; border-radius: 8px; border: 1px solid #e8e4da; background: #fcfbf7; font-size: 12.5px; }
@@ -1438,7 +1445,7 @@ button.fac-team-who { cursor: pointer; }
   .fac-back-text { display: none; }
   .fac-studio-bar > .pill, .fac-run-bar > .pill { width: 44px; height: 44px; justify-content: center; padding: 0; font-size: 18px; flex: none; }
   .fac-studio-title-input { flex: 1 1 0; min-width: 0; font-size: 21px !important; padding: 4px; text-overflow: ellipsis; }
-  .fac-studio-bar-right, .fac-run-bar-actions { flex: 1 1 100%; min-width: 0; margin: 0; flex-wrap: nowrap; }
+  .fac-studio-bar-right, .fac-run-bar-actions { flex: 1 1 100%; min-width: 0; margin: 0; flex-wrap: wrap; }
   .fac-studio-bar-right > *, .fac-run-bar-actions > * { min-height: 44px; white-space: nowrap; justify-content: center; }
   .fac-studio-bar-right .fac-tpl-select { flex: 1 1 0; min-width: 0; }
   .on-map .fac-tpl-select { display: none; }
@@ -1456,8 +1463,9 @@ button.fac-team-who { cursor: pointer; }
   /* A run shows one thing at a time: Chat, Squad, Storage or Activity. */
   .fac-mission-grid { gap: 0; }
   .fac-side-pane { display: contents; }
-  .fac-mission-grid .fac-insp-tabs { order: -1; margin-bottom: 12px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
-  .fac-mission-grid .fac-insp-tabs button { min-height: 44px; padding: 8px 2px; font-size: 12.5px; white-space: nowrap; }
+  .fac-mission-grid .fac-insp-tabs { order: -1; margin-bottom: 12px; border: 1px solid var(--line); border-radius: 10px; overflow-x: auto; scrollbar-width: none; }
+  .fac-mission-grid .fac-insp-tabs::-webkit-scrollbar { display: none; }
+  .fac-mission-grid .fac-insp-tabs button { flex: 1 0 auto; min-height: 44px; padding: 8px 6px; font-size: 12px; white-space: nowrap; }
   .fac-chat-tab { display: block; }
   .show-chat .fac-insp-tabs button.active { background: none; color: var(--muted); box-shadow: none; border-bottom-color: transparent; }
   .show-chat .fac-insp-tabs .fac-chat-tab { background: var(--surface); color: var(--ink); border-bottom: 2px solid var(--accent); }
