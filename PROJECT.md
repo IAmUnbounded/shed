@@ -28,7 +28,6 @@ Plain Node (ES modules, no build step, no framework). Three dependencies.
 - Not tried yet: Gemini `--yolo` and OpenCode `--auto` from Shed (neither was signed in on 2026-12-26).
 
 ## Next steps
-- Update the Shed agent on the Windows laptop (rerun the install command on its Devices card). Until then factory agents there cannot be stopped from the Mac, and copying project files to it can overwrite newer files.
 - Try for real: switching a Codex conversation between devices, and copying a large project (only Claude with a tiny project was tested, on 2026-12-26).
 - Allow attachments when starting on or switching to another device.
 
