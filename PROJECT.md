@@ -31,6 +31,7 @@ Plain Node (ES modules, no build step, no framework). Three dependencies.
 - Not tried yet: Gemini `--yolo` and OpenCode `--auto` from Shed (neither was signed in on 2026-12-26).
 
 ## Next steps
+- Try for real: answering a factory lead's question on the Factories page (only its display was checked, on 2026-12-27).
 - Update the Windows laptop agent (`laptop-ssl6l0sr`) when idle to pick up the Windows/mesh audit fixes.
 - Try for real: switching a Codex conversation between devices, and copying a large project (only Claude with a tiny project was tested, on 2026-12-26).
 - Allow attachments when starting on or switching to another device.
