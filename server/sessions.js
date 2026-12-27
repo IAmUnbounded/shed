@@ -80,7 +80,7 @@ function contentText(content) {
 function isTypedMessage(text) {
   const value = clean(text, 1000);
   // Claude Code writes slash commands, their output and system reminders as user rows; check the raw text since clean() strips the tags.
-  if (/^\s*<(command-name|command-message|local-command-stdout|local-command-caveat|system-reminder)>/i.test(String(text || ''))) return false;
+  if (/^\s*<(command-name|command-message|local-command-stdout|local-command-caveat|system-reminder|hook_prompt\b[^>]*)>/i.test(String(text || ''))) return false;
   return value.length > 0 && !/^(# AGENTS\.md instructions|<environment_context>|<permissions instructions>|You are Codex,)/i.test(value);
 }
 // Good enough to title a session in the list: very short messages make poor titles.
@@ -438,6 +438,10 @@ export function sessionMessages(session) {
       const text = displayText(contentText(row.payload.content));
       if (text && !(row.payload.role === 'user' && !isTypedMessage(text))) messages.push({ role: row.payload.role, text, at: row.timestamp });
     }
+    if (session.harness === 'codex' && row.type === 'response_item' && row.payload?.type === 'function_call' && row.payload.name === 'request_user_input_async') {
+      const questions = askedQuestions(row.payload.arguments);
+      if (questions.length) messages.push({ role:'assistant', text:questions.map(q => [q.title, ...q.options.map(option => `- ${option.label}`)].join('\n')).join('\n\n'), questions, at:row.timestamp });
+    }
     if (session.harness === 'claude' && ['user', 'assistant'].includes(row.type) && !row.isSidechain) {
       const raw = contentText(row.message?.content), text = displayText(raw);
       if (text && !(row.type === 'user' && !isTypedMessage(raw))) messages.push({ role: row.type, text, at: row.timestamp });
@@ -475,6 +479,16 @@ export function codexQueuedProgress(task) {
     if (row.type === 'event_msg' && row.payload?.type === 'turn_aborted') return { status:'failed', output:output.join('\n\n'), error:'The Codex turn was interrupted.' };
   }
   return found ? { status:completed ? 'completed' : 'running', output:output.join('\n\n'), working } : null;
+}
+
+// Codex (0.180 and later) can ask without stopping: its questions are only in this call, and the answer is a normal message.
+export function askedQuestions(json) {
+  let input; try { input = JSON.parse(json); } catch { return []; }
+  const words = value => (typeof value === 'string' ? value.trim() : '');
+  return (Array.isArray(input?.questions) ? input.questions : []).map(q => ({
+    title:words(q?.title) || words(q?.question),
+    options:(Array.isArray(q?.options) ? q.options : []).map(option => ({ label:words(option) || words(option?.label), ...(words(option?.description) ? { description:words(option.description) } : {}) })).filter(option => option.label),
+  })).filter(q => q.title);
 }
 
 export function publicSession(session) {

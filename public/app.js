@@ -1,6 +1,7 @@
 import { renderMarkdown } from './markdown.js';
 import { initDevices, showDevices } from './devices.js';
 import { initFactories, showFactories, onFactoriesUpdate, renderInboxFactories } from './factories.js';
+import { createAskCard } from './ask.js';
 import { cleanTextForSpeech, splitSpeechChunks, mergeTranscript, pickPreferredVoice, detectSpeechSupport, loadVoicePrefs, saveVoicePrefs } from './voice.js';
 const state = { sessions: [], tasks: [], comparisons: [], available: {}, health: {}, defaultSkip: {}, view: 'inbox', filter: 'all', selectedSession: null, selectedTask: null, selectedComparison: null, sessionMessages: [], composerMode: 'single', runMode: 'build', compareHarnesses: new Set(), queueItems: [], previewTimer: null };
 // Messages sent from Shed, shown in the conversation until the session's transcript records them.
@@ -405,9 +406,37 @@ function agentMessage(text) {
 function messageHtml(m, session, idx = -1) {
   const relayed = m.role === 'user' ? agentMessage(m.text) : null;
   if (relayed) return `<div class="message user relayed"><div class="message-label">↔ FROM ${escapeHtml(relayed.from.toUpperCase())} ${m.at ? '· ' + relative(m.at) : ''}</div><div class="message-body">${escapeHtml(relayed.text)}</div></div>`;
+  if (m.questions?.length) return askedHtml(m, session, idx);
   const speakBtn = m.role !== 'user' && idx >= 0 ? `<button class="msg-speak" type="button" data-speak-idx="${idx}" aria-label="Read reply aloud" title="Read reply aloud">🔊</button>` : '';
   return `<div class="message ${escapeHtml(m.role)}"><div class="message-label"><span>${m.role === 'user' ? 'YOU' : escapeHtml(session.harness.toUpperCase())} ${m.at ? '· ' + relative(m.at) : ''}</span>${speakBtn}</div>${m.role === 'user' ? `<div class="message-body">${escapeHtml(m.text)}</div>` : `<div class="message-body md">${renderMarkdown(m.text)}</div>${fileChips(m.text)}`}</div>`;
 }
+// Questions Codex asks without stopping: tappable until the person's next message, which is the answer.
+const askedPicks = new Map(); // session and time of the question -> the option picked for each part, or 'sent'
+const askedKey = (m, session) => `${session.id} ${m.at}`;
+function askedHtml(m, session, idx) {
+  const picks = askedPicks.get(askedKey(m, session)) || {}, open = picks !== 'sent' && idx >= 0 && !(state.sessionMessages || []).slice(idx + 1).some(x => x.role === 'user');
+  const parts = m.questions.map((q, qi) => `<p class="ask-question">${escapeHtml(q.title)}</p><div class="ask-options">${q.options.map((option, oi) => `<button type="button" class="ask-option${picks[qi] === oi ? ' chosen' : ''}" aria-pressed="${picks[qi] === oi}" data-asked="${idx}:${qi}:${oi}"${open ? '' : ' disabled'}><span><b>${escapeHtml(option.label)}</b>${option.description ? `<small>${escapeHtml(option.description)}</small>` : ''}</span></button>`).join('')}</div>`).join('');
+  const send = open && m.questions.length > 1 ? `<button type="button" class="send-button" data-asked-send="${idx}"${m.questions.every((q, qi) => !q.options.length || picks[qi] !== undefined) ? '' : ' disabled'}>Send answers</button>` : '';
+  return `<div class="message assistant asked"><div class="message-label"><span>${escapeHtml(session.harness.toUpperCase())} ${m.at ? '· ' + relative(m.at) : ''}</span></div><div class="asked-body">${parts}${send}${open ? '<small class="asked-note">Or write your own answer in the message box.</small>' : ''}</div></div>`;
+}
+$('#drawer-content').addEventListener('click', async e => {
+  const pick = e.target.closest('[data-asked]'), send = e.target.closest('[data-asked-send]'), session = state.selectedSession;
+  if (!session || (!pick && !send)) return;
+  const [idx, qi, oi] = (pick ? pick.dataset.asked : send.dataset.askedSend).split(':').map(Number), m = state.sessionMessages[idx];
+  if (!m?.questions) return;
+  const key = askedKey(m, session), picks = { ...(askedPicks.get(key) || {}), ...(pick ? { [qi]:oi } : {}) };
+  const redraw = () => { state.remotePrint = ''; return openSession(session.id, true, true); };
+  if (pick && m.questions.length > 1) { askedPicks.set(key, picks); return redraw(); }
+  const answer = m.questions.length === 1 ? m.questions[0].options[picks[0]].label : m.questions.flatMap((q, i) => (picks[i] === undefined ? [] : [`${q.title} ${q.options[picks[i]].label}`])).join('\n');
+  askedPicks.set(key, 'sent');
+  try {
+    const { task } = session.remote
+      ? await api(`/api/mesh/d/${encodeURIComponent(session.device)}/tasks`, { method:'POST', body:JSON.stringify({ prompt:answer, sessionId:session.remoteId }), timeout:70000 })
+      : await api('/api/tasks', { method:'POST', body:JSON.stringify({ prompt:answer, sessionId:session.id, followup:'stay', harness:'auto', model:'', newSession:false }) });
+    if (task && !session.remote) { state.pending.push({ taskId:task.id, sessionId:session.id, text:answer, at:Date.now() }); state.pinBottom = true; await refresh(); }
+  } catch (error) { askedPicks.set(key, picks); showFeedback(error.message); }
+  redraw();
+});
 // Who a session can be introduced to: other open Claude, Codex or Antigravity CLI sessions.
 function talkTargets(session) {
   if (!canTalk(session)) return [];
@@ -767,6 +796,7 @@ function showPane(pane) {
   $('#drawer-changes').classList.toggle('hidden', pane !== 'changes');
   $('.drawer-composer').classList.toggle('in-terminal', pane !== 'conversation');
   $('#detail-drawer').classList.toggle('wide', pane === 'terminal');
+  $('#detail-drawer').classList.toggle('in-terminal-pane', pane === 'terminal');
   if (pane === 'terminal') setTimeout(() => loadTerminal(true), 0); // after openDrawer() has made the drawer visible
   if (pane === 'files') loadFiles();
   if (pane === 'changes') loadChanges();
@@ -1585,19 +1615,13 @@ async function loadTerminal(reset = false) {
   if (document.hidden) return;
   const target = terminalTarget(), view = $('#terminal-view'), scroller = $('#terminal-scroll');
   if (!target || state.pane !== 'terminal' || $('#detail-drawer').classList.contains('hidden')) return;
-  if (reset) { view.textContent = 'Reading the terminal…'; $('#terminal-controls').classList.remove('asking'); renderChoices(null); }
+  if (reset) { view.textContent = 'Reading the terminal…'; }
   if (!state.login) $('#terminal-caption').textContent = `Live · ${target.tty.replace("/dev/", "")} on the Mac · updates every 2s`;
   try {
     const data = await api(`${target.url}?v=${reset ? '' : state.terminalV?.[target.key] || ''}`);
     if (terminalTarget()?.key !== target.key || data.same) return;
     state.terminalV = { [target.key]:data.v };
-    const { text, menu } = data;
-    const screen = text.split('\n').slice(-20).join('\n');
-    const isAg = state.selectedSession?.harness === 'antigravity' || state.tasks.find(t => t.id === state.selectedTask)?.harness === 'antigravity';
-    const askRe = /Do you want to|Esc to cancel|Enter to confirm|enter Confirm|enter Toggle|Allow .*\?|\(y\/n\)|\[y\/n\]|❯\s*1\.|Would you like to|Press enter to confirm|›\s*1\.\s/i;
-    // Antigravity's replies can hold any of those words; the server tells from the screen's layout.
-    $('#terminal-controls').classList.toggle('asking', Boolean(menu) || (isAg ? data.asking : askRe.test(screen)));
-    renderChoices(menu);
+    const { text } = data;
     const atBottom = reset || scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 60;
     // A wide desktop drawer shows the terminal exactly as laid out; a phone gets the reflowed version.
     view.textContent = wideTerminal.matches ? text.split('\n').map(line => line.replace(/\s+$/, '')).join('\n').replace(/\n{3,}/g, '\n\n') : tidyTerminal(text);
@@ -1619,7 +1643,7 @@ function pendingMessages(session, messages) {
   return state.pending.filter(p => p.sessionId === session.id).map(p => {
     const task = state.tasks.find(t => t.id === p.taskId);
     const failed = task?.status === 'failed';
-    const status = failed ? `Not delivered: ${task.error || 'see the task for details'}` : task?.waitingOn ? `Waiting for an answer in the Terminal tab: ${task.waitingOn}` : task?.status === 'completed' ? 'Delivered' : task?.delivery === 'terminal' ? 'Sending to the terminal…' : 'Working on it…';
+    const status = failed ? `Not delivered: ${task.error || 'see the task for details'}` : task?.waitingOn ? 'Waiting for your answer to its question' : task?.status === 'completed' ? 'Delivered' : task?.delivery === 'terminal' ? 'Sending to the terminal…' : 'Working on it…';
     return `<div class="message user pending${failed ? ' failed' : ''}"><div class="message-label">YOU · just now</div><div class="message-body">${escapeHtml(p.text)}</div><div class="pending-status">${escapeHtml(status)}${failed ? ` <button class="text-action" data-task="${escapeHtml(p.taskId)}" type="button">Details</button>` : ''}</div></div>`;
   }).join('');
 }
@@ -1771,7 +1795,7 @@ async function openTask(id, silent = false, force = false) {
   } catch (error) { if (!silent) showFeedback(error.message); return; }
   renderTask(state.taskDetail.task, silent);
 }
-function renderTask(task, silent = false) { const id = task.id; $('#followup-device').classList.add('hidden'); $('#switch-note').classList.add('hidden'); $('#detail-drawer').classList.remove('switching'); $('#end-session').classList.add('hidden'); $('#hide-session').classList.add('hidden'); $('#drawer-voice-btn')?.classList.add('hidden'); $('#open-talk').classList.add('hidden'); $('#followup-permissions').classList.add('hidden'); if (state.followTask === task.id && task.sessionId && state.sessions.some(s => s.id === task.sessionId)) { state.followTask = null; state.pinBottom = true; return openSession(task.sessionId); } if (!silent) { state.files = { key:'', list:[] }; if (task.cwd) fetchFiles(`/api/tasks/${encodeURIComponent(task.id)}`).then(() => openTask(task.id, true, true)); } state.selectedTask = id; state.selectedSession = null; state.selectedComparison = null; state.login = null; $('#detail-drawer').classList.remove('login-mode'); $('#drawer-harness').innerHTML = `${symbol(task.harness)} <span style="vertical-align:middle;margin-left:7px">TASK · ${escapeHtml(task.status.toUpperCase())}</span>`; const scroll = $('#drawer-content').scrollTop; const changed = setDrawerContent(`<h2 class="drawer-title">${escapeHtml(task.title)}</h2><div class="drawer-path">${escapeHtml(task.cwd)} · ${relative(task.createdAt)}</div><div class="message"><div class="message-label">ROUTING · ${escapeHtml((task.routeSource || 'local').toUpperCase())}</div><div class="message-body">${escapeHtml(task.routeReason)}${task.handoffFrom ? `\nHanded off from: ${escapeHtml(task.handoffFrom)}` : ''}${task.sessionId ? `\nSession: ${escapeHtml(task.sessionId)}` : ''}${task.waitingOn && task.status === 'running' ? `\nWaiting for your answer in its Terminal tab: ${escapeHtml(task.waitingOn)}` : ''}${task.tty ? `\nTerminal on the Mac: ${escapeHtml(task.tty.replace('/dev/', ''))}${task.permissions === 'skip' ? ' · permissions skipped' : task.permissions === 'default' ? ' · asks before using tools' : " · uses that terminal's own permissions"}` : ''}${task.routeFallbackReason ? `\n${escapeHtml(task.routeFallbackReason)}` : ''}</div></div><div class="message"><div class="message-label">MODEL · ${escapeHtml((task.modelSource || 'harness-default').toUpperCase())}</div><div class="message-body">${escapeHtml(task.model || (task.modelSource === 'session' ? 'Current session model' : 'Harness default'))} · ${escapeHtml(task.modelReason || '')}${task.modelFallbackReason ? `\n${escapeHtml(task.modelFallbackReason)}` : ''}</div></div><div class="message user"><div class="message-label">YOUR PROMPT</div><div class="message-body">${escapeHtml(task.prompt)}${(task.attachments || []).length ? `<ul class="attached-paths">${task.attachments.map(p => `<li title="${escapeHtml(p)}">📎 ${escapeHtml(p.split('/').pop())}<small>${escapeHtml(p)}</small></li>`).join('')}</ul>` : ''}</div></div><div class="message"><div class="message-label">${escapeHtml(task.harness.toUpperCase())} · ${escapeHtml(task.status.toUpperCase())}</div><div class="message-body md">${task.output ? renderMarkdown(task.output) : escapeHtml(task.status === 'running' ? 'Working on it…' : 'No output yet.')}</div>${fileChips(task.output)}</div>${task.error ? `<div class="message"><div class="message-label">DETAILS</div><div class="message-body">${escapeHtml(task.error)}</div></div>` : ''}${task.delivery !== 'queue' && ['running','cancelling'].includes(task.status) ? `<button class="pill" id="cancel-task" ${task.status === 'cancelling' ? 'disabled' : ''}>Cancel task</button>` : ''}${task.mode === 'plan' && task.status === 'completed' && task.sessionId ? `<button class="send-button" id="approve-plan" data-plan-session="${escapeHtml(task.sessionId)}" style="margin-left:8px">Approve &amp; execute plan ↗</button>` : ''}${task.sessionId ? `<button class="pill" id="open-task-session" style="margin-left:8px">Open session ↗</button>` : ''}`, !silent); if (!silent) $('#drawer-content').scrollTop = 0; else if (changed) $('#drawer-content').scrollTop = scroll; $('#drawer-tabs').classList.toggle('hidden', !task.tty); $('#drawer-tabs [data-pane=terminal]').classList.toggle('hidden', !task.tty); $('#drawer-tabs [data-pane=changes]').classList.add('hidden'); $('#drawer-tabs [data-pane=files]').classList.add('hidden'); if (!silent || !task.tty) showPane('conversation'); $('.drawer-composer').classList.add('hidden'); if (!silent) openDrawer(); syncVoiceWithTask(task); }
+function renderTask(task, silent = false) { const id = task.id; $('#followup-device').classList.add('hidden'); $('#switch-note').classList.add('hidden'); $('#detail-drawer').classList.remove('switching'); $('#end-session').classList.add('hidden'); $('#hide-session').classList.add('hidden'); $('#drawer-voice-btn')?.classList.add('hidden'); $('#open-talk').classList.add('hidden'); $('#followup-permissions').classList.add('hidden'); if (state.followTask === task.id && task.sessionId && state.sessions.some(s => s.id === task.sessionId)) { state.followTask = null; state.pinBottom = true; return openSession(task.sessionId); } if (!silent) { state.files = { key:'', list:[] }; if (task.cwd) fetchFiles(`/api/tasks/${encodeURIComponent(task.id)}`).then(() => openTask(task.id, true, true)); } state.selectedTask = id; state.selectedSession = null; state.selectedComparison = null; state.login = null; $('#detail-drawer').classList.remove('login-mode'); $('#drawer-harness').innerHTML = `${symbol(task.harness)} <span style="vertical-align:middle;margin-left:7px">TASK · ${escapeHtml(task.status.toUpperCase())}</span>`; const scroll = $('#drawer-content').scrollTop; const changed = setDrawerContent(`<h2 class="drawer-title">${escapeHtml(task.title)}</h2><div class="drawer-path">${escapeHtml(task.cwd)} · ${relative(task.createdAt)}</div><div class="message"><div class="message-label">ROUTING · ${escapeHtml((task.routeSource || 'local').toUpperCase())}</div><div class="message-body">${escapeHtml(task.routeReason)}${task.handoffFrom ? `\nHanded off from: ${escapeHtml(task.handoffFrom)}` : ''}${task.sessionId ? `\nSession: ${escapeHtml(task.sessionId)}` : ''}${task.waitingOn && task.status === 'running' ? `\nWaiting for your answer: ${escapeHtml(task.waitingOn)}` : ''}${task.tty ? `\nTerminal on the Mac: ${escapeHtml(task.tty.replace('/dev/', ''))}${task.permissions === 'skip' ? ' · permissions skipped' : task.permissions === 'default' ? ' · asks before using tools' : " · uses that terminal's own permissions"}` : ''}${task.routeFallbackReason ? `\n${escapeHtml(task.routeFallbackReason)}` : ''}</div></div><div class="message"><div class="message-label">MODEL · ${escapeHtml((task.modelSource || 'harness-default').toUpperCase())}</div><div class="message-body">${escapeHtml(task.model || (task.modelSource === 'session' ? 'Current session model' : 'Harness default'))} · ${escapeHtml(task.modelReason || '')}${task.modelFallbackReason ? `\n${escapeHtml(task.modelFallbackReason)}` : ''}</div></div><div class="message user"><div class="message-label">YOUR PROMPT</div><div class="message-body">${escapeHtml(task.prompt)}${(task.attachments || []).length ? `<ul class="attached-paths">${task.attachments.map(p => `<li title="${escapeHtml(p)}">📎 ${escapeHtml(p.split('/').pop())}<small>${escapeHtml(p)}</small></li>`).join('')}</ul>` : ''}</div></div><div class="message"><div class="message-label">${escapeHtml(task.harness.toUpperCase())} · ${escapeHtml(task.status.toUpperCase())}</div><div class="message-body md">${task.output ? renderMarkdown(task.output) : escapeHtml(task.status === 'running' ? 'Working on it…' : 'No output yet.')}</div>${fileChips(task.output)}</div>${task.error ? `<div class="message"><div class="message-label">DETAILS</div><div class="message-body">${escapeHtml(task.error)}</div></div>` : ''}${task.delivery !== 'queue' && ['running','cancelling'].includes(task.status) ? `<button class="pill" id="cancel-task" ${task.status === 'cancelling' ? 'disabled' : ''}>Cancel task</button>` : ''}${task.mode === 'plan' && task.status === 'completed' && task.sessionId ? `<button class="send-button" id="approve-plan" data-plan-session="${escapeHtml(task.sessionId)}" style="margin-left:8px">Approve &amp; execute plan ↗</button>` : ''}${task.sessionId ? `<button class="pill" id="open-task-session" style="margin-left:8px">Open session ↗</button>` : ''}`, !silent); if (!silent) $('#drawer-content').scrollTop = 0; else if (changed) $('#drawer-content').scrollTop = scroll; $('#drawer-tabs').classList.toggle('hidden', !task.tty); $('#drawer-tabs [data-pane=terminal]').classList.toggle('hidden', !task.tty); $('#drawer-tabs [data-pane=changes]').classList.add('hidden'); $('#drawer-tabs [data-pane=files]').classList.add('hidden'); if (!silent || !task.tty) showPane('conversation'); $('.drawer-composer').classList.add('hidden'); if (!silent) openDrawer(); syncVoiceWithTask(task); }
 $('#auth-form').addEventListener('submit', async e => { e.preventDefault(); try { const code = pairCode || ($('#auth-pair-code')?.value || '').trim(); const result = await api('/api/auth', { method:'POST', body:JSON.stringify({ password:$('#auth-password').value, pairCode:code }) }); $('#auth-error').textContent = ''; $('#auth-password').value = ''; if ($('#auth-pair-code')) $('#auth-pair-code').value = ''; if (result.status === 'pending') return showWaiting(result.device?.name); await init(); } catch (error) { $('#auth-error').textContent = error.message; } });
 $('#show-password-setup').addEventListener('click', () => { $('#password-setup').classList.toggle('hidden'); $('#setup-password').focus(); });
 $('#password-setup').addEventListener('submit', async e => { e.preventDefault(); const password = $('#setup-password').value; if (password !== $('#setup-password-confirm').value) { $('#auth-error').textContent = 'Passwords do not match.'; return; } try { await api('/api/password/setup', { method:'POST', body:JSON.stringify({ password }) }); $('#auth-error').textContent = 'Password saved. Unlocking…'; await api('/api/auth', { method:'POST', body:JSON.stringify({ password }) }); $('#password-setup').reset(); await init(); } catch (error) { $('#auth-error').textContent = error.message; } });
@@ -1850,28 +1874,27 @@ async function previewFollowup() {
 $$('#drawer-tabs button').forEach(button => button.addEventListener('click', () => showPane(button.dataset.pane)));
 setInterval(() => loadTerminal(), 1000);
 // Typing on the terminal's own prompt line sends a tracked follow-up into that same terminal (Shift+Enter for a new line).
-// The agent's question as buttons with its own wording. A tap sends the option and its text; the Mac checks the
-// question is still the same, moves the pointer there with arrow keys and presses Return.
-function renderChoices(menu) {
-  const box = $('#terminal-choices');
-  box.classList.toggle('hidden', !menu);
-  if (!menu) { box.innerHTML = ''; box.dataset.key = ''; return; }
-  const key = JSON.stringify(menu);
-  if (box.dataset.key === key) return;
-  box.dataset.key = key;
-  box.innerHTML = menu.options.map((label, i) => `<button type="button" data-option="${i}" class="${i === menu.current ? 'current' : ''}">${escapeHtml(label.replace(/^\d+\.\s+/, ''))}</button>`).join('');
-  box._menu = menu;
-}
-$('#terminal-choices').addEventListener('click', async e => {
-  const button = e.target.closest('[data-option]'), target = terminalTarget(), menu = $('#terminal-choices')._menu;
-  if (!button || !target || !menu) return;
-  const index = Number(button.dataset.option);
-  $$('#terminal-choices button').forEach(b => { b.disabled = true; });
-  button.classList.add('sending');
-  try { await api(target.url, { method:'POST', body:JSON.stringify({ option:index, label:menu.options[index] }) }); }
-  catch (error) { showFeedback(error.message); }
-  finally { setTimeout(() => { $$('#terminal-choices button').forEach(b => { b.disabled = false; b.classList.remove('sending'); }); loadTerminal(); }, 700); }
+// The agent's question, answered right in the chat (or under the Terminal view). While it is open it takes the message
+// box's place: a message could not be delivered before the question is answered. A draft stays in the box.
+const askCard = createAskCard($('#ask-card'), {
+  api, escapeHtml, showFeedback,
+  target:() => {
+    if ($('#detail-drawer').classList.contains('hidden') || !['conversation', 'terminal'].includes(state.pane) || state.selectedSession?.remote) return null;
+    const to = terminalTarget(), task = state.tasks.find(t => t.id === state.selectedTask), harness = state.login?.harness || state.selectedSession?.harness || task?.harness;
+    return to && { ...to, name:harnessNames[harness] || harness, sessionId:state.login ? '' : state.selectedSession?.id || task?.sessionId || '' };
+  },
+  followUp:sendAfterNo,
+  onChange:open => {
+    $('#detail-drawer').classList.toggle('is-asking', open);
+    if (open && state.pinBottom) requestAnimationFrame(() => { const c = $('#drawer-content'); c.scrollTop = c.scrollHeight; });
+  },
+  onAnswered:to => { loadTerminal(); [600, 2500].forEach(ms => setTimeout(() => { if (state.selectedSession && state.selectedSession.id === to.sessionId) { refresh(); openSession(to.sessionId, true); } }, ms)); },
 });
+// "No, do this instead": a normal message into the same session, sent once the agent has taken the No.
+async function sendAfterNo(text, to) {
+  const { task } = await api('/api/tasks', { method:'POST', body:JSON.stringify({ prompt:text, sessionId:to.sessionId, followup:'stay', harness:'auto', model:'', newSession:false }) });
+  if (task) { state.pending.push({ taskId:task.id, sessionId:to.sessionId, text, at:Date.now() }); state.pinBottom = true; }
+}
 async function sendTerminalLine() {
   const box = $('#terminal-prompt'), target = terminalTarget(), prompt = box.value;
   if (!target || !prompt.trim() || box.disabled) return;
@@ -1882,7 +1905,7 @@ async function sendTerminalLine() {
     else {
       // In a new session's own view the session may not be known yet (for example while it asks to trust the folder).
       const sessionId = state.selectedSession?.id || state.tasks.find(t => t.id === state.selectedTask)?.sessionId;
-      if (!sessionId) throw new Error($('#terminal-choices').classList.contains('hidden') ? 'This session is still starting. Try again in a moment.' : 'Answer the question above first.');
+      if (!sessionId) throw new Error(askCard.open ? 'Answer the question first.' : 'This session is still starting. Try again in a moment.');
       await api('/api/tasks', { method:'POST', body:JSON.stringify({ prompt, sessionId, followup:'stay', harness:'auto', model:'', newSession:false }) });
     }
     box.value = ''; box.style.height = '';
@@ -2579,7 +2602,7 @@ function updateVoiceUi() {
   } else if (isAsking) {
     orbState = 'asking';
     label = `${harnessNames[session.harness] || 'Agent'} needs your OK`;
-    sub = 'Open the Terminal tab to answer the approval prompt.';
+    sub = 'Answer its question in the chat.';
   } else if (isWorking) {
     orbState = 'thinking';
     label = `${session ? (harnessNames[session.harness] || session.harness) : 'Agent'} is working…`;
@@ -2797,8 +2820,8 @@ $('#voice-stop-speak')?.addEventListener('click', stopSpeaking);
 $('#voice-open-terminal')?.addEventListener('click', () => {
   const sid = voice.sessionId;
   closeVoiceMode();
-  if (sid && state.selectedSession?.id === sid) { openDrawer(); showPane('terminal'); }
-  else if (sid) openSession(sid).then(() => showPane('terminal'));
+  if (sid && state.selectedSession?.id === sid) { openDrawer(); showPane('conversation'); }
+  else if (sid) openSession(sid);
 });
 $('#voice-toggle-autosend')?.addEventListener('click', () => updateVoicePref({ autoSend: !voice.prefs.autoSend }));
 $('#voice-toggle-autospeak')?.addEventListener('click', () => updateVoicePref({ autoSpeak: !voice.prefs.autoSpeak }));
@@ -2842,7 +2865,8 @@ initFactories({
   getModels: harness => (modelState.configs[harness]?.models || []).filter(m => m.enabled),
   getDefaultSkip: () => state.defaultSkip || {},
   openRemoteSession: (device, id) => openRemoteSession({ id:`${device}:${id}`, remoteId:id, device }),
-  openSession: (id, terminal = false) => openSession(id).then(() => { if (terminal) showPane('terminal'); }),
+  openSession: id => openSession(id),
+  createAskCard, sendAfterNo,
 });
 $('#topbar-factories-btn')?.addEventListener('click', () => setView('factories'));
 $('#open-factories-btn')?.addEventListener('click', () => setView('factories'));

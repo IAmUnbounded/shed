@@ -10,7 +10,7 @@ Plain Node (ES modules, no build step, no framework). Three dependencies.
 - `server/factories.js`: factory blueprints, storage, prompts. `server/factory-remote.js`: factory agents on another device
 - `server/mesh.js`, `mesh-api.js`: devices over Tailscale (port 4380). `mesh-agent.js`: headless agent for Windows/Linux. `agy.js`, `agy-helper.js`: Antigravity there
 - `server/device-switch.js`: jobs that start a session on another device or move a conversation there (`/api/mesh/jobs`)
-- `server/terminal.js`: types into and reads Terminal.app
+- `server/terminal.js`: types into and reads Terminal.app. `menu.js` reads the question on an agent's screen (`readQuestion`), `answer.js` types the answer, `public/ask.js` is the card that shows it
 - `public/`: `app.js`, `factories.js`, `devices.js`, `theme.css`
 - `bin/shed`: the CLI agents use. `site/`: website and installer. `video/`: promo videos (Remotion)
 
@@ -23,6 +23,7 @@ Plain Node (ES modules, no build step, no framework). Three dependencies.
 - Factories: Team tab with device, harness, model and skip permissions per agent; same controls in the Run dialog and on live agents.
 - Command center and Sessions have a device picker (All, this Mac, each other device running Shed). Picking one also makes new sessions start there; the composers have their own Device choice too.
 - An open conversation can switch device from its message box ("On mac" menu). Claude resumes with its full history; other harnesses start a new session that reads the old one. Not possible yet: attaching files when starting on or switching to another device, and switching between two devices that are both not this Mac when the project has to be copied.
+- An agent's question (approval, choice, form, plan) is a card in the chat, in place of the message box while it is open; also in the Terminal tab, sign-in windows and for a factory's lead. Codex 0.180+ asks without stopping: those questions are messages with tappable options, read from its history.
 - Skip permissions is offered everywhere an agent is started.
 - Session-to-session talk (`↔ Talk to a session`, `shed sessions`, `shed ask`) supports open Claude, Codex, and Antigravity (`agy`) CLI sessions.
 - Branch `shed/see-multiple-harness-router-folders-in` merged to `main`: security & bug audit complete across server, mesh, CLI, installers, frontend, phone layout, and service worker (all 164 tests passing incl. `test/security.test.js`; PII scrubbed).
@@ -35,6 +36,8 @@ Plain Node (ES modules, no build step, no framework). Three dependencies.
 - Allow attachments when starting on or switching to another device.
 
 ## Gotchas
+- AppleScript always presses Return after typing. In a multi-choice question Return ticks a row in Claude but sends the whole form in Antigravity (Space ticks there), and a long typed answer lands as a paste that needs a second Return. Real screens of all of these are in `test/answer.test.js`; update them when a harness changes its layout.
+- A Shed started for testing closes idle sessions like the live one does. Put `{"autoClose":{"enabled":false}}` in its data folder's `settings.json` first.
 - Tell whether Antigravity is asking from its layout (the "↑/↓ Navigate" line in place of the input box, `antigravityAsking` in `server/menu.js`), never from words on screen: its replies contain them. Its footer says "esc to cancel" both while working and while asking.
 - On Windows agy's sign-in sits in Credential Manager, which the Shed agent (a background task) and SSH cannot read. The scheduled task "Shed Antigravity helper" runs agy inside the signed-in Windows session instead. No helper or no sign-in: Antigravity is greyed out for that device.
 - Phone styles are the "Phone layout" block at the end of `public/theme.css` (700px and below). There a live run shows Chat, Squad, Storage or Activity one at a time (`fState.phoneChat`). Check changes at 320 to 430px.

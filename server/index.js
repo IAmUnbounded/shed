@@ -27,7 +27,8 @@ import { remoteStore, probeTailscale, findCloudflared } from './remote.js';
 import { interruptCodexThread } from './codex-app.js';
 import { inlinePrompt, MAX_INLINE_PROMPT } from './long-prompt.js';
 import { uploadStore, attachmentNote, UPLOAD_ID, MAX_UPLOAD_BYTES } from './uploads.js';
-import { parseMenu, keysToChoose, antigravityAsking } from './menu.js';
+import { parseMenu, keysToChoose, antigravityAsking, readQuestion } from './menu.js';
+import { answerQuestion, QUESTION_LINES } from './answer.js';
 import { extractUrl, fetchShared, sharePrompt, signedShortcut } from './share.js';
 import { cleanupSuggestions } from './cleanup.js';
 import { trustShedWorkspace } from './trust.js';
@@ -1623,8 +1624,22 @@ function queueCodexTask(task, session) {
 const CONTROL_KEYS = ['\u0003', '\u001b[Z', '1', '2', '3', 'y', 'n', ''];
 const loginCommands = { codex:['codex', 'login'], claude:['claude', 'auth', 'login'], gemini:['gemini'], opencode:['opencode', 'auth', 'login'], pi:['pi'], antigravity:['agy'] };
 const loginTerminals = new Map();
-// A terminal reading for the phone: the screen text plus, when the agent is asking, the options it offers.
-function terminalReading(tty, text) { return { tty, text, menu:parseMenu(text.split('\n').slice(-40).join('\n')), asking:antigravityAsking(text) }; }
+// What a chat needs to answer an agent: its question, or the end of the screen when it waits on something Shed can't read.
+function questionReading(text, harness) {
+  const question = readQuestion(text.split('\n').slice(-QUESTION_LINES).join('\n'));
+  const waiting = !question && parseTerminalScreen(text.split('\n').slice(-18).join('\n'), harness).asking;
+  return { question, ...(waiting ? { tail:text.split('\n').map(line => line.trim()).filter(line => line && !/^[─━╌▔]+$/.test(line)).slice(-6).join('\n') } : {}) };
+}
+// A terminal reading: the screen text and the question on it. `?ask=1` leaves the text out, for the chat's frequent checks.
+const terminalReading = (req, tty, text, harness) => ({ tty, ...(new URL(req.url, 'http://x').searchParams.get('ask') ? {} : { text }), ...questionReading(text, harness) });
+// Types an answer or an option from the chat; null when the request is something else (a control key).
+async function answerTerminal(res, tty, input, agent) {
+  if (input.key === undefined && input.option === undefined) return false;
+  const result = input.key !== undefined ? await answerQuestion(tty, input, { agent }) : await chooseOption(tty, input);
+  if (result.status === 200) sessions(true);
+  send(res, result.status, { ...(result.error ? { error:result.error } : { ok:true }), question:result.question ?? null });
+  return true;
+}
 // Choosing an option: the screen is read again and the option must still be there with the same text, so a tap made
 // while the question changed cannot land on something else. The pointer moves with arrow keys, then Return chooses.
 async function chooseOption(tty, input) {
@@ -1653,19 +1668,19 @@ async function deliverToTerminal(task, route, modelDecision, cwd, agentPrompt, s
       Object.assign(task, { tty:session.tty });
       // Never type a message while the agent shows a question: the Return would pick whatever option is highlighted
       // (for example "No, exit" on a folder-trust question).
-      const liveScreen = await readTerminalAsync(session.tty, 18) || '';
+      const fullScreen = await readTerminalAsync(session.tty, QUESTION_LINES) || '', liveScreen = fullScreen.split('\n').slice(-18).join('\n');
       const screenParsed = parseTerminalScreen(liveScreen, task.harness);
-      const isAsking = task.harness === 'antigravity'
+      const isAsking = Boolean(readQuestion(fullScreen)) || (task.harness === 'antigravity'
         ? screenParsed.asking
-        : screenParsed.asking || Boolean(parseMenu(liveScreen)) || (!footerMode(liveScreen) && /Terms of Service|Choose your color scheme|trust this folder/i.test(liveScreen));
-      if (isAsking) throw new Error(`${harnessName} is waiting for an answer in its Terminal. Answer it from the Terminal tab first, then send your message again.`);
+        : screenParsed.asking || Boolean(parseMenu(liveScreen)) || (!footerMode(liveScreen) && /Terms of Service|Choose your color scheme|trust this folder/i.test(liveScreen)));
+      if (isAsking) throw new Error(`${harnessName} is waiting for your answer. Answer its question in this chat, then send your message again.`);
       // A model picked in the drawer: Claude switches with /model first, and the message follows once it's done.
       if (task.harness === 'claude' && modelDecision.source === 'selected' && terminalModel(modelDecision.model)) {
         await typeIntoTerminalAsync(session.tty, `/model ${modelDecision.model}`, { prompt:true, agent:'claude' });
         await new Promise(resolve => setTimeout(resolve, 1500));
         const afterModel = await readTerminalAsync(session.tty, 14) || '';
         const modelParsed = parseTerminalScreen(afterModel, 'claude');
-        if (modelParsed.asking || Boolean(parseMenu(afterModel))) throw new Error(`Claude asked something after /model ${modelDecision.model}. Answer it from the Terminal tab, then send your message again.`);
+        if (modelParsed.asking || Boolean(parseMenu(afterModel))) throw new Error(`Claude asked something after /model ${modelDecision.model}. Answer it in this chat, then send your message again.`);
       }
       // Where the transcript ends now: Shed looks for the message (and the reply) from here on.
       const transcriptFile = session.file || (task.harness === 'antigravity' ? antigravityCliTranscriptPath(session.nativeId) : '');
@@ -1681,7 +1696,7 @@ async function deliverToTerminal(task, route, modelDecision, cwd, agentPrompt, s
       const argv = ['codex', ...(session ? ['resume', session.nativeId] : []), '--no-alt-screen', ...(modelDecision.model ? ['--model', modelDecision.model] : []), ...(skipPermissions ? ['--dangerously-bypass-approvals-and-sandbox'] : []), '--'];
       trustShedWorkspace(task.harness, cwd);
       const tty = await openTerminalAsync(cwd, argv, promptFile);
-      Object.assign(task, { tty, permissions:skipPermissions ? 'skip' : 'default', ...(session ? { transcriptFile:session.file, nativeSessionId:session.nativeId } : {}), output:`Opened a new Terminal window on the Mac (${tty.replace('/dev/', '')}).${skipPermissions ? '' : ' Codex will ask there before running commands; answer from the Terminal view.'}` });
+      Object.assign(task, { tty, permissions:skipPermissions ? 'skip' : 'default', ...(session ? { transcriptFile:session.file, nativeSessionId:session.nativeId } : {}), output:`Opened a new Terminal window on the Mac (${tty.replace('/dev/', '')}).${skipPermissions ? '' : ' Codex will ask there before running commands; answer in this chat.'}` });
     } else if (task.harness === 'antigravity') {
       const promptDir = path.join(dataDir, 'prompts');
       fs.mkdirSync(promptDir, { recursive:true, mode:0o700 });
@@ -1693,7 +1708,7 @@ async function deliverToTerminal(task, route, modelDecision, cwd, agentPrompt, s
       const argv = ['agy', ...(session ? ['--conversation', session.nativeId] : []), '--settings', '{"altScreenMode":"never"}', ...(modelDecision.model ? ['--model', modelDecision.model] : []), ...(skipPermissions ? ['--dangerously-skip-permissions'] : []), '-i'];
       trustShedWorkspace(task.harness, cwd);
       const tty = await openTerminalAsync(cwd, argv, promptFile);
-      Object.assign(task, { tty, permissions:skipPermissions ? 'skip' : 'default', ...(session ? { transcriptFile, nativeSessionId:session.nativeId } : {}), output:`Opened a new Terminal window on the Mac (${tty.replace('/dev/', '')}).${skipPermissions ? '' : ' Antigravity will ask there before running commands; answer from the Terminal view.'}` });
+      Object.assign(task, { tty, permissions:skipPermissions ? 'skip' : 'default', ...(session ? { transcriptFile, nativeSessionId:session.nativeId } : {}), output:`Opened a new Terminal window on the Mac (${tty.replace('/dev/', '')}).${skipPermissions ? '' : ' Antigravity will ask there before running commands; answer in this chat.'}` });
     } else {
       const promptDir = path.join(dataDir, 'prompts');
       fs.mkdirSync(promptDir, { recursive:true, mode:0o700 });
@@ -1703,7 +1718,7 @@ async function deliverToTerminal(task, route, modelDecision, cwd, agentPrompt, s
       const argv = ['claude', ...(session ? ['--resume', session.nativeId] : []), ...(modelDecision.model ? ['--model', modelDecision.model] : []), ...(skipPermissions ? ['--dangerously-skip-permissions'] : ['--allow-dangerously-skip-permissions']), '--'];
       trustShedWorkspace(task.harness, cwd);
       const tty = await openTerminalAsync(cwd, argv, promptFile);
-      Object.assign(task, { tty, permissions:skipPermissions ? 'skip' : 'default', output:`Opened a new Terminal window on the Mac (${tty.replace('/dev/', '')}).${skipPermissions ? '' : ' Claude will ask there before using tools; answer from the Terminal view.'}` });
+      Object.assign(task, { tty, permissions:skipPermissions ? 'skip' : 'default', output:`Opened a new Terminal window on the Mac (${tty.replace('/dev/', '')}).${skipPermissions ? '' : ' Claude will ask there before using tools; answer in this chat.'}` });
     }
     task.updatedAt = new Date().toISOString();
     saveTasks();
@@ -2888,12 +2903,12 @@ const server = http.createServer(async (req, res) => {
       if (req.method === 'GET') {
         const text = await readTerminalAsync(tty);
         if (text === null) { loginTerminals.delete(name); return send(res, 404, { error:'The sign-in window was closed.' }); }
-        return sendVersioned(req, res, terminalReading(tty, text));
+        return sendVersioned(req, res, terminalReading(req, tty, text, name));
       }
       if (req.method === 'POST') {
         const input = await body(req);
         if (!agentInForeground(tty, [...cliProcessNames(name), 'node'])) return send(res, 409, { error:'The sign-in has finished in that window, so Shed will not type into it.' });
-        if (input.option !== undefined) { const result = await chooseOption(tty, input); return send(res, result.status, result.error ? { error:result.error } : { ok:true }); }
+        if (await answerTerminal(res, tty, input, [...cliProcessNames(name), 'node'])) return;
         if (typeof input.text !== 'string' || input.text.length > 4000) return send(res, 400, { error:'Send up to 4,000 characters.' });
         await typeIntoTerminalAsync(tty, input.text);
         return send(res, 200, { ok:true });
@@ -2906,12 +2921,12 @@ const server = http.createServer(async (req, res) => {
       if (!task?.tty) return send(res, 404, { error:'This task has no Terminal window.' });
       if (req.method === 'GET') {
         const text = await readTerminalAsync(task.tty);
-        return text === null ? send(res, 404, { error:'That Terminal window is closed.' }) : sendVersioned(req, res, terminalReading(task.tty, text));
+        return text === null ? send(res, 404, { error:'That Terminal window is closed.' }) : sendVersioned(req, res, terminalReading(req, task.tty, text, task.harness));
       }
       if (req.method === 'POST') {
         const input = await body(req);
         if (!agentInForeground(task.tty, [...cliProcessNames(task.harness), 'node'])) return send(res, 409, { error:`${task.harness} is no longer running in that Terminal window.` });
-        if (input.option !== undefined) { const result = await chooseOption(task.tty, input); return send(res, result.status, result.error ? { error:result.error } : { ok:true }); }
+        if (await answerTerminal(res, task.tty, input, [...cliProcessNames(task.harness), 'node'])) return;
         if (!CONTROL_KEYS.includes(input.text)) return send(res, 400, { error:'Only the terminal control keys can be sent here.' });
         await typeIntoTerminalAsync(task.tty, input.text);
         return send(res, 200, { ok:true });
@@ -2927,13 +2942,13 @@ const server = http.createServer(async (req, res) => {
       if (!session.tty) return send(res, 404, { error:'This session is not open in a Terminal tab.' });
       if (req.method === 'GET') {
         const text = await readTerminalAsync(session.tty);
-        return text === null ? send(res, 404, { error:'That Terminal tab is no longer open.' }) : sendVersioned(req, res, terminalReading(session.tty, text));
+        return text === null ? send(res, 404, { error:'That Terminal tab is no longer open.' }) : sendVersioned(req, res, terminalReading(req, session.tty, text, session.harness));
       }
       if (req.method === 'POST') {
         const input = await body(req);
         // Only the on-screen control keys or a listed option, and only while the agent is the foreground program: never free text into a shell.
         if (!agentInForeground(session.tty, cliProcessNames(session.harness))) return send(res, 409, { error:`${session.harness} is no longer running in that Terminal tab.` });
-        if (input.option !== undefined) { const result = await chooseOption(session.tty, input); return send(res, result.status, result.error ? { error:result.error } : { ok:true }); }
+        if (await answerTerminal(res, session.tty, input, cliProcessNames(session.harness))) return;
         if (!CONTROL_KEYS.includes(input.text)) return send(res, 400, { error:'Only the terminal control keys can be sent here. Send messages from the message box.' });
         await typeIntoTerminalAsync(session.tty, input.text);
         return send(res, 200, { ok:true });
@@ -2959,7 +2974,7 @@ const server = http.createServer(async (req, res) => {
         const cliMode = cliPermissionMode(pid, { fresh:true });
         const current = cliMode === 'skip' ? 'skip' : parsed.mode || cliMode || 'ask';
         if (current === target) return send(res, 200, { ok:true, mode:target });
-        if (parsed.asking) return send(res, 409, { error:'Antigravity is asking something. Answer it from the Terminal tab first.' });
+        if (parsed.asking) return send(res, 409, { error:'Antigravity is asking something. Answer it in the chat first.' });
         if (session.liveState === 'working' || parsed.active) return send(res, 409, { error:'Antigravity is in the middle of a reply. Wait for it to finish, or Stop it, then try again.' });
         if (input.restart !== true) return send(res, 409, { error:'Changing Antigravity permission mode restarts agy in this Terminal tab (your conversation carries on).', mode:current, restart:true });
         const result = await endAgent(endTarget(session) || {});
@@ -2986,7 +3001,7 @@ const server = http.createServer(async (req, res) => {
       }
       if (!agentInForeground(session.tty, 'claude')) return send(res, 409, { error:'Claude is no longer running in that Terminal tab.' });
       let screen = await readTerminalAsync(session.tty, 14) || '';
-      if (parseTerminalScreen(screen, 'claude').asking || Boolean(parseMenu(screen))) return send(res, 409, { error:'Claude is asking something. Answer it from the Terminal tab first.' });
+      if (parseTerminalScreen(screen, 'claude').asking || Boolean(parseMenu(screen))) return send(res, 409, { error:'Claude is asking something. Answer it in the chat first.' });
       if (/\n\s*❯ *\S/.test(screen)) return send(res, 409, { error:'There is unsent text on the Terminal\'s input line. Clear it on the Mac first.' });
       const start = footerMode(screen);
       if (!start) return send(res, 409, { error:'Shed can\'t read Claude\'s mode from its Terminal right now. Try again in a moment.' });

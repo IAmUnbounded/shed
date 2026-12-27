@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFile, spawnSync } from 'node:child_process';
 import { claudeLiveSessions, ttyOf, readTerminalAsync, cliPermissionMode } from './terminal.js';
-import { antigravityAsking, parseMenu } from './menu.js';
+import { antigravityAsking, parseMenu, readQuestion } from './menu.js';
 import { procs, parseOpenFiles, watchAgents, startProcWatch } from './procs.js';
 
 export { parseOpenFiles };
@@ -80,8 +80,12 @@ export function terminalState(tty, harness) {
   if (!entry) { entry = { at:0, state:{ asking:false, active:false }, pending:false }; screenCache.set(key, entry); }
   if (!entry.pending && Date.now() - entry.at > 1800) {
     entry.pending = true;
-    readTerminalAsync(tty, 18)
-      .then(screen => { entry.state = parseTerminalScreen(screen, harness); })
+    // A long question can start well above the last lines, so it is looked for further up than the footer is.
+    readTerminalAsync(tty, 120)
+      .then(screen => {
+        const state = parseTerminalScreen(String(screen || '').split('\n').slice(-18).join('\n'), harness);
+        entry.state = !state.asking && readQuestion(screen) ? { ...state, asking:true, active:false } : state;
+      })
       .catch(() => {})
       .finally(() => { entry.at = Date.now(); entry.pending = false; });
   }

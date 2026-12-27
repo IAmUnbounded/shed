@@ -999,7 +999,7 @@ function renderRunView(silent = false) {
   if (orchAgent?.liveState === 'working' || orchAgent?.status === 'running') {
     chatHtml += `<div class="fac-orch-thinking">${h.agentSvg(effectiveSpriteHarness(orchAgent.harness), 'working')}<div><strong>${esc(orchAgent.name)} is working…</strong><small>${run.activeDelegations ? `Coordinating ${run.activeDelegations} active worker${run.activeDelegations === 1 ? '' : 's'}…` : 'Planning & updating shared storage…'}</small></div></div>`;
   } else if (orchAgent?.liveState === 'asking') {
-    chatHtml += `<div class="fac-orch-asking">${h.agentSvg(effectiveSpriteHarness(orchAgent.harness), 'asking')}<div><strong>${esc(orchAgent.name)} needs your approval in Terminal</strong><small>Open its session terminal to answer the prompt, then continue chatting here.</small></div>${orchAgent.sessionId ? `<button class="send-button" type="button" data-act="inspect-agent" data-session="${esc(orchAgent.sessionId)}" data-terminal="1">Answer in Terminal ↗</button>` : ''}</div>`;
+    chatHtml += `<div class="fac-orch-asking">${h.agentSvg(effectiveSpriteHarness(orchAgent.harness), 'asking')}<div><strong>${esc(orchAgent.name)} needs your answer</strong><small>Its question is right below.</small></div></div>`;
   }
 
   // Side panel HTML
@@ -1081,6 +1081,7 @@ function renderRunView(silent = false) {
           ${orchHeadHtml}
         </div>
         <div class="fac-orch-messages" id="fac-orch-messages" data-print="${h.fingerprint(chatHtml)}">${chatHtml}</div>
+        <section class="ask-card hidden" id="fac-ask" aria-label="The orchestrator's question" aria-live="polite"></section>
         <form class="fac-orch-composer" id="fac-orch-form">
           <textarea id="fac-orch-input" rows="2" placeholder="Talk to ${esc(orchAgent?.name || 'the Orchestrator')}… (it coordinates the whole factory for you)">${esc(existingComposer)}</textarea>
           <div class="fac-orch-actions">
@@ -1109,6 +1110,23 @@ function renderRunView(silent = false) {
   const stream = $('#fac-orch-messages');
   if (stream && !silent) stream.scrollTop = stream.scrollHeight;
   $('#fac-orch-form')?.addEventListener('submit', e => { e.preventDefault(); sendOrchMessage(false); });
+  mountLeadQuestion();
+}
+// The lead's question is answered right here; other agents' questions open with their chat.
+let leadCard = null;
+function mountLeadQuestion() {
+  const box = $('#fac-ask');
+  if (!box) return;
+  leadCard?.stop();
+  leadCard = h.createAskCard(box, {
+    api:h.api, escapeHtml:h.escapeHtml, showFeedback:h.showFeedback, followUp:h.sendAfterNo,
+    target:() => {
+      const lead = fState.runDetail?.run?.agents?.find(a => a.isOrchestrator);
+      if (!box.offsetParent && !box.classList.contains('hidden') || !lead?.sessionId || lead.liveState !== 'asking') return null;
+      return { key:lead.sessionId, url:`/api/sessions/${encodeURIComponent(lead.sessionId)}/terminal`, name:lead.name, sessionId:lead.sessionId };
+    },
+    onChange:open => box.closest('.fac-orch-pane')?.classList.toggle('is-asking', open),
+  });
 }
 
 function renderRunSidePanelHtml(detail) {
@@ -1184,7 +1202,7 @@ function renderRunSidePanelHtml(detail) {
             <button class="pill ${isEditing ? 'active' : ''}" type="button" data-act="toggle-edit-agent" data-node="${esc(a.nodeId)}" title="Device, harness, model, permissions and instructions">${isEditing ? 'Close setup' : '⚙ Setup ▾'}</button>
             ${isWorking ? `<button class="pill danger" type="button" data-act="stop-agent" data-node="${esc(a.nodeId)}" title="Stop only ${esc(a.name)}">Stop</button>` : ''}
             ${a.sessionId ? `<button class="pill" type="button" data-act="inspect-agent" data-session="${esc(a.sessionId)}">Inspect ↗</button>` : a.device && a.remoteSessionId ? `<button class="pill" type="button" data-act="inspect-remote" data-device="${esc(a.device)}" data-session="${esc(a.remoteSessionId)}">Inspect ↗</button>` : ''}
-            ${a.liveState === 'asking' && a.sessionId ? `<button class="send-button" type="button" data-act="inspect-agent" data-session="${esc(a.sessionId)}" data-terminal="1">Approve ↗</button>` : ''}
+            ${a.liveState === 'asking' && a.sessionId ? `<button class="send-button" type="button" data-act="inspect-agent" data-session="${esc(a.sessionId)}">Answer ↗</button>` : ''}
           </div>
           ${isControlled ? `
             <div class="fac-worker-control">
@@ -1773,7 +1791,7 @@ async function onRootClick(e) {
   }
   if (act === 'inspect-agent') {
     const sid = btn.dataset.session;
-    if (sid) h.openSession(sid, btn.dataset.terminal === '1');
+    if (sid) h.openSession(sid);
     return;
   }
   if (act === 'inspect-remote') return h.openRemoteSession(btn.dataset.device, btn.dataset.session);

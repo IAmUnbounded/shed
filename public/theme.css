@@ -343,13 +343,38 @@ img.brand-mark { background: none; image-rendering: pixelated; }
 .terminal-controls button:hover { border-color: var(--accent); }
 .terminal-controls button { min-height: 40px; }
 
-/* The agent's question as tappable answers, in its own words, above the control keys */
-.terminal-choices { display: grid; gap: 6px; padding: 10px 12px 0; border-top: 1px solid #3a3833; max-height: 45vh; overflow-y: auto; }
-.terminal-choices.hidden { display: none; }
-.terminal-choices button { display: block; width: 100%; min-height: 44px; text-align: left; border: 1px solid #55514a; background: #2a2925; color: #f3f1ea; border-radius: 9px; padding: 10px 12px; font: 500 14px/1.35 var(--sans); overflow-wrap: anywhere; cursor: pointer; }
-.terminal-choices button.current { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
-.terminal-choices button:hover, .terminal-choices button.sending { background: var(--accent); border-color: var(--accent); color: #fff; }
-.terminal-choices button:disabled:not(.sending) { opacity: .55; }
+/* The agent's question, answered in the chat. It takes the message box's place while it is open. */
+.ask-card { flex: none; display: flex; flex-direction: column; gap: 10px; max-height: 62vh; overflow-y: auto; overscroll-behavior: contain; padding: 14px 20px 16px; border-top: 2px solid var(--accent); background: #fdf6f0; color: var(--ink); }
+.ask-card.hidden, .is-asking .drawer-composer, .is-asking .fac-orch-composer, .is-asking:not(.login-mode) .terminal-line, .in-terminal-pane .ask-detail { display: none; }
+.ask-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; }
+.ask-kicker { font: 600 12px var(--sans); color: var(--accent-dark); }
+.ask-steps { display: flex; flex-wrap: wrap; gap: 4px 10px; font: 500 12px var(--sans); color: var(--muted); }
+.ask-steps i { font-style: normal; }
+.ask-steps .done { color: var(--green); }
+.ask-title { font: 500 12.5px var(--sans); color: var(--muted); }
+.ask-question { margin: 0; font: 600 16px/1.4 var(--sans); white-space: pre-line; overflow-wrap: anywhere; }
+.ask-detail { flex: none; margin: 0; max-height: 26vh; overflow: auto; padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); font: 12.5px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.ask-options { display: grid; gap: 7px; }
+.ask-option { display: flex; align-items: flex-start; gap: 11px; width: 100%; min-height: 46px; padding: 11px 13px; text-align: left; border: 1px solid #d9cfc3; border-radius: 10px; background: var(--surface); color: var(--ink); cursor: pointer; }
+.ask-option span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.ask-option b { display: block; font: 500 14.5px/1.4 var(--sans); }
+.ask-option small { display: block; margin-top: 2px; font: 400 13px/1.4 var(--sans); color: var(--muted); }
+.ask-option.chosen, .ask-option[aria-checked=true] { border-color: var(--accent); background: var(--accent-soft); }
+@media (hover: hover) { .ask-option:hover { border-color: var(--accent); } }
+.ask-box { flex: none; width: 19px; height: 19px; margin-top: 1px; border: 1.5px solid #a49c8f; border-radius: 5px; background: #fff; }
+[aria-checked=true] > .ask-box { border-color: var(--accent); background: var(--accent) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 8.5l3 3 6-7' fill='none' stroke='white' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 14px no-repeat; }
+.ask-own { display: flex; align-items: flex-end; justify-content: space-between; gap: 8px; margin: 0; }
+.ask-words { flex: 1; min-width: 0; min-height: 44px; max-height: 160px; padding: 10px 12px; resize: none; border: 1px solid #d9cfc3; border-radius: 10px; background: var(--surface); color: var(--ink); font: 400 14.5px/1.5 var(--sans); }
+.ask-own .send-button { flex: none; min-height: 44px; }
+.asked-body { display: grid; gap: 10px; justify-items: stretch; }
+.asked-body .send-button { justify-self: end; min-height: 44px; }
+.asked-note { color: var(--muted); font: 400 12.5px var(--sans); }
+.asked .ask-option:disabled { cursor: default; opacity: .7; }
+.ask-keys { display: flex; flex-wrap: wrap; gap: 8px; }
+.ask-keys .pill { min-height: 44px; }
+.ask-card.sending .ask-option:not(.chosen) { opacity: .5; }
+.detail-drawer.expanded .ask-card { padding-left: max(20px, calc((100vw - 980px) / 2)); padding-right: max(20px, calc((100vw - 980px) / 2)); }
+@media (max-width: 700px) { .ask-card { padding: 12px 14px calc(14px + env(safe-area-inset-bottom)); max-height: 68dvh; } }
 
 .harness-start { margin-left: 8px; width: 22px; height: 22px; flex: none; display: grid; place-items: center; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--muted); font: 500 15px/1 var(--sans); padding: 0; }
 .harness-start:hover { border-color: var(--accent); color: var(--accent); }
