@@ -346,6 +346,8 @@ img.brand-mark { background: none; image-rendering: pixelated; }
 /* The agent's question, answered in the chat. It takes the message box's place while it is open. */
 .ask-card { flex: none; display: flex; flex-direction: column; gap: 10px; max-height: 62vh; overflow-y: auto; overscroll-behavior: contain; padding: 14px 20px 16px; border-top: 2px solid var(--accent); background: #fdf6f0; color: var(--ink); }
 .ask-card.hidden, .is-asking .drawer-composer, .is-asking .fac-orch-composer, .is-asking:not(.login-mode) .terminal-line, .in-terminal-pane .ask-detail { display: none; }
+.fac-orch-pane .ask-card { flex: 0 1 auto; min-height: 0; max-height: 78%; }
+.ask-card > * { flex: none; }
 .ask-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; }
 .ask-kicker { font: 600 12px var(--sans); color: var(--accent-dark); }
 .ask-steps { display: flex; flex-wrap: wrap; gap: 4px 10px; font: 500 12px var(--sans); color: var(--muted); }
