@@ -1,5 +1,5 @@
 // The Shed agent: Shed for devices that are not a Mac (Windows, Linux). It joins the mesh of your tailnet so your other
-// devices can send it files and folders, keep folder links with it, read its Claude and Codex sessions, start new ones
+// devices can send it files and folders, keep folder links with it, read its Claude, Codex and Antigravity sessions, start new ones
 // and continue them, and move sessions to and from it. Agents run headless here (no Terminal window to watch).
 // Only Node is needed: no npm packages. Run it with `node server/mesh-agent.js`; Windows installs it with
 // bin/install-windows.ps1, which the Mac's Shed serves over the tailnet.
@@ -12,6 +12,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { meshStore, tailnet } from './mesh.js';
 import { createMesh } from './mesh-api.js';
+import { killTree, agyReader, startAgy, startThroughHelper, checkAgy, helperReady, agySessions, agyMessages } from './agy.js';
 import { exchangeStore, refusal, depthFor, messagePrompt, describe } from './exchanges.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -19,8 +20,9 @@ const dataDir = process.env.LAYA_DATA_DIR || process.env.JEV_DATA_DIR || path.jo
 const port = Number(process.env.SHED_PORT || process.env.PORT || 4378);
 const home = os.homedir();
 const win = process.platform === 'win32';
-const label = { claude:'Claude', codex:'Codex' };
-const HARNESSES = ['claude', 'codex'];
+const label = { claude:'Claude', codex:'Codex', antigravity:'Antigravity' };
+const HARNESSES = ['claude', 'codex', 'antigravity'];
+const commands = { antigravity:'agy' };
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const MODEL = /^[\w.\-[\]]{1,80}$/;
 fs.mkdirSync(dataDir, { recursive:true, mode:0o700 });
@@ -33,9 +35,19 @@ function findCommand(name) {
   const all = (res.stdout || '').split(/\r?\n/).map(x => x.trim()).filter(Boolean);
   return all.find(x => /\.exe$/i.test(x)) || all.find(x => /\.(cmd|bat)$/i.test(x)) || all[0] || '';
 }
-function detect() { installed = Object.fromEntries(HARNESSES.map(h => [h, findCommand(h)]).filter(([, p]) => p)); }
+function detect() { installed = Object.fromEntries(HARNESSES.map(h => [h, findCommand(commands[h] || h)]).filter(([, p]) => p)); }
 detect();
 setInterval(detect, 5 * 60 * 1000).unref();
+// Antigravity is offered only while it can really run: signed in and, on Windows, with its helper up (see agy.js).
+let agyReady = false;
+async function checkAntigravity() {
+  const was = agyReady;
+  agyReady = Boolean(installed.antigravity) && await (win ? helperReady(dataDir) : checkAgy(installed.antigravity));
+  if (was !== agyReady) log(`Antigravity is ${agyReady ? 'ready' : 'not ready'}`);
+  setTimeout(checkAntigravity, win || !agyReady ? 60000 : 10 * 60000).unref();
+}
+checkAntigravity();
+const ready = h => Boolean(installed[h]) && (h !== 'antigravity' || agyReady);
 
 // --- Sessions: the transcripts Claude and Codex keep in the home folder ---------------------------------------------------
 const roots = { claude:path.join(home, '.claude', 'projects'), codex:path.join(home, '.codex', 'sessions') };
@@ -101,6 +113,7 @@ function sessions(force = false) {
   const list = [];
   for (const file of walk(roots.claude, f => f.endsWith('.jsonl'), 1)) { try { const r = record(file, 'claude'); if (r) list.push(r); } catch {} }
   for (const file of walk(roots.codex, f => f.endsWith('.jsonl'), 4)) { try { const r = record(file, 'codex'); if (r) list.push(r); } catch {} }
+  list.push(...agySessions({ cwdOf:id => tasks.find(t => t.sessionId === id)?.cwd }));
   // Open means Claude Code is running it right now (its ~/.claude/sessions/<pid>.json says so, busy or idle), or Shed is
   // running it headless. Codex leaves no such file: used in the last hour counts as open.
   const busy = new Set(tasks.filter(t => t.status === 'running' && t.sessionId).map(t => t.sessionId));
@@ -113,20 +126,15 @@ function sessions(force = false) {
   return cache.list;
 }
 const publicSession = ({ file, nativeId, pid, ...rest }) => rest;
-// Stops a session: its Claude Code process (with what it started) and any headless run of it by Shed. On Windows a
-// process tree only goes with taskkill /T; the terminal window it ran in stays open at its prompt.
-function killTree(pid) {
-  if (!pid) return;
-  if (process.platform === 'win32') spawnSync(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe'), ['/PID', String(pid), '/T', '/F'], { windowsHide:true, timeout:10000 });
-  else { try { process.kill(pid, 'SIGTERM'); } catch {} }
-}
+// Stops a session: its Claude Code process (with what it started) and any headless run of it by Shed. The terminal
+// window it ran in stays open at its prompt.
 async function endSession(session) {
   const fresh = sessions(true).find(s => s.id === session.id) || session;
   let stopped = 0;
   if (fresh.pid) { killTree(fresh.pid); stopped++; }
   for (const task of tasks.filter(t => t.status === 'running' && t.sessionId === session.id)) {
     const child = running.get(task.id);
-    if (child) { task.status = 'cancelling'; killTree(child.pid); stopped++; }
+    if (child) { task.status = 'cancelling'; child.kill(); stopped++; }
   }
   saveTasks(); setTimeout(() => sessions(true), 1500);
   if (!stopped) throw Object.assign(new Error('That session is not running.'), { status:409 });
@@ -135,6 +143,7 @@ async function endSession(session) {
 function sessionMessages(session) {
   let text;
   try { const size = fs.statSync(session.file).size; text = size > 8 * 1024 * 1024 ? (() => { const fd = fs.openSync(session.file, 'r'); const buf = Buffer.alloc(4 * 1024 * 1024); fs.readSync(fd, buf, 0, buf.length, size - buf.length); fs.closeSync(fd); return buf.toString('utf8'); })() : fs.readFileSync(session.file, 'utf8'); } catch { return []; }
+  if (session.harness === 'antigravity') return agyMessages(text).slice(-200);
   const out = [];
   for (const x of rows(text)) {
     if (session.harness === 'claude' && ['user', 'assistant'].includes(x.type) && !x.isSidechain) {
@@ -173,8 +182,30 @@ function launch(command, args, cwd) {
   const shim = win && /\.(cmd|bat)$/i.test(command);
   return spawn(shim ? `"${command}"` : command, args, { cwd, shell:shim, windowsHide:true, env:{ ...process.env, NO_COLOR:'1' }, stdio:['pipe', 'pipe', 'pipe'] });
 }
+function finishTask(task, { failed, output, error, sessionId }) {
+  running.delete(task.id);
+  Object.assign(task, { status:task.status === 'cancelling' ? 'cancelled' : failed ? 'failed' : 'completed', output:output.slice(-120000), error:failed ? error.slice(-4000) : '', sessionId, updatedAt:new Date().toISOString() });
+  saveTasks(); sessions(true); exchanges.sync(id => tasks.find(t => t.id === id));
+  log(`task ${task.id} ${task.status}`);
+}
+function runAntigravity(task, session) {
+  const reader = agyReader(), { seen } = reader;
+  const job = { prompt:task.agentPrompt || task.prompt, cwd:task.cwd, model:task.model, conversation:session?.nativeId || '', skipPermissions:task.skipPermissions };
+  const events = {
+    onData:d => { reader.push(d); if (seen.conversation && !task.sessionId) { task.sessionId = `antigravity:${seen.conversation}`; saveTasks(); } },
+    done:({ code, stderr }) => {
+      reader.end();
+      const failed = code !== 0 || (seen.status !== '' && seen.status !== 'SUCCESS');
+      finishTask(task, { failed, output:seen.output.trim(), error:seen.error || stderr || `Exited with code ${code}.`, sessionId:task.sessionId });
+    },
+  };
+  running.set(task.id, null);
+  const child = win ? startThroughHelper(dataDir, job, events) : startAgy(installed.antigravity, job, events);
+  if (running.has(task.id)) running.set(task.id, child);
+}
 function run(task, session) {
   const { harness } = task;
+  if (harness === 'antigravity') return runAntigravity(task, session);
   const model = task.model && MODEL.test(task.model) ? ['--model', task.model] : [];
   const args = harness === 'claude'
     ? ['-p', '--output-format', 'json', ...model, ...(session ? ['--resume', session.nativeId] : []), ...(task.skipPermissions ? ['--dangerously-skip-permissions'] : ['--permission-mode', 'acceptEdits'])]
@@ -183,7 +214,7 @@ function run(task, session) {
   let child;
   try { child = launch(installed[harness], args, task.cwd); }
   catch (error) { Object.assign(task, { status:'failed', error:error.message, updatedAt:new Date().toISOString() }); saveTasks(); return; }
-  running.set(task.id, child);
+  running.set(task.id, { kill:() => killTree(child.pid) });
   let out = '', errText = '';
   child.stdout.on('data', d => {
     out += d;
@@ -197,7 +228,6 @@ function run(task, session) {
   child.stdin.end(task.agentPrompt || task.prompt);
   child.on('error', error => { errText += error.message; });
   child.on('close', code => {
-    running.delete(task.id);
     let output = '', sessionId = task.sessionId, failed = code !== 0;
     if (harness === 'claude') {
       const result = rows(out).reverse().find(x => x.type === 'result' || x.result !== undefined);
@@ -209,9 +239,7 @@ function run(task, session) {
         if ((x.type === 'item.completed' && item.type === 'agent_message') || item.type === 'agent_message') output = item.text || item.message || output;
       }
     }
-    Object.assign(task, { status:task.status === 'cancelling' ? 'cancelled' : failed ? 'failed' : 'completed', output:output.slice(-120000), error:failed ? (errText.trim() || output || `Exited with code ${code}.`).slice(-4000) : '', sessionId, updatedAt:new Date().toISOString() });
-    saveTasks(); sessions(true); exchanges.sync(id => tasks.find(t => t.id === id));
-    log(`task ${task.id} ${task.status}`);
+    finishTask(task, { failed, output, error:errText.trim() || output || `Exited with code ${code}.`, sessionId });
   });
 }
 async function createTask(input) {
@@ -226,10 +254,11 @@ async function createTask(input) {
     cwd = session.cwd && fs.existsSync(session.cwd) ? session.cwd : '';
     if (!cwd) return { status:409, value:{ error:`This session's folder (${session.cwd || 'unknown'}) is not on this device.` } };
   } else {
-    harness = HARNESSES.includes(input.harness) ? input.harness : HARNESSES.find(h => installed[h]);
+    harness = HARNESSES.includes(input.harness) ? input.harness : HARNESSES.find(ready);
     cwd = input.anyCwd && input.cwd && fs.existsSync(input.cwd) ? input.cwd : workspaceFor(prompt);
   }
-  if (!harness || !installed[harness]) return { status:409, value:{ error:`${label[harness] || 'No agent'} is not installed on ${os.hostname()}. Install Claude Code or Codex there first.` } };
+  if (!harness || !installed[harness]) return { status:409, value:{ error:`${label[harness] || 'No agent'} is not installed on ${os.hostname()}. Install Claude Code, Codex or Antigravity there first.` } };
+  if (!ready(harness)) return { status:409, value:{ error:`Antigravity cannot run on ${os.hostname()} right now. Sign in ${win ? 'to Windows there, and ' : ''}to agy (run it once in a terminal), then try again in a minute.` } };
   const task = { id:crypto.randomUUID(), prompt, agentPrompt:input.agentPrompt || prompt, title:titleFor(prompt), mode:'build', status:'running', harness, sessionId:session?.id || null, cwd, model:input.model || '', skipPermissions:Boolean(input.skipPermissions), delivery:'headless', routeReason:session ? 'Continues the session headless on this device.' : `New ${label[harness]} session, run headless on this device.`, output:'', error:'', createdAt:new Date().toISOString(), updatedAt:new Date().toISOString() };
   tasks.unshift(task); saveTasks();
   run(task, session);
@@ -240,7 +269,7 @@ async function createTask(input) {
 async function cancelTask(id) {
   const task = tasks.find(t => t.id === id), child = running.get(id);
   if (!task) return { status:404, value:{ error:'Task not found.' } };
-  if (child) { task.status = 'cancelling'; saveTasks(); killTree(child.pid); }
+  if (child) { task.status = 'cancelling'; saveTasks(); child.kill(); }
   return { status:200, value:{ task:publicTask(task) } };
 }
 
@@ -260,7 +289,7 @@ const mesh = createMesh({
   kind:'agent', store:meshStore(dataDir), label, shedCli, talkers:HARNESSES, exchanges,
   sessions, publicSession, sessionMessages, endSession, createTask, cancelTask, sendExchange, refreshQueuedTasks:() => {}, syncExchanges:() => exchanges.sync(id => tasks.find(t => t.id === id)), broadcast:() => {},
   task:id => tasks.find(t => t.id === id), publicTask, markTask:(id, patch) => { const t = tasks.find(x => x.id === id); if (t) { Object.assign(t, patch); saveTasks(); } },
-  readyHarnesses:() => HARNESSES.filter(h => installed[h]),
+  readyHarnesses:() => HARNESSES.filter(ready),
 });
 
 // --- The agent CLI on this device (bin/shed), on loopback only -----------------------------------------------------------

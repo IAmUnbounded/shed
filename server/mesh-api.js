@@ -13,7 +13,7 @@ import { refusal, depthFor, messagePrompt, describe, MAX_DEPTH, HOURLY_LIMIT } f
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // What a Windows (or Linux) device needs to run the Shed agent: only the mesh code, no npm packages.
-export const AGENT_FILES = ['package.json', 'server/mesh-agent.js', 'server/mesh-api.js', 'server/mesh.js', 'server/exchanges.js', 'server/remote.js', 'server/files.js', 'server/git.js', 'server/worktree-config.js', 'bin/shed', 'bin/install-windows.ps1'];
+export const AGENT_FILES = ['package.json', 'server/mesh-agent.js', 'server/agy.js', 'server/agy-helper.js', 'server/mesh-api.js', 'server/mesh.js', 'server/exchanges.js', 'server/remote.js', 'server/files.js', 'server/git.js', 'server/worktree-config.js', 'bin/shed', 'bin/install-windows.ps1'];
 const HARNESS_PREFIX = /^(claude|codex|gemini|pi|opencode|antigravity):/;
 const DEVICE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const err = (message, status = 400) => Object.assign(new Error(message), { status });

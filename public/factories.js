@@ -429,6 +429,14 @@ const otherDevices = () => (fState.mesh?.peers || []).filter(d => d.shed);
 const deviceOf = name => otherDevices().find(d => d.name === name);
 const harnessesOn = device => device ? (deviceOf(device)?.harnesses || []) : h.getAvailableHarnesses();
 const NEVER_ASKS = ['pi'];
+// People know Antigravity by its command, agy.
+const pickName = id => id === 'antigravity' ? 'Antigravity (agy)' : h.harnessNames[id] || id;
+// What an agent can run on its device. One this Mac has but that device lacks is shown greyed out, so nothing just goes missing.
+function harnessOptions(current, device) {
+  const ready = harnessesOn(device), here = h.getAvailableHarnesses();
+  return Object.keys(h.harnessNames).filter(id => ready.includes(id) || id === current || here.includes(id))
+    .map(id => option(id, `${pickName(id)}${ready.includes(id) ? '' : device ? ` (not ready on ${device})` : ' (not ready)'}`, current, !ready.includes(id) && id !== current)).join('');
+}
 const skipByDefault = harness => Boolean(h.getDefaultSkip()[harness]);
 
 function pickNodes(ctx) {
@@ -443,8 +451,8 @@ function deviceSelect(attrs, node) {
   return `<select ${attrs}>${option('', 'This Mac', current)}${others.map(d => option(d.name, d.name, current)).join('')}${current && !deviceOf(current) ? option(current, `${current} (offline)`, current) : ''}${others.length ? '' : option('-', 'No other device runs Shed right now', '', true)}</select>`;
 }
 function harnessSelect(attrs, node) {
-  const current = node.harness || 'auto', ready = harnessesOn(node.device);
-  return `<select ${attrs}>${option('auto', node.device ? 'Auto' : '✦ Laya picks', current)}${Object.keys(h.harnessNames).filter(id => ready.includes(id) || id === current).map(id => option(id, `${h.harnessNames[id]}${ready.includes(id) ? '' : ' (not ready)'}`, current)).join('')}</select>`;
+  const current = node.harness || 'auto';
+  return `<select ${attrs}>${option('auto', node.device ? 'Auto' : '✦ Laya picks', current)}${harnessOptions(current, node.device)}</select>`;
 }
 function modelSelect(attrs, node) {
   if (!node.harness || node.harness === 'auto') return `<select ${attrs} disabled title="Pick a harness to choose its model"><option>Picked automatically</option></select>`;
@@ -474,14 +482,13 @@ function setAllHtml(ctx) {
   const at = field => `data-pick="${field}" data-ctx="${ctx}" data-for="*"`;
   const mixed = value => value === null ? '<option value="*" selected disabled>Mixed</option>' : '';
   const device = shared(workers, n => n.device || ''), harness = shared(nodes, n => n.harness || 'auto'), model = shared(nodes, n => n.model || '');
-  const ready = h.getAvailableHarnesses();
   const canSkip = nodes.filter(n => !NEVER_ASKS.includes(n.harness) && !skipByDefault(n.harness));
   const allSkip = canSkip.every(n => n.skipPermissions);
   return `<div class="fac-team-row is-all">
     <div class="fac-team-who"><strong>Everyone</strong><small>Set all agents at once</small></div>
     <div class="fac-picks">
       <label class="fac-pick"><span>Device</span><select ${at('device')} aria-label="Device for all agents except the lead" title="Applies to everyone except the lead">${mixed(device)}${option('', 'This Mac', device)}${otherDevices().map(d => option(d.name, d.name, device)).join('')}</select></label>
-      <label class="fac-pick"><span>Harness</span><select ${at('harness')} aria-label="Harness for all agents">${mixed(harness)}${option('auto', '✦ Laya picks', harness)}${Object.keys(h.harnessNames).filter(id => ready.includes(id) || id === harness).map(id => option(id, h.harnessNames[id], harness)).join('')}</select></label>
+      <label class="fac-pick"><span>Harness</span><select ${at('harness')} aria-label="Harness for all agents">${mixed(harness)}${option('auto', '✦ Laya picks', harness)}${harnessOptions(harness, '')}</select></label>
       <label class="fac-pick"><span>Model</span>${harness && harness !== 'auto' ? `<select ${at('model')} aria-label="Model for all agents">${mixed(model)}${option('', 'Default', model)}${h.getModels(harness).map(m => option(m.id, m.label || m.id, model)).join('')}</select>` : '<select disabled aria-label="Model for all agents"><option>Pick one harness first</option></select>'}</label>
       <div class="fac-pick"><span>Permissions</span><label class="fac-skip ${allSkip ? 'is-on' : ''}" title="Starts every agent without approval prompts"><input type="checkbox" ${at('skipPermissions')} aria-label="Skip permissions for all agents" ${allSkip ? 'checked' : ''} ${canSkip.length ? '' : 'disabled'}> Skip all</label></div>
     </div>

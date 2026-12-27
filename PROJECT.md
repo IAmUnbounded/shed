@@ -8,7 +8,7 @@ Shows and continues agent sessions on this Mac and on other devices of the tailn
 Plain Node (ES modules, no build step, no framework). Three dependencies.
 - `server/index.js`: HTTP API, task planning and starting, factory runs
 - `server/factories.js`: factory blueprints, storage, prompts. `server/factory-remote.js`: factory agents on another device
-- `server/mesh.js`, `mesh-api.js`: devices over Tailscale (port 4380). `mesh-agent.js`: headless agent for Windows/Linux
+- `server/mesh.js`, `mesh-api.js`: devices over Tailscale (port 4380). `mesh-agent.js`: headless agent for Windows/Linux. `agy.js`, `agy-helper.js`: Antigravity there
 - `server/device-switch.js`: jobs that start a session on another device or move a conversation there (`/api/mesh/jobs`)
 - `server/terminal.js`: types into and reads Terminal.app
 - `public/`: `app.js`, `factories.js`, `devices.js`, `theme.css`
@@ -33,6 +33,7 @@ Plain Node (ES modules, no build step, no framework). Three dependencies.
 - Allow attachments when starting on or switching to another device.
 
 ## Gotchas
+- On Windows agy's sign-in sits in Credential Manager, which the Shed agent (a background task) and SSH cannot read. The scheduled task "Shed Antigravity helper" runs agy inside the signed-in Windows session instead. No helper or no sign-in: Antigravity is greyed out for that device.
 - Phone styles are the "Phone layout" block at the end of `public/theme.css` (700px and below). There a live run shows Chat, Squad, Storage or Activity one at a time (`fState.phoneChat`). Check changes at 320 to 430px.
 - Codex stops at "Hooks need review" when its hooks change, even with skip permissions. The agent looks stuck until someone answers in its Terminal window.
 - `~/harness-router-web` is the only real copy. Folders under `~/Shed Workspaces/branches` are git worktrees Shed makes per session; their `node_modules` is a symlink to the main one.

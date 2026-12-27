@@ -4,6 +4,9 @@ import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { execFile, spawnSync } from 'node:child_process';
 import { liveSessionStates } from './live.js';
+import { antigravityUserText } from './agy.js';
+
+export { antigravityUserText };
 
 let DatabaseSync = null;
 try { ({ DatabaseSync } = await import('node:sqlite')); } catch {}
@@ -204,12 +207,6 @@ function opencodeRecords(stdout) {
 // Antigravity stores session metadata in conversation_summaries.db and step transcripts in
 // brain/<conversation-id>/.system_generated/logs/transcript.jsonl under ~/.gemini/antigravity (Desktop App)
 // and ~/.gemini/antigravity-cli (CLI). Both are scanned and merged by conversation ID.
-export function antigravityUserText(raw) {
-  const text = String(raw || '');
-  const req = text.match(/<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/);
-  if (req) return req[1].trim();
-  return text.replace(/<(ADDITIONAL_METADATA|USER_SETTINGS_CHANGE|SYSTEM_MESSAGE|ACTIVE_DOCUMENT|USER_INFORMATION)>[\s\S]*?<\/\1>/g, '').trim();
-}
 function parseTimestamp(value, fallbackMs = Date.now()) {
   if (typeof value === 'number' && Number.isFinite(value) && value > 0) return new Date(value < 1e12 ? value * 1000 : value).toISOString();
   if (typeof value === 'string' && value.trim()) {
