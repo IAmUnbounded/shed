@@ -330,7 +330,7 @@ const browserFrame = (page: HTMLImageElement, favicon: HTMLImageElement) => {
 
 /** The captured Shed screens (public/teaser/*.png) and the tab icon, loaded by name. */
 export type Shots = Record<string, HTMLImageElement>;
-const PAGES: Record<Exclude<ScreenKind, 'chaos'>, string> = {home: 'd-home', web: 'd-web', talk: 'd-home-talk', compare: 'd-compare', compose: 'd-compose'};
+const PAGES: Record<Exclude<ScreenKind, 'chaos'>, string> = {home: 'd-home', web: 'd-web', talk: 'd-home-talk', compare: 'd-compare', factoryTeam: 'd-factory-team', factoryRun: 'd-factory-run', devices: 'd-devices', compose: 'd-compose'};
 
 /** Paints the laptop display for frame f: the terminals, then Shed open in a browser tab (the real captured pages). */
 export const paintScreen = (ctx: CanvasRenderingContext2D, f: number, mode: ScreenMode, shots: Shots) => {
@@ -646,9 +646,14 @@ export const paintPhone = (ctx: CanvasRenderingContext2D, f: number, shots: Shot
     if (f < T.voiceFrom) shot('p-voice-empty');
     else typing(ctx, f, shots['p-voice'], 'p-voice', tapOf('p-voice', 'text'), ramp(f, T.voiceFrom, T.voiceTo), '#e0835c');
     orbRings(ctx, f);
-  } else if (f < T.rapid) {
+  } else if (f < T.factories) {
     shot(f < T.shipped ? 'p-changes' : 'p-shipped');
     tapOn(ctx, f, T.shipTap, 'p-changes', 'ship');
+  } else if (f < T.switchDev) {
+    shot('p-home');
+  } else if (f < T.rapid) {
+    shot(f < T.switched ? 'p-switch' : 'p-switched');
+    tapOn(ctx, f, T.switchTap, 'p-switch', 'send');
   } else if (f < T.rapid3) shot('p-checkpoints');
   else if (f < T.rapid4) shot('p-files-preview');
   else shot('p-model');

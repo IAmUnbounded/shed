@@ -25,10 +25,12 @@ Plain Node (ES modules, no build step, no framework). Three dependencies.
 - An open conversation can switch device from its message box ("On mac" menu). Claude resumes with its full history; other harnesses start a new session that reads the old one. Not possible yet: attaching files when starting on or switching to another device, and switching between two devices that are both not this Mac when the project has to be copied.
 - Skip permissions is offered everywhere an agent is started.
 - Session-to-session talk (`↔ Talk to a session`, `shed sessions`, `shed ask`) supports open Claude, Codex, and Antigravity (`agy`) CLI sessions.
-- Branch `wip/launch-teaser-video` (local only) holds an unfinished launch teaser; its renders are in `video/out/shed-launch-teaser` (ignored by git).
+- Branch `shed/see-multiple-harness-router-folders-in` merged to `main`: security & bug audit complete across server, mesh, CLI, installers, frontend, phone layout, and service worker (all 164 tests passing incl. `test/security.test.js`; PII scrubbed).
+- Launch video (`ShedLaunch`, 16 features, ~65.4 s) merged to `main` under `video/`, rendered to `video/out/shed-launch-teaser/shed-launch.mp4` (ignored by git) and encoded for web at `site/shed-launch.mp4` + `site/launch-poster.jpg`; website (`site/index.html`, `site/build.mjs`) and `README.md` updated.
 - Not tried yet: Gemini `--yolo` and OpenCode `--auto` from Shed (neither was signed in on 2026-12-26).
 
 ## Next steps
+- Update the Windows laptop agent (`laptop-ssl6l0sr`) when idle to pick up the Windows/mesh audit fixes.
 - Try for real: switching a Codex conversation between devices, and copying a large project (only Claude with a tiny project was tested, on 2026-12-26).
 - Allow attachments when starting on or switching to another device.
 

@@ -7,10 +7,11 @@ export const demo = {
   state() {
     const now = Date.now();
     const ago = minutes => new Date(now - minutes * 60000).toISOString();
-    const s = (id, harness, title, project, liveState, minutes, extra = {}) => ({ id, nativeId:id.split(':')[1], harness, title, lastPrompt:title, cwd:`${HOME}/${project}`, currentModel:{ claude:'claude-opus-5-5', codex:'gpt-6-sol', gemini:'gemini-2.5-pro', opencode:'', pi:'' }[harness], permissions:'default', updatedAt:ago(minutes), source:'desktop', liveState, tty:liveState === 'history' ? '' : `/dev/ttys00${Math.floor(Math.random() * 9)}`, ...extra });
+    const s = (id, harness, title, project, liveState, minutes, extra = {}) => ({ id, nativeId:id.split(':')[1], harness, title, lastPrompt:title, cwd:`${HOME}/${project}`, currentModel:{ claude:'claude-opus-5-5', codex:'gpt-6-sol', gemini:'gemini-2.5-pro', opencode:'', pi:'', antigravity:'gemini-2.5-pro' }[harness], permissions:'default', updatedAt:ago(minutes), source:'desktop', liveState, tty:liveState === 'history' ? '' : `/dev/ttys00${Math.floor(Math.random() * 9)}`, ...extra });
     const sessions = [
       s('claude:web', 'claude', 'Make the checkout page load faster', 'web-app', 'working', 0),
       s('codex:api', 'codex', 'Add pagination to the orders API', 'orders-api', 'working', 1),
+      s('antigravity:ui', 'antigravity', 'Refine onboarding empty states', 'orbit-web', 'working', 0),
       s('claude:mobile', 'claude', 'Fix the flaky login test', 'mobile-app', 'asking', 0),
       s('claude:bakery', 'claude', 'Build a landing page for my bakery', 'bakery-site', 'open', 3),
       s('gemini:ops', 'gemini', 'Summarise today’s error logs', 'ops', 'open', 8),
@@ -22,8 +23,13 @@ export const demo = {
       s('codex:h5', 'codex', 'Migrate the users table to Postgres 17', 'orders-api', 'history', 7300),
       s('claude:h6', 'claude', 'Draft the launch blog post', 'blog', 'history', 9000),
     ];
+    const laptopSessions = [
+      { id:'claude:bakery', nativeId:'bakery', harness:'claude', title:'Build a landing page for my bakery', lastPrompt:'Build a landing page for my bakery', cwd:'C:\\Users\\maya\\code\\bakery-site', currentModel:'claude-opus-5-5', permissions:'skip', updatedAt:ago(0), source:'agent', liveState:'open', tty:'', canEnd:false },
+      { id:'antigravity:win', nativeId:'win', harness:'antigravity', title:'Verify Windows PowerShell installer', lastPrompt:'Verify Windows PowerShell installer', cwd:'C:\\Users\\maya\\code\\pulse-api', currentModel:'gemini-2.5-pro', permissions:'skip', updatedAt:ago(2), source:'agent', liveState:'working', tty:'', canEnd:true },
+      { id:'codex:perf', nativeId:'perf', harness:'codex', title:'Profile SQLite cold-start on Windows', lastPrompt:'Profile SQLite cold-start on Windows', cwd:'C:\\Users\\maya\\code\\pulse-api', currentModel:'gpt-6-sol', permissions:'default', updatedAt:ago(34), source:'agent', liveState:'history', tty:'', canEnd:false },
+    ];
     const exchanges = [
-      { id:'ex2', from:'opencode:docs', to:'codex:api', kind:'ask', status:'waiting', message:'What are the query parameters for GET /orders now?', reply:'', error:'', createdAt:ago(0.4), answeredAt:null, taskId:'tx2' },
+      { id:'ex2', from:'antigravity:ui', to:'codex:api', kind:'ask', status:'waiting', message:'Does GET /orders return a cursor on empty pages?', reply:'', error:'', createdAt:ago(0.4), answeredAt:null, taskId:'tx2' },
       { id:'ex1', from:'claude:web', to:'codex:api', kind:'ask', status:'answered', message:'Which port does the orders API listen on, and does it need an auth header?', reply:'Port 4378. Every request needs the X-Shop-Key header. I added it to the README.', error:'', createdAt:ago(2), answeredAt:ago(1.5), taskId:'tx1' },
       { id:'ex0', from:'claude:web', to:'codex:api', kind:'intro', status:'answered', message:'Agree on the checkout API shape before you change the client.', reply:'', error:'', createdAt:ago(6), answeredAt:ago(5), taskId:'tx0' },
     ];
@@ -43,7 +49,40 @@ export const demo = {
           diff:{ filesCount:12, additions:98, deletions:64, files:[{ status:'M', path:'tailwind.config.js' }, { status:'M', path:'src/components/Card.tsx' }, { status:'M', path:'src/components/Tooltip.tsx' }] } },
       ],
     }];
-    return { now, ago, sessions, exchanges, tasks, comparisons, approved:false, sent:null, uploads:0, extra:{}, shipped:false };
+    const releaseFactory = {
+      id:'fac-release', name:'Release Squad', description:'Lead coordinates API, UI, and QA agents across your Mac and Windows laptop.',
+      defaultCwd:`${HOME}/pulse-api`, ownBranch:true, storageCount:3, runCount:4, activeRuns:1,
+      nodes:[
+        { id:'n-lead', name:'Lead', role:'Orchestrator', device:'', harness:'claude', model:'opus', isOrchestrator:true, skipPermissions:false, instructions:'Break down the release, delegate to workers, and verify results.', x:340, y:36 },
+        { id:'n-api', name:'API Dev', role:'Backend', device:'', harness:'codex', model:'gpt-6-sol', isOrchestrator:false, skipPermissions:true, instructions:'Implement endpoints and unit tests in pulse-api.', x:80, y:210 },
+        { id:'n-ui', name:'UI Dev', role:'Frontend', device:'laptop', harness:'antigravity', model:'', isOrchestrator:false, skipPermissions:true, instructions:'Polish screens and verify Windows rendering.', x:340, y:210 },
+        { id:'n-qa', name:'Reviewer', role:'QA', device:'laptop', harness:'claude', model:'sonnet', isOrchestrator:false, skipPermissions:true, instructions:'Audit diffs, run checks, and write RELEASE_NOTES.md.', x:600, y:210 },
+      ],
+      edges:[
+        { id:'e1', from:'n-lead', to:'n-api', label:'endpoints' },
+        { id:'e2', from:'n-lead', to:'n-ui', label:'UI pass' },
+        { id:'e3', from:'n-lead', to:'n-qa', label:'audit' },
+      ],
+    };
+    const releaseRun = {
+      id:'run-release-1', factoryId:'fac-release', factoryName:'Release Squad', title:'Ship v2.4 release notes and Windows check', prompt:'Ship v2.4 release notes and verify Windows build',
+      cwd:`${HOME}/pulse-api`, project:`${HOME}/pulse-api`, branch:'shed/release-v24', status:'running', orchestratorNodeId:'n-lead',
+      activeDelegations:2, totalDelegations:3, latestActivity:'UI Dev (laptop): Verified Windows installer & wrote UI_CHECK.md.',
+      createdAt:ago(18), updatedAt:ago(0.3), storageDir:`${HOME}/.shed/factories/fac-release/shared`, runStorageDir:`${HOME}/.shed/factories/fac-release/runs/run-release-1`,
+      nodes:releaseFactory.nodes, edges:releaseFactory.edges,
+      agents:[
+        { nodeId:'n-lead', name:'Lead', role:'Orchestrator', harness:'claude', model:'opus', device:'', skipPermissions:false, isOrchestrator:true, status:'running', liveState:'working', sessionId:'claude:web', delegationCount:3, updatedAt:ago(0.3) },
+        { nodeId:'n-api', name:'API Dev', role:'Backend', harness:'codex', model:'gpt-6-sol', device:'', skipPermissions:true, isOrchestrator:false, status:'completed', liveState:'open', sessionId:'codex:api', delegationCount:1, output:'Added rate-limit headers and passed 48 API tests.', updatedAt:ago(4) },
+        { nodeId:'n-ui', name:'UI Dev', role:'Frontend', harness:'antigravity', model:'', device:'laptop', skipPermissions:true, isOrchestrator:false, status:'running', liveState:'working', remoteSessionId:'antigravity:win', delegationCount:1, output:'Checking Windows installer flow…', updatedAt:ago(0.5) },
+        { nodeId:'n-qa', name:'Reviewer', role:'QA', harness:'claude', model:'sonnet', device:'laptop', skipPermissions:true, isOrchestrator:false, status:'standby', liveState:'standby', delegationCount:1, output:'Waiting for UI check to finish.', updatedAt:ago(6) },
+      ],
+      delegations:[
+        { id:'d1', fromNodeId:'n-lead', fromName:'Lead', toNodeId:'n-api', toName:'API Dev', message:'Add rate-limit headers and confirm tests pass.', reply:'Done — 48/48 tests green.', status:'completed', createdAt:ago(14) },
+        { id:'d2', fromNodeId:'n-lead', fromName:'Lead', toNodeId:'n-ui', toName:'UI Dev', message:'Verify the Windows installer and save UI_CHECK.md.', reply:'', status:'running', createdAt:ago(5) },
+      ],
+      logs:[{ id:'l1', at:ago(18), fromNodeId:'n-lead', fromName:'Lead', text:'Started Release Squad across mac and laptop.' }],
+    };
+    return { now, ago, sessions, laptopSessions, exchanges, tasks, comparisons, releaseFactory, releaseRun, approved:false, sent:null, uploads:0, extra:{}, shipped:false };
   },
 
   messages(state, id) {
@@ -171,17 +210,44 @@ export const demo = {
     if (p === '/api/events') return 'events';
     if (p === '/api/bootstrap') return ok({
       me:demo.respond(state, 'GET', '/api/me').body, sessions:state.sessions, sessionsV:'demo', tasks:state.tasks, exchanges:state.exchanges, tasksV:'demo',
-      comparisons:state.comparisons, harnesses:demo.respond(state, 'GET', '/api/harness-health').body.harnesses, models,
+      comparisons:state.comparisons, factoryRuns:[state.releaseRun], harnesses:demo.respond(state, 'GET', '/api/harness-health').body.harnesses, models,
     });
+    if (p === '/api/factories') return ok({ factories:[state.releaseFactory], presets:[{ key:'lead', role:'Orchestrator', name:'Lead', isOrchestrator:true, defaultHarness:'claude' }, { key:'backend', role:'Backend', name:'API Dev', defaultHarness:'codex' }, { key:'frontend', role:'Frontend', name:'UI Dev', defaultHarness:'antigravity' }, { key:'qa', role:'QA', name:'Reviewer', defaultHarness:'claude' }], templates:[] });
+    if (p === '/api/factories/fac-release/storage') return ok({ dir:'~/.shed/factories/fac-release/shared', files:[{ path:'PLAN.md', size:2400, editable:true }, { path:'API_SPEC.md', size:5800, editable:true }, { path:'RELEASE_NOTES.md', size:1900, editable:true }] });
+    if (p === '/api/factory-runs') return ok({ runs:[state.releaseRun], v:'demo' });
+    if (p === '/api/factory-runs/run-release-1') return ok({
+      run:state.releaseRun,
+      orchestrator:{ messages:[
+        { role:'user', text:'Ship v2.4 release notes and verify the Windows installer.', at:state.ago(18) },
+        { role:'assistant', text:'On it. I split the work across **mac** and **laptop**:\n\n- **API Dev** (Codex · mac): added rate-limit headers — 48/48 tests green.\n- **UI Dev** (Antigravity · laptop): verifying the Windows installer now.\n- **Reviewer** (Claude · laptop): on standby to audit diffs and draft `RELEASE_NOTES.md`.', at:state.ago(3) },
+      ], task:null },
+      storage:{ run:{ dir:'~/.shed/factories/fac-release/runs/run-release-1', files:[{ path:'UI_CHECK.md', size:1420, editable:true }] }, shared:{ dir:'~/.shed/factories/fac-release/shared', files:[{ path:'PLAN.md', size:2400, editable:true }, { path:'API_SPEC.md', size:5800, editable:true }, { path:'RELEASE_NOTES.md', size:1900, editable:true }] } },
+      v:'demo',
+    });
+    if (p === '/api/mesh') return ok({
+      tailscale:{ running:true, detail:'' },
+      self:{ name:'mac', hostName:'mac', os:'macOS', enabled:true, listening:'100.64.0.10:4380', harnesses:['codex', 'claude', 'gemini', 'pi', 'opencode', 'antigravity'], live:7, home:'/Users/maya', kind:'full', installCommand:'irm http://100.64.0.10:4380/mesh/v1/install.ps1 | iex' },
+      peers:[{ name:'laptop', hostName:'laptop', os:'windows', ip:'100.64.0.20', online:true, sameOwner:true, tagged:false, trusted:false, shed:true, kind:'agent', harnesses:['claude', 'codex', 'antigravity'], live:2, home:'C:\\Users\\maya' }],
+      pipes:[{ id:'p1', source:'~/Desktop/To laptop', target:{ device:'laptop', path:'~/Shed Inbox' }, mode:'copy', every:30, enabled:true, sent:14, lastSentAt:state.ago(8), createdBy:'you' }],
+    });
+    if (p === '/api/mesh/d/laptop/sessions') return ok({ sessions:state.laptopSessions });
+    if (p === '/api/mesh/d/mac/sessions') return ok({ sessions:state.sessions.slice(0, 8) });
+    if (p.startsWith('/api/mesh/d/laptop/sessions/')) return ok({
+      session:state.laptopSessions[0],
+      messages:[...demo.baseMessages(state, 'claude:bakery'), { role:'assistant', text:'Continued on **laptop** with full history. Project files are ready in `C:\\Users\\maya\\code\\bakery-site`.', at:state.ago(0.2) }],
+    });
+    if (p === '/api/default-skip') return ok({ prefs:{} });
+    if (p === '/api/branches') return ok({ ownBranch:true });
+    if (p === '/api/autoroute') return ok({ prefs:{ off:[] } });
     if (p === '/api/comparisons') return ok({ comparisons:state.comparisons, v:'demo' });
     if (p.startsWith('/api/comparisons/')) return ok({ comparison:state.comparisons.find(c => c.id === decodeURIComponent(p.split('/')[3])) || state.comparisons[0] });
-    if (p === '/api/remote') return ok({ config:{ mode:'auto' }, status:{ mode:'cloudflare-quick', state:'running', url:'https://quiet-river-tunnel.trycloudflare.com', permanent:false, detail:'' }, capabilities:{ cloudflared:true, tailscale:{ installed:false } }, lanUrl:'', canChange:true });
-    if (p === '/api/me') return ok({ ok:true, local:false, lanEnabled:false, pendingDevices:[], phoneConnectedAt:state.ago(60 * 24 * 10), available:{ codex:true, claude:true, gemini:true, pi:true, opencode:true }, laya:{ ready:true, state:'ready', model:'laya', error:'' }, hostname:'Mayas-MacBook-Pro', phoneUrl:'', remoteUrl:'https://quiet-river-tunnel.trycloudflare.com' });
+    if (p === '/api/remote') return ok({ config:{ mode:'auto' }, status:{ mode:'tailscale', state:'connected', url:'https://mac.tail1.ts.net', permanent:true, detail:'' }, capabilities:{ cloudflared:true, tailscale:{ running:true, url:'https://mac.tail1.ts.net', installed:true } }, lanUrl:'', canChange:true });
+    if (p === '/api/me') return ok({ ok:true, local:false, device:'mac', lanEnabled:false, pendingDevices:[], phoneConnectedAt:state.ago(60 * 24 * 10), available:{ codex:true, claude:true, gemini:true, pi:true, opencode:true, antigravity:true }, laya:{ ready:true, state:'ready', model:'laya', error:'' }, hostname:'Mayas-MacBook-Pro', phoneUrl:'', remoteUrl:'https://mac.tail1.ts.net' });
     if (p === '/api/auth/status') return ok({ passwordConfigured:true, canSetup:false });
-    if (p === '/api/harness-health') return ok({ harnesses:Object.fromEntries(['codex', 'claude', 'gemini', 'pi', 'opencode'].map(h => [h, { installed:true, state:'ready', detail:'Ready', checkedAt:new Date().toISOString() }])) });
+    if (p === '/api/harness-health') return ok({ harnesses:Object.fromEntries(['codex', 'claude', 'gemini', 'pi', 'opencode', 'antigravity'].map(h => [h, { installed:true, state:'ready', detail:'Ready', checkedAt:new Date().toISOString() }])) });
     if (p === '/api/models') return ok(models);
     if (p === '/api/settings') return ok({ laya:{ ready:true, state:'ready', model:'laya', error:'' }, local:false });
-    if (p === '/api/connect') return ok({ url:'https://quiet-river-tunnel.trycloudflare.com', link:'https://quiet-river-tunnel.trycloudflare.com', secure:true, qr:'' });
+    if (p === '/api/connect') return ok({ url:'https://quiet-river-tunnel.trycloudflare.com', link:'https://quiet-river-tunnel.trycloudflare.com', secure:true, qr:'', phoneConnectedAt:state.ago(60 * 24 * 10) });
     if (p === '/api/devices') return ok({ devices:[{ id:'d1', name:'iPhone · Safari', status:'approved', createdAt:state.ago(14400), lastSeenAt:state.ago(0), lastIp:'—', local:false, current:true }, { id:'d2', name:'This Mac · Chrome', status:'approved', createdAt:state.ago(20000), lastSeenAt:state.ago(30), lastIp:'—', local:true, current:false }] });
     if (p === '/api/pro') return ok({ active:false, domain:'shed.link', canChange:false });
     if (p === '/api/push') return ok({ publicKey:'BEPuJejDfeI48lzHBEeaHUiP73kyGxJMIm4XDSa9hl99a88oVanhF3hJGHMceaON0K435na3SvRsj8QyEEOIYhg', subscribed:true, devices:1, prefs:{ finished:true, asking:true } });

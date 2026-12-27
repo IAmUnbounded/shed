@@ -1,4 +1,4 @@
-// Timing, camera shots and character states for the Shed launch film (a 55-second, music-only teaser in the
+// Timing, camera shots and character states for the Shed launch film (a 65-second, music-only teaser in the
 // style of a 3D product reveal: a laptop on a dark desk, a voxel mascot, real screens, a run through every feature,
 // a pixel logo at the end).
 // Everything is a pure function of the frame, so any frame renders the same on its own.
@@ -7,7 +7,7 @@ export type V3 = [number, number, number];
 
 // The music runs at 114.29 bpm: one beat is 15.75 frames and one bar (four beats) is 63 frames = 2.1 s,
 // so cuts and hits land on beats. The drop is bar 5 (frame 315 = 10.5 s); from bar 10 (frame 630) each bar or two
-// shows one feature; the logo is bar 24 (frame 1512 = 50.4 s). scripts/launch-music.py uses the same frames.
+// shows one feature; the logo is bar 29 (frame 1827 = 60.9 s). scripts/launch-music.py uses the same frames.
 export const BEAT = 15.75;
 export const T = {
   whip: 112, s2: 132, land: 158, s3: 221, drop: 315, s5: 378, swap: 394, hop1: 410, s6: 441,
@@ -22,14 +22,17 @@ export const T = {
   talk: 1008,
   review: 1071, shipTap: 1140, shipped: 1146,
   compare: 1197,
-  rapid: 1260, rapid2: 1292, rapid3: 1323, rapid4: 1355,
-  s9: 1386, turn: 1396, happy: 1410, hop2: 1420,
-  logo: 1512, end: 1647,
+  factories: 1260, factoriesRun: 1323,
+  mesh: 1386,
+  switchDev: 1449, switchTap: 1498, switched: 1504,
+  rapid: 1575, rapid2: 1607, rapid3: 1638, rapid4: 1670,
+  s9: 1701, turn: 1711, happy: 1725, hop2: 1735,
+  logo: 1827, end: 1962,
 };
 
 /** The numbered feature captions: [first frame, last frame, text]. */
 export const CAPTIONS: [number, number, string][] = [
-  [T.s6 + 8, T.s7, 'Every coding agent on your Mac, in one tab'],
+  [T.s6 + 8, T.s7, 'Every coding agent in one tab'],
   [T.s7 + 10, T.share, 'Approve from your phone'],
   [T.share + 6, T.devices, 'Share from any app to start a session'],
   [T.devices + 6, T.start, 'One session, on every device'],
@@ -37,11 +40,14 @@ export const CAPTIONS: [number, number, string][] = [
   [T.voice + 6, T.talk, 'Talk to it, hands-free'],
   [T.talk + 6, T.review, 'Agents ask each other for help'],
   [T.review + 6, T.compare, 'Review the diff, ship the PR'],
-  [T.compare + 6, T.rapid, 'Race agents side by side'],
+  [T.compare + 6, T.factories, 'Race agents side by side'],
+  [T.factories + 6, T.mesh, 'Software Factories across devices'],
+  [T.mesh + 6, T.switchDev, 'Every machine on your tailnet'],
+  [T.switchDev + 6, T.rapid, 'Switch device mid-conversation'],
   [T.rapid + 3, T.rapid2, 'Checkpoints and rewind'],
   [T.rapid2 + 3, T.rapid3, 'Plan first, then build'],
   [T.rapid3 + 3, T.rapid4, 'Files and previews'],
-  [T.rapid4 + 3, T.s9, 'Any agent, any model'],
+  [T.rapid4 + 3, T.s9, 'Any agent, any model, skip prompts'],
 ];
 
 export const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
@@ -157,7 +163,11 @@ export const camAt = (f: number): Cam => {
     const look = phonePoint(0.5, v);
     return {pos: add3(add3(look, onPhoneAxes([0, 0.2, 0.11])), handheld(f, 0.5)), look, fov: 28, focus: look, range: 0.05, bokeh: 4};
   }
-  if (f < T.rapid) return screenShot(f, T.compare, T.rapid, [0.5, 0.56], [0.8, 0.58], [0.04, 0.045, 0.2]);
+  if (f < T.factories) return screenShot(f, T.compare, T.factories, [0.5, 0.56], [0.8, 0.58], [0.04, 0.045, 0.2]);
+  if (f < T.factoriesRun) return screenShot(f, T.factories, T.factoriesRun, [0.52, 0.43], [0.64, 0.45], [0.01, 0.045, 0.245]);
+  if (f < T.mesh) return screenShot(f, T.factoriesRun, T.mesh, [0.4, 0.46], [0.7, 0.48], [-0.01, 0.045, 0.22]);
+  if (f < T.switchDev) return screenShot(f, T.mesh, T.switchDev, [0.36, 0.5], [0.58, 0.52], [0.01, 0.04, 0.23]);
+  if (f < T.rapid) return phoneShot(f, T.switchDev, T.rapid, [0.5, 0.72], [0.5, 0.58], [0, 0.21, 0.115], [0, 0.195, 0.105]);
   if (f < T.rapid2) return phoneShot(f, T.rapid, T.rapid2, [0.5, 0.52], [0.5, 0.56], [0, 0.2, 0.11], [0, 0.19, 0.1]);
   if (f < T.rapid3) return screenShot(f, T.rapid2, T.rapid3, [0.33, 0.56], [0.38, 0.6], [0.05, 0.05, 0.17]);
   if (f < T.rapid4) return phoneShot(f, T.rapid3, T.rapid4, [0.5, 0.42], [0.5, 0.46], [0, 0.2, 0.11], [0, 0.19, 0.1]);
@@ -240,7 +250,7 @@ export const mascotAt = (f: number): Mascot => {
 };
 
 // ---------- what the screens show ----------
-export type ScreenKind = 'chaos' | 'home' | 'web' | 'talk' | 'compare' | 'compose';
+export type ScreenKind = 'chaos' | 'home' | 'web' | 'talk' | 'compare' | 'factoryTeam' | 'factoryRun' | 'devices' | 'compose';
 export type ScreenMode = {kind: ScreenKind; swap: number; sent: number};
 /** What the laptop shows: the terminals, then Shed's pages in a browser tab, following the feature run. */
 export const screenAt = (f: number): ScreenMode => {
@@ -249,7 +259,10 @@ export const screenAt = (f: number): ScreenMode => {
   if (f < T.devices) return m('home', ramp(f, T.swap, T.swap + 12));
   if (f < T.talk) return m('web', 1, ramp(f, T.macSent, T.macSent + 4));
   if (f < T.compare) return m('talk');
-  if (f < T.rapid2) return m('compare');
+  if (f < T.factories) return m('compare');
+  if (f < T.factoriesRun) return m('factoryTeam');
+  if (f < T.mesh) return m('factoryRun');
+  if (f < T.rapid2) return m('devices');
   if (f < T.s9) return m('compose');
   return m('home');
 };

@@ -7,11 +7,11 @@ import {LaunchScene, Shots} from './teaser/scene';
 import {CAPTIONS, T, ramp, smooth} from './teaser/timeline';
 import SHOTS from '../public/teaser/shots.json';
 
-// "Meet Shed": a 55-second, music-only launch teaser. A laptop on a dark desk shows a wall of agent terminals,
+// "Meet Shed": a 65-second, music-only launch teaser. A laptop on a dark desk shows a wall of agent terminals,
 // one of them stuck on a question nobody has seen; the voxel Shed mascot drops in, its eyes switch on at the
 // beat drop, the screen becomes Shed in a browser tab, the phone on the desk lights up and you tap Yes. Then a run
 // through every feature, one or two bars each, numbered on screen. Ends on the pixel logo.
-// Landscape 1920x1080, 30 fps. Music: public/audio/shed-launch.wav (made by video/scripts/launch-music.py).
+// Landscape 1920x1080, 30 fps. Music: public/audio/shed-launch.mp3 (made by video/scripts/launch-music.py + ffmpeg).
 export const LAUNCH_FRAMES = T.end;
 
 const FONTS: [string, string][] = [
@@ -78,8 +78,8 @@ const LogoCard: React.FC = () => {
       </AbsoluteFill>
       <AbsoluteFill style={{alignItems: 'center', justifyContent: 'center', opacity: fadeOut}}>
         <div style={{marginTop: 470, textAlign: 'center', opacity: smooth(ramp(f, 40, 56)), transform: `translateY(${(1 - smooth(ramp(f, 40, 58))) * 14}px)`}}>
-          <div style={{fontFamily: F.display, fontWeight: 500, fontSize: 46, color: '#e9e1d2'}}>Every coding agent on your Mac, from anywhere.</div>
-          <div style={{fontFamily: F.pixel, fontSize: 24, color: C.mint, letterSpacing: '0.14em', marginTop: 22, opacity: smooth(ramp(f, 52, 64))}}>FREE · OPEN SOURCE · MACOS</div>
+          <div style={{fontFamily: F.display, fontWeight: 500, fontSize: 46, color: '#e9e1d2'}}>Every coding agent across your machines, from anywhere.</div>
+          <div style={{fontFamily: F.pixel, fontSize: 24, color: C.mint, letterSpacing: '0.14em', marginTop: 22, opacity: smooth(ramp(f, 52, 64))}}>FREE · OPEN SOURCE · MAC · WINDOWS · LINUX</div>
         </div>
       </AbsoluteFill>
       <AbsoluteFill style={{background: 'radial-gradient(ellipse at center, rgba(0,0,0,0) 45%, rgba(0,0,0,0.7) 100%)'}} />
@@ -136,7 +136,7 @@ export const ShedLaunch: React.FC<{fx?: string}> = ({fx}) => {
       </Sequence>
       <Captions />
       <FadeIn />
-      <Audio src={staticFile('audio/shed-launch.wav')} />
+      <Audio src={staticFile('audio/shed-launch.mp3')} />
     </AbsoluteFill>
   );
 };

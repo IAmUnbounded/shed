@@ -3,6 +3,7 @@ import { demo } from './demo-data.mjs';
 
 // Laya stays out of this video: its name is hidden or reworded on every page as it renders.
 export const NO_LAYA = () => {
+  try { localStorage.setItem('shed-notify-dismissed', '1'); } catch {}
   const clean = () => {
     if (!document.body) return;
     document.querySelectorAll('.brand small, #router-status, .settings-card').forEach(el => { el.style.display = 'none'; });

@@ -12,7 +12,7 @@ const site = process.env.SITE_URL || (process.env.VERCEL_PROJECT_PRODUCTION_URL 
 
 const headEnd = page.indexOf('</style>') + '</style>'.length;
 const head = page.slice(0, headEnd), body = page.slice(headEnd);
-const description = 'Shed connects your phone to the Claude Code, Codex, Gemini, OpenCode, Pi and Antigravity sessions on your Mac. Send a message from anywhere; it runs in a real Terminal window you can watch and approve. Powered by Laya.';
+const description = 'Shed connects your phone to Claude Code, Codex, Gemini, OpenCode, Pi and Antigravity across your Mac, Windows and Linux machines over Tailscale — with Software Factories, device switching, checkpoints and voice mode. Powered by Laya.';
 
 const html = `<!doctype html>
 <html lang="en">
@@ -25,8 +25,8 @@ const html = `<!doctype html>
 <meta property="og:type" content="website">
 <meta property="og:title" content="Shed: your coding agents, in your pocket">
 <meta property="og:description" content="${description}">
-<meta property="og:image" content="${site}/tour-poster.jpg">
-<meta property="og:video" content="${site}/shed-tour.mp4">
+<meta property="og:image" content="${site}/launch-poster.jpg">
+<meta property="og:video" content="${site}/shed-launch.mp4">
 <meta name="twitter:card" content="summary_large_image">
 ${head}
 </head>
@@ -39,5 +39,5 @@ ${body}
 fs.rmSync(out, { recursive:true, force:true });
 fs.mkdirSync(out, { recursive:true });
 fs.writeFileSync(path.join(out, 'index.html'), html);
-for (const file of ['shed-tour.mp4', 'tour-poster.jpg', 'logo.svg', 'install.sh']) fs.copyFileSync(path.join(here, file), path.join(out, file));
+for (const file of ['shed-launch.mp4', 'launch-poster.jpg', 'shed-tour.mp4', 'tour-poster.jpg', 'logo.svg', 'install.sh']) fs.copyFileSync(path.join(here, file), path.join(out, file));
 console.log(`Built ${out} for ${site || 'local preview'}`);

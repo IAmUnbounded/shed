@@ -244,15 +244,15 @@ footer a { color: var(--cream); }
 <main id="top">
   <div class="wrap hero">
     <div>
-      <div class="pixel">Free &amp; open source · Runs on your Mac</div>
+      <div class="pixel">Free &amp; open source · Mac · Windows · Linux</div>
       <h1>Your coding agents, <em>in your pocket.</em></h1>
-      <p class="lede">Shed connects your phone to the Claude Code, Codex, Gemini, OpenCode, Pi and Antigravity sessions on your Mac. Send a message from anywhere. It runs in a real Terminal window on the Mac, where you can watch it work and approve its next step.</p>
+      <p class="lede">Shed connects your phone to the Claude Code, Codex, Gemini, OpenCode, Pi and Antigravity sessions on your Mac and across your Windows &amp; Linux machines over Tailscale — plus reusable Software Factories. Send a message from anywhere, watch it work, and approve its next step.</p>
       <div class="install" id="install">
         <div class="install-box"><code data-install>curl -fsSL https://shed-sigma.vercel.app/install.sh | sh</code><button class="copy" type="button" data-copy>Copy</button></div>
         <small>macOS · installs to <code>~/.shed</code> · MIT licensed · <a href="https://github.com/IAmUnbounded/shed">Read the script and source on GitHub</a></small>
       </div>
       <div class="hero-actions">
-        <a class="btn" href="#tour">Watch the 80-second tour ↓</a>
+        <a class="btn" href="#tour">Watch the launch film ↓</a>
         <a class="btn" href="https://github.com/IAmUnbounded/shed">★ Star on GitHub</a>
       </div>
       <div class="harness-row" aria-label="Supported harnesses"><span>Claude Code</span><span>Codex</span><span>Gemini</span><span>OpenCode</span><span>Pi</span><span>Antigravity</span></div>
@@ -260,9 +260,9 @@ footer a { color: var(--cream); }
 
     <div class="scene" aria-label="A phone sends a message to an agent running in a Mac terminal">
       <div class="terminal" aria-hidden="true">
-        <div class="terminal-bar"><i></i><i></i><i></i><span>ttys003 · ~/harness-router-web</span></div>
+        <div class="terminal-bar"><i></i><i></i><i></i><span>ttys003 · ~/code/pulse-api</span></div>
 <pre><span class="t-dim">▗ ▗   ▖ ▖  Claude Code
- ▘▘   ▝▝   Opus · ~/harness-router-web</span>
+ ▘▘   ▝▝   Opus · ~/code/pulse-api</span>
 
 <span class="t-you">❯ Fix the flaky login test</span>
 
@@ -280,8 +280,8 @@ footer a { color: var(--cream); }
       </svg>
       <div class="phone" aria-hidden="true">
         <div class="phone-top"><span>9:41</span><span>Shed</span></div>
-        <div class="phone-card"><div class="stage"><svg class="sprite asking" data-sprite="claude" data-mood="asking" viewBox="0 0 24 20" width="62" height="52"></svg></div><b>harness-router-web</b><small class="ask">● Needs your OK</small></div>
-        <div class="phone-card"><div class="stage"><svg class="sprite working" data-sprite="codex" data-mood="working" viewBox="0 0 24 20" width="62" height="52"></svg></div><b>make-company</b><small>● Typing away</small></div>
+        <div class="phone-card"><div class="stage"><svg class="sprite asking" data-sprite="claude" data-mood="asking" viewBox="0 0 24 20" width="62" height="52"></svg></div><b>pulse-api</b><small class="ask">● Needs your OK</small></div>
+        <div class="phone-card"><div class="stage"><svg class="sprite working" data-sprite="codex" data-mood="working" viewBox="0 0 24 20" width="62" height="52"></svg></div><b>orbit-web</b><small>● Typing away</small></div>
         <div class="phone-bar"><span>Fix the flaky login test</span><i>↑</i></div>
       </div>
     </div>
@@ -298,10 +298,11 @@ footer a { color: var(--cream); }
 
   <section id="tour">
     <div class="wrap">
-      <div class="section-head"><div class="pixel">The tour</div><h2>What Shed is, in 80 seconds.</h2></div>
+      <div class="section-head"><div class="pixel">Launch film</div><h2>Meet Shed, in 65 seconds.</h2></div>
       <div class="tour-frame" id="tour-frame">
-        <video id="tour-video" src="shed-tour.mp4" poster="tour-poster.jpg" controls playsinline preload="metadata" aria-label="An 80-second tour of Shed"></video>
+        <video id="tour-video" src="shed-launch.mp4" poster="launch-poster.jpg" controls playsinline preload="metadata" aria-label="Meet Shed: 65-second launch film"></video>
       </div>
+      <p class="lede" style="margin-top:16px;font-size:14px">Prefer a narrated walkthrough? <a href="shed-tour.mp4">Watch the 80-second guided tour (MP4) ↗</a></p>
     </div>
   </section>
 
@@ -332,12 +333,15 @@ footer a { color: var(--cream); }
     <div class="wrap">
       <div class="section-head"><div class="pixel">What you get</div><h2>Built for agents that run for hours.</h2></div>
       <div class="features">
-        <div class="feature"><h3>The same terminal, not a copy</h3><p>Follow-ups are typed into the Terminal tab that holds the session, so you see the exact screen when you get back to your Mac.</p></div>
-        <div class="feature"><h3>Local routing with Laya</h3><p>An open-source decision model on your Mac picks the harness and model. It must be at least <code>60%</code> sure before it moves a conversation to a different agent.</p></div>
-        <div class="feature"><h3>Approve from your phone</h3><p>Stop, switch permission mode, or answer a prompt with one tap. With normal permissions, nothing runs without your OK.</p></div>
-        <div class="feature"><h3>Replies survive restarts</h3><p>Claude and Codex run in Terminal windows, and Shed tracks their transcripts. A restart of Shed never cuts a reply short.</p></div>
-        <div class="feature"><h3>Types only into the agent</h3><p>Shed checks that the agent is still the foreground program before it types and again before it presses Return. A message never runs as a shell command.</p></div>
-        <div class="feature"><h3>Yours, on your Mac</h3><p>A password-protected link through your own tunnel. Sessions, transcripts and routing stay on your Mac; only the agents talk to their model providers.</p></div>
+        <div class="feature"><h3>The same terminal, not a copy</h3><p>Claude Code, Codex, and Antigravity run in real Terminal windows, so follow-ups land in the exact tab you see when you get back to your Mac.</p></div>
+        <div class="feature"><h3>Software Factories</h3><p>Build reusable multi-agent teams with a device, harness, model, and permission setting per agent, plus shared storage and a lead you direct from anywhere.</p></div>
+        <div class="feature"><h3>Every machine on your tailnet</h3><p>Connect Macs plus headless Windows and Linux PCs over Tailscale. Sync folders automatically with pipes, or switch an open conversation to another device mid-thread.</p></div>
+        <div class="feature"><h3>Approve or skip from your phone</h3><p>Tap 1, 2, or 3 to answer prompts, queue follow-ups, steer mid-run, or tick <b>Skip permissions</b> everywhere an agent starts.</p></div>
+        <div class="feature"><h3>Review diffs, checkpoints &amp; Ship PR</h3><p>Inspect uncommitted or whole-branch diffs, queue inline review notes, rewind hidden Git checkpoints, run project scripts, and open a PR in one tap.</p></div>
+        <div class="feature"><h3>Race agents &amp; Plan first</h3><p>Compare 2–4 harnesses side by side in isolated git worktrees and pick the winner, or run in Plan mode before approving execution.</p></div>
+        <div class="feature"><h3>Local routing with Laya</h3><p>An open-source ONNX decision model on your Mac picks the harness and model for new sessions and the model for follow-ups — zero API keys, zero tokens. Use <b>Hand off to …</b> whenever you want to switch agents.</p></div>
+        <div class="feature"><h3>Voice mode &amp; Share from iPhone</h3><p>Talk hands-free with the voice orb, or share any link or post from iOS straight into a new Shed session with the built-in Shortcut.</p></div>
+        <div class="feature"><h3>Yours, on your machines</h3><p>Password plus device approval, Tailscale HTTPS or Cloudflare Tunnel, foreground-process safety checks before typing, and zero telemetry.</p></div>
       </div>
     </div>
   </section>
@@ -345,15 +349,15 @@ footer a { color: var(--cream); }
   <section id="architecture">
     <div class="wrap">
       <div class="section-head"><div class="pixel">Under the roof</div><h2>A small server between your phone and your terminals.</h2></div>
-      <div class="arch" role="img" aria-label="Phone connects over an HTTPS tunnel to Shed on the Mac, which uses Laya to route messages into Terminal sessions for each agent">
+      <div class="arch" role="img" aria-label="Phone connects over an HTTPS tunnel to Shed on the Mac, which uses Laya to route messages into Terminal sessions and Tailscale agents">
         <div class="arch-row">
-          <div class="node"><div class="pixel">Anywhere</div><b>Your phone</b><span>Home-screen web app. Message bar, live agents, terminal view.</span></div>
+          <div class="node"><div class="pixel">Anywhere</div><b>Your phone</b><span>Home-screen web app. Message bar, live agents, terminal view, voice mode.</span></div>
           <div class="wire"><small>HTTPS<br>tunnel</small></div>
-          <div class="node"><div class="pixel">Your Mac</div><b>Shed</b><span>Finds sessions, tracks transcripts, checks each harness's login, mirrors terminals.</span></div>
+          <div class="node"><div class="pixel">Your Mac</div><b>Shed</b><span>Finds sessions, tracks transcripts, runs factories, mirrors terminals.</span></div>
           <div class="wire"><small>local<br>ONNX</small></div>
-          <div class="node"><div class="pixel">Routing</div><b>Laya</b><span>Chooses stay or hand off, harness and model. No API key, no tokens.</span></div>
-          <div class="wire"><small>Terminal<br>.app</small></div>
-          <div class="node"><div class="pixel">Agents</div><b>Your harnesses</b><div class="agents-col"><span>Claude Code</span><span>Codex</span><span>Gemini · OpenCode · Pi · Antigravity</span></div></div>
+          <div class="node"><div class="pixel">Routing</div><b>Laya</b><span>Picks harness and model for new work, and model for follow-ups. No API key, no tokens.</span></div>
+          <div class="wire"><small>Terminal.app<br>/ Tailscale</small></div>
+          <div class="node"><div class="pixel">Agents</div><b>Your harnesses</b><div class="agents-col"><span>Claude Code · Codex</span><span>Gemini · OpenCode · Pi · Antigravity</span></div></div>
         </div>
       </div>
     </div>
@@ -386,10 +390,10 @@ footer a { color: var(--cream); }
         <details><summary>Does my code leave my Mac?</summary><p>Shed itself keeps everything on your Mac: sessions, transcripts and routing, with zero telemetry. Your agents still send prompts to their own model providers, exactly as they do when you use them at your desk.</p></details>
         <details><summary>What happens when an agent asks for permission?</summary><p>Its pixel agent switches to "Needs your OK" and moves to the front. Open the Terminal tab and tap 1, 2 or 3, the same answer you would type at the Mac.</p></details>
         <details><summary>Can Shed start new sessions, or only continue old ones?</summary><p>Both. Send a message with no session and Shed opens a new Terminal window for the harness Laya picks, in a project you choose.</p></details>
-        <details><summary>What does Laya do?</summary><p>Laya is an open-source decision model that runs locally. It picks the harness and model for new work, and decides whether a follow-up should stay in its session or move to a better-suited agent.</p></details>
+        <details><summary>What does Laya do?</summary><p>Laya is an open-source decision model that runs locally. It picks the harness and model for new sessions and picks a model within the current harness for follow-ups. Whenever you want to move a conversation to another harness, pick <b>Hand off to …</b> in the session drawer.</p></details>
         <details><summary>How do I get a permanent remote address?</summary><p>Open <b>Settings → Remote access</b> on your Mac. Out of the box Shed starts a temporary Cloudflare Quick Tunnel with zero setup. For a permanent address that survives restarts (so push notifications and Shortcuts keep working), pick <b>Tailscale</b> for private HTTPS over your tailnet, paste your own free <b>Cloudflare Tunnel</b> token for a custom domain, or point Shed at your own reverse proxy. Everything is free and MIT-licensed.</p></details>
         <details><summary>Is it safe to pipe the installer into sh?</summary><p>Read it first: it is about 120 lines and lives in the open repo. It clones Shed into <code>~/.shed/app</code>, installs Node and cloudflared with Homebrew if missing, and adds two launch agents. Uninstall with <code>sh -s -- --uninstall</code>.</p></details>
-        <details><summary>Does the Mac have to stay on?</summary><p>Yes. The agents run on your Mac, so it needs to be awake and online. Shed starts automatically when you sign in.</p></details>
+        <details><summary>Does the Mac have to stay on?</summary><p>Yes. Shed runs on your Mac, so it needs to be awake and online; it starts automatically when you sign in. You can also connect Windows or Linux PCs over Tailscale with the lightweight Shed mesh agent to run sessions and factory workers there.</p></details>
       </div>
     </div>
   </section>
@@ -397,7 +401,7 @@ footer a { color: var(--cream); }
   <div class="wrap closing">
     <svg class="sprite" data-sprite="shed" viewBox="0 0 20 20" aria-hidden="true"></svg>
     <h2>Your desk, in your pocket.</h2>
-    <p class="lede">Shed runs on your Mac and works with the coding agents you already have.</p>
+    <p class="lede">Shed runs on your Mac and connects your coding agents across your machines.</p>
     <div class="install" style="margin-inline:auto;width:100%"><div class="install-box"><code data-install>curl -fsSL https://shed-sigma.vercel.app/install.sh | sh</code><button class="copy" type="button" data-copy>Copy</button></div></div>
   </div>
 </main>
@@ -405,7 +409,7 @@ footer a { color: var(--cream); }
 <footer>
   <div class="wrap">
     <span>Shed · powered by <a href="https://github.com/NandhaKishorM/laya">Laya</a>, the open-source decision model, via <a href="https://github.com/receptron/laya">@receptron/laya</a></span>
-    <span><a href="https://github.com/IAmUnbounded/shed">GitHub</a> · MIT licence · Runs on macOS with Terminal.app</span>
+    <span><a href="https://github.com/IAmUnbounded/shed">GitHub</a> · MIT licence · Runs on macOS with Terminal.app · Headless agents on Windows &amp; Linux over Tailscale</span>
   </div>
 </footer>
 

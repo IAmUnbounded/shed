@@ -1,7 +1,7 @@
 {
   "name": "shed",
   "version": "0.2.0",
-  "description": "Message the coding agents on your Mac from your phone.",
+  "description": "Message and orchestrate your coding agents across your Mac, Windows, and Linux machines from your phone.",
   "license": "MIT",
   "private": true,
   "type": "module",

@@ -21,7 +21,7 @@ from scipy.io import wavfile
 from scipy.signal import butter, fftconvolve, sosfilt
 
 SR = 48000
-DUR = 54.9
+DUR = 65.45
 N = int(SR * DUR)
 BEAT = 0.525
 BAR = 4 * BEAT
@@ -98,14 +98,14 @@ def pad(chord, t0, dur, cutoff, gain, a=0.5, r=0.7):
             add(wet, v, t0, gain * 0.07, pan)
 
 
-# intro: Am Am F (G under the riser); from the drop (bar 5) to the logo (bar 24) Am F C G, with a breakdown on G in
-# bar 19
-BREAK = 19
+# intro: Am Am F (G under the riser); from the drop (bar 5) to the logo (bar 29) Am F C G, with a breakdown on G in
+# bar 24
+BREAK = 24
 pad(AM, 0.0, 2 * BAR, 700, 0.55, a=1.6)
 pad(F, 2 * BAR, BAR, 760, 0.55)
 pad(AM, 3 * BAR, BAR, 800, 0.6)
 pad(G, 4 * BAR, BAR - 0.18, 900, 0.65, r=0.08)
-prog = [AM, F, C, G] * 3 + [AM, F] + [G] + [AM, F, C, G]
+prog = [AM, F, C, G] * 4 + [AM, F, C] + [G] + [AM, F, C, G]
 for i, ch in enumerate(prog):
     if 5 + i == BREAK:
         pad(ch, (5 + i) * BAR, BAR - 0.15, 850, 0.8, a=0.4, r=0.1)
@@ -120,7 +120,7 @@ def pluck(freq, dur=0.5, bright=1.0):
 
 
 arp = [0, 1, 2, 3, 2, 1, 2, 3]
-for b in range(1, 24):  # bars 1..23
+for b in range(1, 29):  # bars 1..28
     ch = [AM, AM, F, AM, G][b] if b < 5 else prog[b - 5]
     for k in range(8):
         t0 = b * BAR + k * BEAT / 2
@@ -189,7 +189,7 @@ add(wet, crash2, again, 0.1)
 add(dry, crash2, again, 0.06)
 
 # ---------- drums from the drop to the logo ----------
-logo = fr(1512)
+logo = fr(1827)
 
 
 def kick():
@@ -279,10 +279,10 @@ def whoosh(dur=0.55, up=False):
     return out * np.sin(np.pi * t / dur) ** 2
 
 
-for cut in (132, 221, 378, 441, 520, 630, 756, 819, 882, 945, 1008, 1071, 1197, 1386):
+for cut in (132, 221, 378, 441, 520, 630, 756, 819, 882, 945, 1008, 1071, 1197, 1260, 1323, 1386, 1449, 1701):
     add(wet, whoosh(), fr(cut) - 0.3, 0.14, pan=0.3)
     add(dry, whoosh(), fr(cut) - 0.3, 0.12, pan=-0.3)
-for cut in (1292, 1323, 1355):  # the quick cuts: shorter, lighter
+for cut in (1607, 1638, 1670):  # the quick cuts: shorter, lighter
     add(dry, whoosh(0.32), fr(cut) - 0.18, 0.1, pan=0.4)
 add(dry, whoosh(0.5, up=True), fr(112), 0.12)  # the whip at the end of the first shot
 
@@ -309,8 +309,8 @@ for i in range(10):
 # hops
 add(dry, boop(260, 640, 0.16), fr(410), 0.16)
 add(dry, boop(140, 90, 0.1), fr(423), 0.14)
-add(dry, boop(260, 700, 0.16), fr(1420), 0.18)
-add(dry, boop(140, 90, 0.1), fr(1434), 0.15)
+add(dry, boop(260, 700, 0.16), fr(1735), 0.18)
+add(dry, boop(140, 90, 0.1), fr(1749), 0.15)
 # the phone buzzes on the desk
 for d in (0.0, 0.2):
     t = tt(0.13)
@@ -371,6 +371,9 @@ chime(948, [76, 83], 0.6)
 # ship the pull request
 tap(1140)
 chime(1146, [88, 95, 100], 0.9)
+# switch device mid-conversation
+tap(1498)
+chime(1504, [84, 91], 0.8)
 
 # ---------- logo ----------
 FIN = [45, 57, 64, 67, 71, 76]
@@ -384,8 +387,8 @@ t = tt(2.5)
 add(dry, np.sin(2 * np.pi * np.cumsum(30 + 30 * np.exp(-t * 3)) / SR) * np.exp(-t * 1.8), logo, 0.4)
 add(wet, filt(rng.standard_normal(len(t)), "high", 3000) * np.exp(-t * 2.4), logo, 0.07)
 for i, n in enumerate([76, 79, 83, 88]):  # one blip per letter of the wordmark
-    add(wet, filt(square(midi(n), 0.06), "low", 5000), fr(1512 + 16 + i * 4), 0.045, pan=-0.3 + i * 0.2)
-    add(dry, filt(square(midi(n), 0.06), "low", 5000), fr(1512 + 16 + i * 4), 0.035, pan=-0.3 + i * 0.2)
+    add(wet, filt(square(midi(n), 0.06), "low", 5000), fr(1827 + 16 + i * 4), 0.045, pan=-0.3 + i * 0.2)
+    add(dry, filt(square(midi(n), 0.06), "low", 5000), fr(1827 + 16 + i * 4), 0.035, pan=-0.3 + i * 0.2)
 
 # ---------- reverb (synthetic stereo hall) and mix ----------
 irt = tt(2.6)
@@ -411,6 +414,6 @@ os.makedirs(os.path.dirname(out), exist_ok=True)
 wavfile.write(out, SR, (mix * 32767).astype(np.int16))
 rms = 20 * np.log10(np.sqrt(np.mean(mix ** 2)) + 1e-9)
 print(f"wrote {os.path.normpath(out)}  {DUR}s  rms {rms:.1f} dBFS")
-for a, b_, name in ((0, 10.4, "intro"), (10.5, 39.9, "drop"), (39.9, 42.0, "break"), (42.0, 50.4, "run"), (50.4, DUR, "logo")):
+for a, b_, name in ((0, 10.4, "intro"), (10.5, 50.4, "drop"), (50.4, 52.5, "break"), (52.5, 60.9, "run"), (60.9, DUR, "logo")):
     seg = mix[int(a * SR):int(b_ * SR)]
     print(f"  {name:5s} rms {20 * np.log10(np.sqrt(np.mean(seg ** 2)) + 1e-9):.1f} dBFS")

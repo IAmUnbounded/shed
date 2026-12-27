@@ -4,9 +4,9 @@
 
 **Website:** https://shed-sigma.vercel.app
 
-[![Shed: an 80-second tour](site/tour-poster.jpg)](https://shed-sigma.vercel.app/#tour)
+[![Meet Shed: 65-second launch film](site/launch-poster.jpg)](https://shed-sigma.vercel.app/#tour)
 
-▶ [Watch the 80-second tour](https://shed-sigma.vercel.app/#tour) · [Download the video (MP4)](https://shed-sigma.vercel.app/shed-tour.mp4)
+▶ [Watch the 65-second launch film](https://shed-sigma.vercel.app/#tour) ([MP4](https://shed-sigma.vercel.app/shed-launch.mp4)) · [Watch the 80-second guided tour (MP4)](https://shed-sigma.vercel.app/shed-tour.mp4)
 
 A local, internet-accessible task plane for desktop coding agents. It shows sessions that are currently open in Codex, Claude Code, Gemini, Pi, OpenCode, and Antigravity, refreshes their transcripts, and lets you continue them from a browser. You can also start a completely new coding session from a phone when no desktop session exists.
 
@@ -26,7 +26,7 @@ Options (environment variables): `SHED_HOME` (default `~/.shed`), `SHED_PORT` (d
 
 ## Remote access
 
-Shed is completely free and open source, with four built-in remote transport modes configurable on your Mac under **Settings → Remote access** (or via environment variables):
+Shed is completely free and open source, with five built-in remote transport modes configurable on your Mac under **Settings → Remote access** (or via environment variables):
 
 - **Auto (default):** Uses your Cloudflare Named Tunnel if configured, otherwise **Tailscale HTTPS** if Tailscale is running and Serve is enabled, otherwise starts a zero-setup **Cloudflare Quick Tunnel**.
 - **Tailscale (private permanent HTTPS):** Runs `tailscale serve --bg --https=443 http://127.0.0.1:4378` so your Mac gets a permanent private `https://<mac>.<tailnet>.ts.net` address over WireGuard with zero public exposure.
@@ -74,9 +74,9 @@ The command center's **New session** composer does not require an existing agent
 
 The **Live sessions** section identifies conversations held open by running harness processes. Codex transcripts are linked to their owning process directly. OpenCode can also provide busy state through its [local session API](https://dev.opencode.ai/docs/server/). The drawer refreshes every five seconds. Follow-ups to an open Codex session use `codex queue` so the task plane does not try to acquire a second writer for the same thread. A queued message stays marked **QUEUED** until Codex records the turn in that conversation. Queue acceptance alone does not mean the owning Codex process has started the turn; check the original conversation if it stays queued. Other harnesses accept follow-ups after their current turn finishes.
 
-## Claude and Codex run in Terminal
+## Claude, Codex and Antigravity run in Terminal
 
-Claude Code and Codex tasks run in a visible Terminal window on the Mac, not in a hidden process, so you can walk up to the Mac and see the session, and a reply keeps going if Shed restarts.
+Claude Code, Codex, and Antigravity (`agy`) tasks run in a visible Terminal window on the Mac, not in a hidden process, so you can walk up to the Mac and see the session, and a reply keeps going if Shed restarts.
 
 - **Session already open in Terminal:** the follow-up is typed into that tab. It runs with that session's own model and permissions, and Claude queues it if it is busy.
 - **Session not open:** a new Terminal window runs `claude --resume` with the selected model. A new Claude session opens a new window the same way.
@@ -84,6 +84,7 @@ Claude Code and Codex tasks run in a visible Terminal window on the Mac, not in 
 - **Terminal view:** the session drawer's **Terminal** tab shows that terminal's screen, updated every 2 seconds. Its input box types into the terminal, for example `1` to approve a permission prompt.
 
 - **Codex:** a session not open anywhere resumes in a new window with `codex resume <id> --no-alt-screen` (so the Terminal view can read its output); a session open in the Codex desktop app still takes messages through `codex queue`. **Skip permissions** maps to `--dangerously-bypass-approvals-and-sandbox`.
+- **Antigravity (`agy`):** resumes in a Terminal window via `agy --conversation … -i`. Shed detects interactive prompts from screen layout (`↑/↓ Navigate`) instead of keywords on screen so ordinary replies never trigger false "waiting for answer" states.
 - **Safety:** Shed only types into a window while the agent is that window's foreground program, and checks again before pressing Return. If the agent has exited, the half-typed line is cleared instead of being run by the shell, and the follow-up resumes in a new window.
 
 Tasks follow the session transcript and finish when Claude goes idle or Codex records the turn as complete. The first time the background service controls Terminal, macOS asks on the Mac for permission (System Settings → Privacy & Security → Automation). Set `LAYA_HEADLESS_CLAUDE=1` or `LAYA_HEADLESS_CODEX=1` to go back to headless `claude -p` or `codex exec` runs.
@@ -116,7 +117,7 @@ Each Shed listens for the others on its Tailscale address only (port 4380, `SHED
 Anyone who can reach your agents can run code on your Mac, so Shed needs both your password and a device you approved.
 
 - **Only the secure link reaches Shed.** Shed listens on this Mac only; phones connect through the https tunnel. Plain-http access over Wi-Fi is off unless you start Shed with `SHED_LAN=1`.
-- **Every device is approved on the Mac.** A sign-in from outside the Mac waits until you click **Approve** on the Mac, and your other devices get a notification about it. Scanning the QR code on the Mac skips the wait: it carries a one-time pairing code that expires after 10 minutes. Approving is only possible on the Mac, so a stolen phone session cannot let in more devices.
+- **Every device is approved from a trusted screen.** A sign-in from outside the Mac waits until you click **Approve** on the Mac or from an already-approved device connected directly over Tailscale (never through a public tunnel or LAN), and your other devices get a notification about it. Scanning the QR code on the Mac skips the wait: it carries a one-time pairing code that expires after 10 minutes.
 - **Each device has its own key.** Sign-ins get a random session key, stored only as a hash and expired after 30 idle days. **Settings → Devices** lists every device, with **Sign out** for each and **Sign out all other devices**.
 - **Sign-in attempts are limited** per visitor (using Cloudflare's report of the real address) and in total per hour. After 20 failures in an hour, you get a notification.
 - **Terminals only receive what they should.** Session controls accept only Stop, Mode, 1, 2, 3 and Enter, and only while the agent is running. Sign-in windows accept typing only while the login program runs. Messages are typed only while the agent is the window's foreground program.
@@ -140,7 +141,7 @@ Each session's **Changes** tab shows what its agent changed in the project, as g
 
 From the same tab, **Commit** (with optional pre-commit **Hooks**), **Push** (it commits first if there is anything to commit), **Merge locally** (for clean Shed worktrees), **Remove worktree**, or **Ship PR**: commit, push and open a pull request in one tap. Pull requests go through the GitHub CLI (`gh`) with your own login. The description defaults to the agent's last reply, which is usually its own summary of the work. Once a pull request exists, the tab shows its checks; **Fix failing checks** puts the failed logs in a message to the agent, for you to send.
 
-**A branch per session & worktree hooks.** A new session started in a git project works on a branch of its own (`shed/<topic>`), in its own checkout under `~/Shed Workspaces/branches`, branched from the project's current commit. Agents working on the same repository at the same time never change each other's files. Gitignored `node_modules` are symlinked automatically, and an optional `.shed.yaml` (or `.shed.json`) in the repo can specify `copy` (e.g. `.env`), `symlink`, `setup`, and `teardown` hooks. Manage and clean up merged worktrees in one tap under **Settings → Branches & worktrees**.
+**A branch per session & worktree hooks.** A new session started in a git project works on a branch of its own (`shed/<topic>`), in its own checkout under `~/Shed Workspaces/branches`, branched from the project's current commit. Agents working on the same repository at the same time never change each other's files. Gitignored `node_modules` are symlinked automatically, and an optional `.shed.yaml` (or `.shed.json`) in the repo can specify `copy` (e.g. `.env`), `symlink`, `setup`, and `teardown` hooks. Shell hooks (`setup` and `teardown`) only run when you explicitly opt in with `SHED_TRUST_WORKTREE_HOOKS=1` so untrusted repos never execute commands automatically. Manage and clean up merged worktrees in one tap under **Settings → Branches & worktrees**.
 
 **Compare agents (fan-out) & GitHub issues.** Switch the New session composer to **Compare** to broadcast one prompt across 2–4 ready harnesses in parallel isolated branches, compare their replies and live diffs side-by-side, and tap **Pick winner** to keep the best branch and clean up the rest. When a git project is selected, tap **From issue…** to start a session straight from an open GitHub issue via `gh`.
 
@@ -150,6 +151,26 @@ From the same tab, **Commit** (with optional pre-commit **Hooks**), **Push** (it
 - **Build / Plan mode:** Switch between **Build** and **Plan** in both the New session composer and the session drawer across any harness (using native `--permission-mode plan` for headless Claude and a plan-first directive for all harnesses), then tap **Approve & execute plan** when ready.
 - **Universal follow-up queue & mid-run steering:** Send messages while any harness is working to queue them automatically (drained as soon as the turn finishes), or tap **Steer ↯** to interrupt and redirect mid-run.
 - **Quick project scripts:** One-tap runners in **Changes** for `package.json` verification scripts (`test`, `lint`, `build`, …) and custom `.shed.yaml` `scripts:`—with **Send failure to agent** when a run fails.
+
+## Voice mode
+
+Tap **Voice** in the top bar (or inside any session drawer) to talk hands-free with the animated voice orb, or tap the mic button in any composer to dictate straight into the prompt.
+
+## Share from iPhone (iOS Shortcut)
+
+In **Settings → Share from iPhone**, download the pre-configured **Send to Shed** Shortcut. Share any URL, post, or snippet from any iOS app, type a short instruction, and Shed starts a session with the fetched context and pings you when it finishes.
+
+## File attachments
+
+Attach screenshots, PDFs, videos, or text files from any composer on your phone or desktop. Uploads are saved safely under the session's workspace (and ignored in git automatically via `info/exclude`).
+
+## Idle auto-close
+
+Configure **Settings → Idle auto-close** to automatically close idle Terminal sessions after a chosen number of hours so forgotten tabs do not pile up.
+
+## Launch video
+
+The 65-second launch film (`ShedLaunch`, Remotion + Three.js) lives under [`video/`](video/) (`src/shed-launch.tsx`, `src/teaser/`, `capture/teaser.mjs`, `scripts/launch-music.py`), with web-ready output at `site/shed-launch.mp4` and poster `site/launch-poster.jpg`.
 
 ## Harness support
 
@@ -162,9 +183,9 @@ From the same tab, **Commit** (with optional pre-commit **Hooks**), **Push** (it
 | OpenCode | `opencode session list --format json` | Installed `opencode` CLI | `opencode run --session` |
 | Antigravity | `~/.gemini/antigravity` & `~/.gemini/antigravity-cli` | Live `agy` in Terminal & active Desktop App DB state | `agy --conversation … -i` (typed into open tab) |
 
-An absent CLI leaves file-backed history visible but disables sending tasks to that harness. OpenCode is installed on this Mac. Gemini sessions remain scoped to their original project.
+An absent CLI leaves file-backed history visible but disables sending tasks to that harness. Gemini sessions remain scoped to their original project.
 
-Task data and service logs remain under `.jev-data` for compatibility with the existing installation. The user LaunchAgents are currently named `com.local.jev-task-plane` and `com.local.jev-task-plane-tunnel`; the application itself no longer calls TypeSafe or stores its API key.
+Task data and service logs remain under `.jev-data/` for compatibility with existing installations. The installer sets up the `dev.shed.server` and `dev.shed.tunnel` LaunchAgents; the application itself does not call TypeSafe or store its API key.
 
 ## Check
 

@@ -16,16 +16,20 @@ models.codex = { models:[{ id:'gpt-6-sol', label:'gpt-6-sol', description:'Stron
 process.env.SHED_MODELS = JSON.stringify(models);
 const { demo } = await import('./demo-data.mjs');
 const { bakeryPng, mock } = await import('./mock.mjs');
-const { chromium } = await import(process.env.PLAYWRIGHT || '/Users/techie007/animations/node_modules/playwright/index.mjs');
+const CHROME = process.env.CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+let pw;
+try { pw = await import(process.env.PLAYWRIGHT || '/tmp/shed-pw/node_modules/playwright-core/index.mjs'); }
+catch { pw = await import('playwright-core'); }
+const { chromium } = pw;
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const out = path.join(here, '..', 'public', 'teaser');
 fs.mkdirSync(out, { recursive:true });
-const BASE = 'http://127.0.0.1:4378';
+const BASE = process.env.SHED_BASE || 'http://127.0.0.1:4378';
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const shots = {};
 
-const browser = await chromium.launch();
+const browser = await chromium.launch({ executablePath: fs.existsSync(CHROME) ? CHROME : undefined });
 const landingPng = await bakeryPng(browser);
 const fresh = () => demo.state();
 
@@ -82,13 +86,19 @@ const FOLLOWUP = 'Also lazy-load the product images';
   // voice mode, hands-free
   await page.locator('#drawer-voice-btn').click(); await wait(800);
   await page.evaluate(() => {
+    const t = document.querySelector('#global-toast');
+    if (t) { try { t.hidePopover?.(); } catch {} t.classList.add('hidden'); t.textContent = ''; }
     document.querySelector('#voice-orb').dataset.state = 'listening';
     document.querySelector('#voice-status').textContent = 'Listening…';
   });
   await wait(400);
   const voiceTaps = { orb:await box(page, '#voice-orb'), text:await box(page, '#voice-transcript') };
   await shot(page, 'p-voice-empty', voiceTaps);
-  await page.evaluate(() => { document.querySelector('#voice-transcript').value = 'Run the checkout tests and tell me what failed'; });
+  await page.evaluate(() => {
+    const t = document.querySelector('#global-toast');
+    if (t) { try { t.hidePopover?.(); } catch {} t.classList.add('hidden'); t.textContent = ''; }
+    document.querySelector('#voice-transcript').value = 'Run the checkout tests and tell me what failed';
+  });
   await wait(300);
   await shot(page, 'p-voice', voiceTaps);
 
@@ -110,13 +120,32 @@ const FOLLOWUP = 'Also lazy-load the product images';
   await page.locator('[data-preview="1"]').click(); await wait(1200);
   await shot(page, 'p-files-preview');
 
-  // any harness, any model
+  // any harness, any model, skip permissions
   await open(page, '/', 2200);
-  await page.selectOption('#phone-harness', 'claude'); await wait(300);
-  await page.selectOption('#phone-model', 'opus'); await wait(300);
+  await page.selectOption('#phone-harness', 'antigravity'); await wait(300);
+  await page.selectOption('#phone-perms', 'skip'); await wait(300);
+  await page.evaluate(() => {
+    const pm = document.querySelector('#phone-model');
+    if (pm) pm.style.maxWidth = '92px';
+    const ph = document.querySelector('#phone-harness');
+    if (ph) ph.style.maxWidth = '122px';
+    const perms = document.querySelector('#phone-perms');
+    if (perms) perms.scrollIntoView({ inline:'end', block:'nearest' });
+  }); await wait(150);
   await page.locator('#phone-message-input').pressSequentially('Review the payment flow for edge cases', { delay:10 });
   await wait(300);
   await shot(page, 'p-model');
+
+  // switch device mid-conversation ("On mac" -> "On laptop")
+  await open(page, session('claude:bakery'), 2400);
+  await page.waitForFunction(() => document.querySelectorAll('#followup-device option').length > 1, null, { timeout: 6000 });
+  await page.selectOption('#followup-device', 'laptop'); await wait(500);
+  await page.locator('#switch-note').scrollIntoViewIfNeeded().catch(() => {}); await wait(300);
+  await shot(page, 'p-switch', { send:await box(page, '#followup-send') });
+  await open(page, '/', 2400);
+  await page.locator('[data-device-pick="laptop"]').first().click(); await wait(600);
+  await page.locator('button[data-session="laptop:claude:bakery"]').first().click(); await wait(1600);
+  await shot(page, 'p-switched');
   await ctx.close();
 }
 
@@ -153,6 +182,18 @@ const FOLLOWUP = 'Also lazy-load the product images';
   await page.locator('#prompt').pressSequentially('Add a dark mode to the dashboard', { delay:10 });
   await page.evaluate(() => document.querySelector('#prompt').scrollIntoView({ block:'center' })); await wait(800);
   await shot(page, 'd-compose');
+
+  // Software Factories: Team setup across Mac & laptop, then live Mission Control run
+  await open(page, '/?view=factories', 2400);
+  await page.locator('[data-act="edit-factory"][data-id="fac-release"]').click(); await wait(1200);
+  await shot(page, 'd-factory-team');
+  await open(page, '/?view=factories', 2000);
+  await page.locator('#factories-root [data-open-factory-run="run-release-1"]').first().click(); await wait(1400);
+  await shot(page, 'd-factory-run');
+
+  // Devices over Tailscale (Mac + Windows laptop + folder link)
+  await open(page, '/?view=devices', 2400);
+  await shot(page, 'd-devices');
   await ctx.close();
 }
 

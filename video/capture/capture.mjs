@@ -8,16 +8,20 @@ import { fileURLToPath } from 'node:url';
 import { demo } from './demo-data.mjs';
 import { bakeryPng, mock as mockWith } from './mock.mjs';
 
-const { chromium } = await import(process.env.PLAYWRIGHT || '/Users/techie007/animations/node_modules/playwright/index.mjs');
+const CHROME = process.env.CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+let pw;
+try { pw = await import(process.env.PLAYWRIGHT || '/tmp/shed-pw/node_modules/playwright-core/index.mjs'); }
+catch { pw = await import('playwright-core'); }
+const { chromium } = pw;
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const out = path.join(here, '..', 'public', 'product');
 fs.mkdirSync(out, { recursive:true });
-const BASE = 'http://127.0.0.1:4378';
+const BASE = process.env.SHED_BASE || 'http://127.0.0.1:4378';
 const shots = {};
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-const browser = await chromium.launch();
+const browser = await chromium.launch({ executablePath: fs.existsSync(CHROME) ? CHROME : undefined });
 
 const landingPng = await bakeryPng(browser);
 

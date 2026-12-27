@@ -75,7 +75,7 @@
       },
       "text": {
         "x": 196,
-        "y": 643,
+        "y": 591,
         "w": 363,
         "h": 62
       }
@@ -162,6 +162,25 @@
     "height": 844,
     "taps": {}
   },
+  "p-switch": {
+    "file": "teaser/p-switch.png",
+    "width": 390,
+    "height": 844,
+    "taps": {
+      "send": {
+        "x": 319,
+        "y": 809,
+        "w": 116,
+        "h": 44
+      }
+    }
+  },
+  "p-switched": {
+    "file": "teaser/p-switched.png",
+    "width": 390,
+    "height": 844,
+    "taps": {}
+  },
   "d-home": {
     "file": "teaser/d-home.png",
     "width": 1600,
@@ -200,6 +219,24 @@
   },
   "d-compose": {
     "file": "teaser/d-compose.png",
+    "width": 1600,
+    "height": 864,
+    "taps": {}
+  },
+  "d-factory-team": {
+    "file": "teaser/d-factory-team.png",
+    "width": 1600,
+    "height": 864,
+    "taps": {}
+  },
+  "d-factory-run": {
+    "file": "teaser/d-factory-run.png",
+    "width": 1600,
+    "height": 864,
+    "taps": {}
+  },
+  "d-devices": {
+    "file": "teaser/d-devices.png",
     "width": 1600,
     "height": 864,
     "taps": {}
