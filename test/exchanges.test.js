@@ -50,3 +50,13 @@ test('an exchange follows its task to the answer', () => {
   assert.equal(store.open().length, 0);
   fs.rmSync(dir, { recursive:true, force:true });
 });
+
+test('Antigravity CLI sessions are included in TALKERS on server and UI (excluding app-only)', () => {
+  const srv = fs.readFileSync('server/index.js', 'utf8');
+  const app = fs.readFileSync('public/app.js', 'utf8');
+  assert.match(srv, /const TALKERS = \['claude', 'codex', 'antigravity'\];/);
+  assert.match(app, /const TALKERS = \['claude', 'codex', 'antigravity'\];/);
+  assert.ok(srv.includes('!s.agAppOnly'));
+  assert.ok(app.includes('!s.agAppOnly'));
+  assert.ok(srv.includes("cliProcessNames('antigravity')"));
+});

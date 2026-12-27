@@ -234,7 +234,7 @@ function withTrackedTerminals(list) {
     const dbState = antigravityLiveState({ agStatus:run.status || session.agStatus, updatedAt:run.updatedAt || session.updatedAt }, true);
     const cliMode = cliPermissionMode(pid);
     const permissions = cliMode === 'skip' ? 'skip' : screen.mode || cliMode || session.permissions || '';
-    return { ...session, tty, liveState:screen.asking ? 'asking' : dbState || (screen.active ? 'working' : 'open'), ...(permissions ? { permissions } : {}) };
+    return { ...session, tty, livePid:pid, liveState:screen.asking ? 'asking' : dbState || (screen.active ? 'working' : 'open'), ...(permissions ? { permissions } : {}) };
   });
 }
 // A new Claude, Codex or Antigravity window can stop at a startup question (trust this folder, onboarding, update, pick an option)
@@ -854,7 +854,8 @@ async function autoCloseIdle() {
 }
 // Sessions talking to each other. An agent runs `shed ask`; Shed finds which session it is from the command's parent
 // processes, then sends the message to the other session as a task, whose reply goes back to the asking agent.
-const TALKERS = ['claude', 'codex'];
+const TALKERS = ['claude', 'codex', 'antigravity'];
+const canTalk = s => Boolean(s && s.liveState !== 'history' && TALKERS.includes(s.harness) && !s.agAppOnly);
 function syncExchanges() { if (exchanges.sync(id => tasks.find(t => t.id === id))) broadcast('exchanges', {}); }
 function syncComparisons() { const list = sessions(); if (comparisons.sync(id => tasks.find(t => t.id === id), id => list.find(s => s.id === id))) broadcast('comparisons', {}); }
 function syncFactories() { const list = sessions(); if (factories.sync(id => tasks.find(t => t.id === id), id => list.find(s => s.id === id))) broadcast('factories', {}); }
@@ -1367,14 +1368,25 @@ function callerSession(pid) {
   if (!Number.isInteger(pid) || pid <= 1) return null;
   const list = sessions();
   const claudeByPid = new Map([...claudeLiveSessions()].map(([id, info]) => [info.pid, id]));
+  const agNames = cliProcessNames('antigravity');
   for (let current = pid, hops = 0; current > 1 && hops < 20; hops++) {
     if (claudeByPid.has(current)) return list.find(s => s.id === `claude:${claudeByPid.get(current)}`) || null;
+    const byAgPid = list.find(s => s.harness === 'antigravity' && !s.agAppOnly && s.livePid === current);
+    if (byAgPid) return byAgPid;
     const info = parentOf(current);
     if (!info) return null;
     if (info.command === 'codex') {
       const tty = ttyOf(current);
       const session = tty && list.find(s => s.harness === 'codex' && s.tty === tty);
       if (session) return session;
+    }
+    if (agNames.includes(info.command)) {
+      const conv = antigravityConversationForPid(current);
+      const byConv = conv && list.find(s => s.id === `antigravity:${conv}` && !s.agAppOnly);
+      if (byConv) return byConv;
+      const tty = ttyOf(current);
+      const byTty = tty && list.find(s => s.harness === 'antigravity' && !s.agAppOnly && s.tty === tty);
+      if (byTty) return byTty;
     }
     current = info.ppid;
   }
@@ -1394,7 +1406,7 @@ async function agentRoute(req, res, pathname) {
   if (pathname === '/api/agent/sessions' && req.method === 'POST') {
     const input = await body(req);
     const me = callerSession(Number(input.pid));
-    const list = sessions(true).filter(s => s.liveState !== 'history' && TALKERS.includes(s.harness));
+    const list = sessions(true).filter(canTalk);
     return send(res, 200, { sessions:list.map(s => ({ id:s.id, you:s.id === me?.id, label:label[s.harness] || s.harness, project:projectLabel(s.cwd), title:s.title, state:sessionState(s) })) });
   }
   if (pathname === '/api/agent/ask' && req.method === 'POST') {
@@ -1413,7 +1425,7 @@ async function agentRoute(req, res, pathname) {
     }
     const to = list.find(s => s.id === input.to);
     const open = exchanges.open();
-    const why = refusal({ from, to, open, recent:from ? exchanges.sentWithin(from.id, 3600000) : 0 }) || (TALKERS.includes(to.harness) ? '' : 'Only Claude and Codex sessions can take messages for now.');
+    const why = refusal({ from, to, open, recent:from ? exchanges.sentWithin(from.id, 3600000) : 0 }) || (canTalk(to) ? '' : 'Only Claude, Codex and Antigravity CLI sessions can take messages for now.');
     if (why) return send(res, 409, { error:why });
     const { exchange } = await sendExchange({ kind:'ask', from, to, message, prompt:`↔ From ${label[from.harness] || from.harness} · ${projectLabel(from.cwd)}: ${message}`, agentPrompt:messagePrompt(from, message, shedCli), target:to, depth:depthFor(from.id, open) });
     return send(res, 201, { exchange:{ id:exchange.id, toLabel:describe(to) } });
@@ -2368,7 +2380,7 @@ const server = http.createServer(async (req, res) => {
       const targetHarness = requested || ready.find(h => h !== author.harness) || ready[0];
       if (!targetHarness || !ready.includes(targetHarness)) return send(res, 400, { error:requested ? `${requested} is not ready.` : 'No ready harness available to run a review.' });
       const st = await gitChanges(author.cwd).catch(() => ({ repo:false, files:[] }));
-      const canAskAuthor = author.liveState !== 'history' && TALKERS.includes(author.harness) && TALKERS.includes(targetHarness);
+      const canAskAuthor = canTalk(author) && TALKERS.includes(targetHarness);
       const reviewText = buildReviewPrompt({ authorSession:author, branch:st.branch || '', files:st.files || [], focus:String(input.focus || '').slice(0, 2000), shedCli, canAskAuthor });
       const planned = await planTask({ prompt:`Review ${label[author.harness] || author.harness}'s changes in ${projectLabel(author.cwd)}`, agentPrompt:reviewText, harness:targetHarness, model:String(input.model || ''), cwd:author.cwd, newSession:true, sessionId:null, followup:'auto', attachments:[], attachmentPaths:[], ...(input.skipPermissions !== undefined ? { skipPermissions:Boolean(input.skipPermissions) } : {}) });
       const task = startTask({ ...planned.input, agentPrompt:reviewText }, planned.route, planned.model, author.cwd);
@@ -2948,7 +2960,7 @@ const server = http.createServer(async (req, res) => {
       const list = sessions(true);
       const from = list.find(s => s.id === input.from), to = list.find(s => s.id === input.to);
       const note = typeof input.note === 'string' ? input.note.slice(0, 4000) : '';
-      const why = !from || !to ? 'Pick two open sessions.' : from.id === to.id ? 'Pick a different session to talk to.' : [from, to].some(s => s.liveState === 'history') ? 'Both sessions need to be open.' : [from, to].some(s => !TALKERS.includes(s.harness)) ? 'Only Claude and Codex sessions can talk to each other for now.' : '';
+      const why = !from || !to ? 'Pick two open sessions.' : from.id === to.id ? 'Pick a different session to talk to.' : [from, to].some(s => s.liveState === 'history') ? 'Both sessions need to be open.' : [from, to].some(s => !canTalk(s)) ? 'Only Claude, Codex and Antigravity CLI sessions can talk to each other for now.' : '';
       if (why) return send(res, 400, { error:why });
       const { exchange } = await sendExchange({ kind:'intro', from, to, message:note, prompt:`↔ Talk to ${label[to.harness] || to.harness} · ${projectLabel(to.cwd)}${note ? `: ${note}` : ''}`, agentPrompt:introductionPrompt(to, note, shedCli), target:from });
       return send(res, 201, { exchange:exchangeSummary(exchange) });

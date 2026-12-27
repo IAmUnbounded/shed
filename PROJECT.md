@@ -24,6 +24,7 @@ Plain Node (ES modules, no build step, no framework). Three dependencies.
 - Command center and Sessions have a device picker (All, this Mac, each other device running Shed). Picking one also makes new sessions start there; the composers have their own Device choice too.
 - An open conversation can switch device from its message box ("On mac" menu). Claude resumes with its full history; other harnesses start a new session that reads the old one. Not possible yet: attaching files when starting on or switching to another device, and switching between two devices that are both not this Mac when the project has to be copied.
 - Skip permissions is offered everywhere an agent is started.
+- Session-to-session talk (`↔ Talk to a session`, `shed sessions`, `shed ask`) supports open Claude, Codex, and Antigravity (`agy`) CLI sessions.
 - Branch `wip/launch-teaser-video` (local only) holds an unfinished launch teaser; its renders are in `video/out/shed-launch-teaser` (ignored by git).
 - Not tried yet: Gemini `--yolo` and OpenCode `--auto` from Shed (neither was signed in on 2026-12-26).
 

@@ -256,7 +256,7 @@ export function createMesh(ctx) {
     const open = ctx.exchanges.open();
     const recent = (sentFrom.get(fromDevice) || []).filter(t => Date.now() - t < 3600000);
     const depth = Math.max(Number(input.depth) || 0, depthFor(from.id, open));
-    const why = refusal({ from, to, open, recent:0 }) || (depth >= MAX_DEPTH ? `This conversation already passes through ${MAX_DEPTH} sessions. Answer with what you have.` : '') || (recent.length >= HOURLY_LIMIT * 3 ? `${fromDevice} has sent ${HOURLY_LIMIT * 3} messages here in the last hour. Wait a while.` : '') || (ctx.talkers.includes(to.harness) ? '' : 'Only Claude and Codex sessions can take messages for now.');
+    const why = refusal({ from, to, open, recent:0 }) || (depth >= MAX_DEPTH ? `This conversation already passes through ${MAX_DEPTH} sessions. Answer with what you have.` : '') || (recent.length >= HOURLY_LIMIT * 3 ? `${fromDevice} has sent ${HOURLY_LIMIT * 3} messages here in the last hour. Wait a while.` : '') || (ctx.talkers.includes(to.harness) && !to.agAppOnly ? '' : 'Only Claude, Codex and Antigravity CLI sessions can take messages for now.');
     if (why) throw err(why, 409);
     sentFrom.set(fromDevice, [...recent, Date.now()]);
     const { exchange } = await ctx.sendExchange({ kind:'ask', from, to, message, prompt:`↔ From ${label[from.harness] || from.harness} on ${fromDevice} · ${from.cwd ? path.basename(from.cwd) : 'a project'}: ${message}`, agentPrompt:messagePrompt(from, message, shedCli), target:to, depth });

@@ -23,7 +23,7 @@ let loadedVersion = document.querySelector('meta[name="shed-version"]')?.content
 // The app's files are kept on the phone by the service worker (sw.js) so it opens without waiting for the tunnel.
 // When the Mac runs a newer Shed, every file is fetched fresh first, all of them, then stored together, then the page
 // reloads, so a reload never mixes old and new files.
-const SHELL_CACHE = 'shed-shell-v5', SHELL_FILES = ['/', '/app.js', '/markdown.js', '/voice.js', '/devices.js', '/factories.js', '/styles.css', '/theme.css', '/logo.svg', '/manifest.webmanifest'];
+const SHELL_CACHE = 'shed-shell-v6', SHELL_FILES = ['/', '/app.js', '/markdown.js', '/voice.js', '/devices.js', '/factories.js', '/styles.css', '/theme.css', '/logo.svg', '/manifest.webmanifest'];
 async function reloadFresh() {
   try {
     if (window.caches) {
@@ -350,7 +350,8 @@ function agentSvg(harness, mood) {
 }
 const agentMoods = { working:['working', 'Typing away'], asking:['asking', 'Needs your OK'], open:['open', 'Waiting for you'] };
 // Sessions talking to each other (an agent ran `shed ask`, or you introduced them in the drawer).
-const TALKERS = ['claude', 'codex'];
+const TALKERS = ['claude', 'codex', 'antigravity'];
+const canTalk = s => Boolean(s && s.liveState !== 'history' && TALKERS.includes(s.harness) && !s.agAppOnly);
 const MESSAGE_MARK = 'Message from another agent session, sent through Shed. It is the ';
 const talkOpen = x => ['sending', 'waiting'].includes(x.status);
 // Ids of sessions on other devices of the tailnet start with the device: "<device>:<harness>:<id>".
@@ -392,10 +393,10 @@ function messageHtml(m, session, idx = -1) {
   const speakBtn = m.role !== 'user' && idx >= 0 ? `<button class="msg-speak" type="button" data-speak-idx="${idx}" aria-label="Read reply aloud" title="Read reply aloud">🔊</button>` : '';
   return `<div class="message ${escapeHtml(m.role)}"><div class="message-label"><span>${m.role === 'user' ? 'YOU' : escapeHtml(session.harness.toUpperCase())} ${m.at ? '· ' + relative(m.at) : ''}</span>${speakBtn}</div>${m.role === 'user' ? `<div class="message-body">${escapeHtml(m.text)}</div>` : `<div class="message-body md">${renderMarkdown(m.text)}</div>${fileChips(m.text)}`}</div>`;
 }
-// Who a session can be introduced to: other open Claude or Codex sessions (only those two can run `shed ask`).
+// Who a session can be introduced to: other open Claude, Codex or Antigravity CLI sessions.
 function talkTargets(session) {
-  if (!session || session.liveState === 'history' || !TALKERS.includes(session.harness)) return [];
-  return state.sessions.filter(s => s.id !== session.id && s.liveState !== 'history' && TALKERS.includes(s.harness));
+  if (!canTalk(session)) return [];
+  return state.sessions.filter(s => s.id !== session.id && canTalk(s));
 }
 // What this session has said to others sits above the conversation; the button to start one is in the message bar.
 function sessionTalk(session) {
