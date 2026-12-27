@@ -14,8 +14,10 @@ export function compareStore(dataDir) {
   try { list = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { list = []; }
   const save = () => {
     fs.mkdirSync(dataDir, { recursive:true, mode:0o700 });
-    fs.writeFileSync(file, JSON.stringify(list.slice(0, KEEP), null, 2), { mode:0o600 });
-    fs.chmodSync(file, 0o600);
+    const tmp = `${file}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(list.slice(0, KEEP), null, 2), { mode:0o600 });
+    fs.chmodSync(tmp, 0o600);
+    fs.renameSync(tmp, file);
   };
   return {
     all: () => list,
@@ -40,7 +42,15 @@ export function compareStore(dataDir) {
         let anyRunning = false;
         for (const entry of comp.entries || []) {
           const task = taskFor(entry.taskId);
-          if (!task) continue;
+          if (!task) {
+            if (['running', 'queued', 'cancelling'].includes(entry.status)) {
+              const session = entry.sessionId ? sessionFor(entry.sessionId) : null;
+              entry.status = 'completed';
+              entry.liveState = session?.liveState || 'history';
+              changed = true;
+            }
+            continue;
+          }
           const session = task.sessionId ? sessionFor(task.sessionId) : null;
           const nextStatus = task.status || entry.status;
           const nextSession = task.sessionId || entry.sessionId || null;
@@ -71,7 +81,7 @@ export function compareSummary(c) {
   return {
     id: c.id,
     title: c.title,
-    prompt: c.prompt.slice(0, 400),
+    prompt: String(c.prompt || '').slice(0, 400),
     project: c.project,
     status: c.status,
     winnerTaskId: c.winnerTaskId || null,

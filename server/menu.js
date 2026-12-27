@@ -49,13 +49,38 @@ function parseAntigravityMenu(lines) {
   while (start > 0 && lines[start - 1].trim()) start--;
   const block = lines.slice(start, end + 1);
   const numbered = block.some(line => /^\s*>\s+\d+\.\s/.test(line));
-  const row = numbered ? /^\s*(>?)\s+(\d+\.\s.*)$/ : /^\s*(>?)\s+(\S.*)$/;
+  const pointerLine = block.find(line => /^\s*>\s+\S/.test(line));
+  const pointerMatch = pointerLine?.match(/^(\s*>\s+)(\S.*)$/);
+  const column = pointerMatch ? pointerMatch[1].length : -1;
+  const textAt = line => line.length - line.trimStart().length;
   const options = [];
   let current = -1;
-  for (const line of block) {
-    const m = line.match(row);
-    if (m) { if (m[1]) current = options.length; options.push(m[2].trim()); }
-    else if (options.length) options[options.length - 1] += ` ${line.trim()}`;
+  if (numbered) {
+    const row = /^\s*(>?)\s+(\d+\.\s.*)$/;
+    for (const line of block) {
+      const m = line.match(row);
+      if (m) { if (m[1]) current = options.length; options.push(m[2].trim()); }
+      else if (options.length) options[options.length - 1] += ` ${line.trim()}`;
+    }
+  } else if (column >= 0) {
+    const ptrIdx = block.indexOf(pointerLine);
+    const isOpt = line => {
+      const pm = line.match(/^(\s*>\s+)(\S.*)$/);
+      if (pm) return true;
+      return line.trim() && textAt(line) === column;
+    };
+    const isCont = line => line.trim() && !/^\s*>\s+/.test(line) && textAt(line) > column;
+    let optStart = ptrIdx;
+    while (optStart > 0 && (isOpt(block[optStart - 1]) || isCont(block[optStart - 1]))) optStart--;
+    while (optStart < ptrIdx && !isOpt(block[optStart])) optStart++;
+    for (let i = optStart; i < block.length; i++) {
+      const line = block[i];
+      const pm = line.match(/^(\s*>\s+)(\S.*)$/);
+      if (pm) { current = options.length; options.push(pm[2].trim()); }
+      else if (isOpt(line)) options.push(line.trim());
+      else if (isCont(line) && options.length) options[options.length - 1] += ` ${line.trim()}`;
+      else break;
+    }
   }
   return options.length < 2 || current < 0 || options.length > 12 ? null : { options, current };
 }

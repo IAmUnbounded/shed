@@ -73,7 +73,7 @@ async function probe(name) {
       const settings = JSON.parse(fs.readFileSync(path.join(home, '.gemini/settings.json'), 'utf8'));
       const selected = settings.security?.auth?.selectedType;
       const credentials = JSON.parse(fs.readFileSync(path.join(home, '.gemini/oauth_creds.json'), 'utf8'));
-      if (selected === 'oauth-personal' && credentials.access_token && Number(credentials.expiry_date) > Date.now() + 60000) return result(true, 'ready', 'CLI responds; Gemini OAuth token is current');
+      if (selected === 'oauth-personal' && ((credentials.access_token && Number(credentials.expiry_date) > Date.now() + 60000) || Boolean(credentials.refresh_token))) return result(true, 'ready', 'CLI responds; Gemini OAuth credentials are configured');
       return result(true, 'needs_auth', 'Login expired; sign in from the Mac');
     } catch { return result(true, 'needs_auth', 'Sign in to Gemini from the Mac'); }
   }
@@ -94,7 +94,7 @@ async function probe(name) {
     try {
       const file = path.join(process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), '.pi/agent'), 'auth.json');
       const credentials = JSON.parse(fs.readFileSync(file, 'utf8'));
-      const usable = Object.values(credentials).some(entry => entry && typeof entry === 'object' && (entry.type === 'api_key' && Boolean(entry.key) || entry.type === 'oauth' && Boolean(entry.access) && Number(entry.expires) > Date.now() + 60000));
+      const usable = Object.values(credentials).some(entry => entry && typeof entry === 'object' && (entry.type === 'api_key' && Boolean(entry.key) || entry.type === 'oauth' && ((Boolean(entry.access) && Number(entry.expires) > Date.now() + 60000) || Boolean(entry.refresh))));
       return usable ? result(true, 'ready', 'CLI responds; Pi provider credentials are configured') : result(true, 'needs_auth', 'Connect a Pi provider on the Mac');
     } catch { return result(true, 'needs_auth', 'Connect a Pi provider on the Mac'); }
   }

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 
 // Files attached to a message from the phone. An upload is staged in Shed's data folder under a random id; when the
 // message is sent, its files move into the project as <project>/.shed/uploads/<name>, and the message tells the
@@ -35,13 +36,24 @@ export function uploadStore(dataDir) {
     const file = path.join(stageDir(id), safeFileName(name));
     fs.mkdirSync(stageDir(id), { recursive:true, mode:0o700 });
     const out = fs.createWriteStream(file, { mode:0o600 });
-    let size = 0;
+    let size = 0, writeErr = null;
+    out.on('error', error => { writeErr = error; });
     try {
       for await (const chunk of req) {
+        if (writeErr) throw writeErr;
         size += chunk.length;
         if (size > MAX_UPLOAD_BYTES) throw Object.assign(new Error('Files can be up to 100 MB.'), { status:413 });
-        if (!out.write(chunk)) await new Promise(resolve => out.once('drain', resolve));
+        if (!out.write(chunk)) await new Promise((resolve, reject) => {
+          const onDrain = () => { cleanup(); resolve(); };
+          const onErr = err => { cleanup(); reject(err); };
+          const onClose = () => { cleanup(); reject(writeErr || new Error('Upload stream closed unexpectedly.')); };
+          const cleanup = () => { out.off('drain', onDrain); out.off('error', onErr); out.off('close', onClose); };
+          out.once('drain', onDrain);
+          out.once('error', onErr);
+          out.once('close', onClose);
+        });
       }
+      if (writeErr) throw writeErr;
       await new Promise((resolve, reject) => out.end(error => error ? reject(error) : resolve()));
     } catch (error) {
       out.destroy();
@@ -66,14 +78,27 @@ export function uploadStore(dataDir) {
   }
 
   // Moves staged uploads into <cwd>/.shed/uploads (kept out of git) and returns their absolute paths.
-  // Without a usable project folder the files stay where they are staged, which is still a path on this Mac.
+  // Without a usable project folder (or if .shed/.shed/uploads is a symlink escaping cwd) the files stay staged.
+  function safeUploadTarget(cwd) {
+    if (!cwd || cwd === '/' || !fs.existsSync(cwd)) return '';
+    try {
+      const real = fs.realpathSync.native ? fs.realpathSync.native : fs.realpathSync;
+      const realCwd = real(cwd);
+      const shedDir = path.join(cwd, '.shed');
+      const uploadDir = path.join(shedDir, 'uploads');
+      for (const dir of [shedDir, uploadDir]) {
+        try { if (fs.lstatSync(dir).isSymbolicLink()) return ''; } catch { /* does not exist yet */ }
+      }
+      fs.mkdirSync(uploadDir, { recursive:true });
+      const realTarget = real(uploadDir);
+      if (!realTarget.startsWith(realCwd + path.sep)) return '';
+      ignoreInGit(cwd);
+      return uploadDir;
+    } catch { return ''; }
+  }
   function place(ids, cwd) {
     const placed = [];
-    const target = cwd && cwd !== '/' && fs.existsSync(cwd) ? path.join(cwd, '.shed', 'uploads') : '';
-    if (target) {
-      fs.mkdirSync(target, { recursive:true });
-      ignoreInGit(cwd);
-    }
+    const target = safeUploadTarget(cwd);
     for (const id of ids) {
       if (!UPLOAD_ID.test(id)) continue;
       let name;
@@ -94,16 +119,29 @@ export function uploadStore(dataDir) {
   return { stage, adopt, discard, place };
 }
 
-// Adds .shed/ to the repository's local exclude list (never to its .gitignore), so uploads are not committed.
+// Adds .shed/ to the repository's local exclude list (never to its .gitignore), including linked worktrees and subdirs.
 function ignoreInGit(cwd) {
-  const exclude = path.join(cwd, '.git', 'info', 'exclude');
-  if (!fs.existsSync(path.join(cwd, '.git'))) return;
+  let exclude = '';
   try {
+    exclude = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-path', 'info/exclude'], { cwd, encoding:'utf8', timeout:3000, stdio:['ignore', 'pipe', 'ignore'] }).trim();
+  } catch {
+    try {
+      const dotGit = path.join(cwd, '.git');
+      if (!fs.lstatSync(dotGit).isSymbolicLink() && fs.statSync(dotGit).isDirectory()) {
+        exclude = path.join(dotGit, 'info', 'exclude');
+      }
+    } catch { return; }
+  }
+  if (!exclude) return;
+  try {
+    const infoDir = path.dirname(exclude);
+    try { if (fs.lstatSync(infoDir).isSymbolicLink()) return; } catch { /* does not exist yet */ }
+    try { if (fs.lstatSync(exclude).isSymbolicLink()) return; } catch { /* does not exist yet */ }
     const current = fs.existsSync(exclude) ? fs.readFileSync(exclude, 'utf8') : '';
     if (/^\/?\.shed\/?$/m.test(current)) return;
-    fs.mkdirSync(path.dirname(exclude), { recursive:true });
+    fs.mkdirSync(infoDir, { recursive:true });
     fs.appendFileSync(exclude, `${current && !current.endsWith('\n') ? '\n' : ''}# Files sent to agents from Shed\n.shed/\n`);
-  } catch { /* a worktree's .git is a file; leaving it alone is fine */ }
+  } catch { /* not writable */ }
 }
 
 export function attachmentNote(paths) {

@@ -20,7 +20,7 @@ import { initPush, pushPublicKey, subscribe, unsubscribe, notify, isSubscribed, 
 import { listArtifacts, resolveInside, sendFile } from './files.js';
 import { repoRoot, changes as gitChanges, fileDiff, branchChanges, branchFileDiff, commitAll, discardFile, push as gitPush, pullRequest, createPullRequest, failedCheckLogs, sessionWorktree, listWorktrees, removeWorktree, mergeWorktree, listIssues } from './git.js';
 import { compareStore, compareSummary, buildReviewPrompt } from './compare.js';
-import { checkpointStore, captureCheckpoint, revertToCheckpoint, checkpointChanges, checkpointFileDiff } from './checkpoints.js';
+import { checkpointStore, captureCheckpoint, revertToCheckpoint, checkpointChanges, checkpointFileDiff, pruneWorktreeCheckpointRefs } from './checkpoints.js';
 import { queueStore, queueSummary, planModePrompt, steerPrompt } from './queue.js';
 import { discoverScripts, scriptResultsFor, runProjectScript } from './scripts.js';
 import { remoteStore, probeTailscale, findCloudflared } from './remote.js';
@@ -37,6 +37,7 @@ import { deviceSwitch } from './device-switch.js';
 import { factoryRemote } from './factory-remote.js';
 import { factoryStore, factorySummary, runSummary, findFactoryAgent, applyAgentSetup, buildOrchestratorPrompt, buildWorkerPrompt, ROLE_PRESETS, STARTER_TEMPLATES } from './factories.js';
 
+process.on('unhandledRejection', err => console.error('Unhandled rejection:', err));
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const publicDir = path.join(root, 'public');
 const dataDir = process.env.LAYA_DATA_DIR || process.env.JEV_DATA_DIR || path.join(root, '.jev-data');
@@ -103,8 +104,17 @@ function commandExists(command) {
   return spawnSync('which', [command], { encoding: 'utf8' }).status === 0;
 }
 function loadTasks() {
-  try { return JSON.parse(fs.readFileSync(taskFile, 'utf8')).map(t => !t.delivery && (t.status === 'running' || t.status === 'queued') ? { ...t, status: 'interrupted' } : t); }
-  catch { return []; }
+  try {
+    return JSON.parse(fs.readFileSync(taskFile, 'utf8')).map(t => {
+      if (!t.delivery && ['running', 'queued', 'cancelling'].includes(t.status)) return { ...t, status: 'interrupted' };
+      if (t.delivery === 'terminal' && t.starting) {
+        if (!t.tty) return { ...t, starting: false, status: 'interrupted', error: 'Shed restarted before opening the terminal.' };
+        const { starting, ...rest } = t;
+        return rest;
+      }
+      return t;
+    });
+  } catch { return []; }
 }
 function loadSettings() {
   try {
@@ -143,17 +153,21 @@ const PROXY_HEADERS = ['cf-connecting-ip', 'cf-ray', 'tailscale-user-login', 'x-
 function isDirectLocal(req) {
   return LOOPBACK.includes(req.socket.remoteAddress) && !PROXY_HEADERS.some(h => req.headers[h] !== undefined);
 }
-// The visitor's real address: cloudflared reports CF-Connecting-IP, Tailscale and reverse proxies report X-Forwarded-For.
+// The visitor's real address: cloudflared reports CF-Connecting-IP; Tailscale and reverse proxies append X-Forwarded-For on the right.
 function clientIp(req) {
   if (LOOPBACK.includes(req.socket.remoteAddress)) {
     if (typeof req.headers['cf-connecting-ip'] === 'string') return req.headers['cf-connecting-ip'].slice(0, 64);
     if (typeof req.headers['x-forwarded-for'] === 'string') {
-      const first = req.headers['x-forwarded-for'].split(',')[0]?.trim();
-      if (first) return first.slice(0, 64);
+      const last = req.headers['x-forwarded-for'].split(',').at(-1)?.trim();
+      if (last) return last.slice(0, 64);
     }
     if (typeof req.headers['tailscale-user-login'] === 'string') return req.headers['tailscale-user-login'].slice(0, 64);
   }
   return req.socket.remoteAddress || 'unknown';
+}
+function safeEqual(a, b) {
+  const ba = Buffer.from(String(a || '')), bb = Buffer.from(String(b || ''));
+  return ba.length > 0 && ba.length === bb.length && crypto.timingSafeEqual(ba, bb);
 }
 function isLocalRequest(req) {
   if (!isDirectLocal(req)) return false;
@@ -337,6 +351,8 @@ function refreshTerminalTasks() {
       if (result && (result.status !== task.status || (result.output ?? task.output) !== task.output || (result.error || '') !== task.error)) {
         Object.assign(task, { status:result.status, output:result.output ?? task.output, error:result.error || '', undelivered:Boolean(result.undelivered), updatedAt:new Date().toISOString() });
         changed = true;
+        if (result.status === 'completed') recordPostTurnCheckpoint(task);
+        if (result.status !== 'running') startupScreens.delete(task.id);
       }
       continue;
     }
@@ -347,7 +363,8 @@ function refreshTerminalTasks() {
       if (result && (result.status !== task.status || (result.output ?? task.output) !== task.output || (result.error || '') !== task.error)) {
         Object.assign(task, { status:result.status, output:result.output ?? task.output, error:result.error || '', undelivered:Boolean(result.undelivered), updatedAt:new Date().toISOString() });
         changed = true;
-        if (result.status !== 'running') sessionsChanged = true;
+        if (result.status === 'completed') recordPostTurnCheckpoint(task);
+        if (result.status !== 'running') { sessionsChanged = true; startupScreens.delete(task.id); }
       }
       continue;
     }
@@ -357,7 +374,7 @@ function refreshTerminalTasks() {
       const record = pid && [...live].find(([, info]) => info.pid === pid);
       if (!record) {
         if (startupPrompt(task)) { changed = true; continue; }
-        if (Date.now() - Date.parse(task.createdAt) > 120000) { Object.assign(task, { status:'failed', undelivered:true, error:'Claude did not start in the new Terminal window. Check that window on the Mac.', updatedAt:new Date().toISOString() }); changed = true; }
+        if (Date.now() - Date.parse(task.createdAt) > 120000) { Object.assign(task, { status:'failed', undelivered:true, error:'Claude did not start in the new Terminal window. Check that window on the Mac.', updatedAt:new Date().toISOString() }); startupScreens.delete(task.id); changed = true; }
         continue;
       }
       task.claudeSessionId = record[0];
@@ -366,7 +383,21 @@ function refreshTerminalTasks() {
     }
     if (!task.transcriptFile) {
       task.transcriptFile = sessions(true).find(session => session.harness === 'claude' && session.nativeId === task.claudeSessionId)?.file || '';
-      if (!task.transcriptFile) continue;
+      if (!task.transcriptFile) {
+        const info = live.get(task.claudeSessionId);
+        if (!info) {
+          Object.assign(task, { status:'failed', undelivered:true, error:'The Claude session closed before creating its transcript.', updatedAt:new Date().toISOString() });
+          startupScreens.delete(task.id);
+          changed = true;
+        } else if (startupPrompt(task)) {
+          changed = true;
+        } else if (Date.now() - Date.parse(task.createdAt) > 300000) {
+          Object.assign(task, { status:'failed', undelivered:true, error:'Claude has not recorded this message after five minutes. Check the terminal on the Mac.', updatedAt:new Date().toISOString() });
+          startupScreens.delete(task.id);
+          changed = true;
+        }
+        continue;
+      }
       changed = true;
     }
     const progress = claudeTerminalProgress(task);
@@ -384,6 +415,8 @@ function refreshTerminalTasks() {
     if (status !== task.status || output !== task.output || error !== task.error) {
       Object.assign(task, { status, output, error, updatedAt:new Date().toISOString() });
       changed = true;
+      if (status === 'completed') recordPostTurnCheckpoint(task);
+      if (status !== 'running') startupScreens.delete(task.id);
     }
   }
   if (changed) saveTasks();
@@ -429,12 +462,13 @@ function refreshLiveStatus() {
   // Each new one is announced once (its transcript may not exist yet, so it can stay missing from the list for a while).
   const appeared = [...now.keys()].filter(id => !byId.has(id) && !announcedLive.has(id));
   appeared.forEach(id => announcedLive.add(id));
+  for (const id of announcedLive) if (!now.has(id)) announcedLive.delete(id);
   const closed = list.some(s => (s.harness === 'claude' || (['codex', 'antigravity'].includes(s.harness) && s.tty)) && s.liveState !== 'history' && !now.has(s.id));
   // A live session whose transcript has just appeared in the list is news for open pages too.
   const listedLive = new Set(list.filter(s => now.has(s.id)).map(s => s.id));
   const newlyListed = [...listedLive].some(id => !lastListedLive.has(id));
   lastListedLive = listedLive;
-  if (appeared.length || closed || newlyListed) { if (appeared.length || closed) sessions(true); return broadcast('sessions', {}); }
+  if (appeared.length || closed || newlyListed) { sessions(true); return broadcast('sessions', {}); }
   const changes = [];
   for (const [id, liveState] of now) {
     const session = byId.get(id);
@@ -453,7 +487,8 @@ async function watchAndNotify() {
   try { refreshQueuedTasks(); } catch (error) { console.error(`Task refresh failed: ${error.message}`); }
   syncExchanges();
   const statuses = new Map(tasks.map(t => [t.id, t.status]));
-  const asking = new Set(sessions().filter(s => s.liveState === 'asking').map(s => s.id));
+  const sessionList = sessions();
+  const asking = new Set(sessionList.filter(s => s.liveState === 'asking').map(s => s.id));
   const first = !seen.tasks;
   const prefs = notifyPrefs();
   if (!first && pushCount()) {
@@ -466,7 +501,8 @@ async function watchAndNotify() {
     }
     if (prefs.asking) for (const id of asking) {
       if (seen.asking.has(id)) continue;
-      const session = sessions().find(s => s.id === id);
+      const session = sessionList.find(s => s.id === id);
+      if (!session) continue;
       notify({ title:`${label[session.harness] || session.harness} needs your OK`, body:`${projectLabel(session.cwd)}: ${session.title}`.slice(0, 160), url:`/?session=${encodeURIComponent(id)}`, tag:`ask-${id}` }).catch(() => {});
     }
   }
@@ -484,6 +520,7 @@ function refreshQueuedTasks() {
     if (task.status !== progress.status || task.output !== progress.output || task.error !== (progress.error || '')) {
       Object.assign(task, { status:progress.status, output:progress.output, error:progress.error || '', updatedAt:new Date().toISOString() });
       changed = true;
+      if (progress.status === 'completed') recordPostTurnCheckpoint(task);
     }
   }
   if (changed) saveTasks();
@@ -537,8 +574,9 @@ function autoWorkspace(prompt, preview) {
 }
 async function routeInput(input, preview = false) {
   const cachedHealth = harnessHealth();
-  const health = Object.keys(cachedHealth || {}).length ? cachedHealth : await checkHealth();
-  if (Object.keys(cachedHealth || {}).length) checkHealth().catch(() => {});
+  const hasCheckedHealth = Object.values(cachedHealth || {}).some(h => h?.checkedAt);
+  const health = hasCheckedHealth ? cachedHealth : await checkHealth();
+  if (hasCheckedHealth) checkHealth().catch(() => {});
   const healthyHarnesses = Object.entries(health).filter(([, status]) => status.state === 'ready').map(([name]) => name);
   if (input.harness && input.harness !== 'auto' && !healthyHarnesses.includes(input.harness)) throw new Error(health[input.harness]?.detail || `${input.harness} is not ready.`);
   const chosen = input.harness && input.harness !== 'auto';
@@ -617,7 +655,18 @@ function send(res, status, value, headers = {}) {
   writeJson(res, status, JSON.stringify(value), headers);
 }
 function cookies(req) {
-  return Object.fromEntries((req.headers.cookie || '').split(';').map(x => x.trim().split('=').map(decodeURIComponent)).filter(x => x.length === 2));
+  const out = {};
+  for (const part of String(req.headers.cookie || '').split(';')) {
+    const trimmed = part.trim();
+    const eq = trimmed.indexOf('=');
+    if (eq <= 0) continue;
+    const rawKey = trimmed.slice(0, eq).trim(), rawVal = trimmed.slice(eq + 1);
+    let key = rawKey, val = rawVal;
+    try { key = decodeURIComponent(rawKey); } catch {}
+    try { val = decodeURIComponent(rawVal); } catch {}
+    out[key] = val;
+  }
+  return out;
 }
 // Devices: every browser that signs in gets its own random session key (stored only as a hash), so one device can be
 // signed out without touching the others. A device signing in from outside the Mac must be approved on the Mac, or
@@ -645,10 +694,12 @@ function newShortPairingCode() {
   shortPairingCodes.set(digits, Date.now() + PAIRING_TTL_MS);
   return `${digits.slice(0, 3)}-${digits.slice(3)}`;
 }
+let shortPairFails = 0;
 function usePairingCode(code) {
   if (typeof code !== 'string') return false;
   const trimmed = code.trim();
   if (!trimmed) return false;
+  prunePairingCodes();
   if (pairingCodes.has(trimmed)) {
     const valid = pairingCodes.get(trimmed) > Date.now();
     pairingCodes.delete(trimmed);
@@ -658,7 +709,12 @@ function usePairingCode(code) {
   if (/^\d{6}$/.test(digits) && shortPairingCodes.has(digits)) {
     const valid = shortPairingCodes.get(digits) > Date.now();
     shortPairingCodes.delete(digits);
+    if (valid) shortPairFails = 0;
     return valid;
+  }
+  if (/^\d{6}$/.test(digits) && shortPairingCodes.size) {
+    shortPairFails++;
+    if (shortPairFails >= 5) { shortPairingCodes.clear(); shortPairFails = 0; }
   }
   return false;
 }
@@ -690,7 +746,7 @@ function deviceFor(req) {
 function isAuthorized(req) {
   // The master token (and the old shared cookie that carried it) only works typed on this Mac, never through the tunnel.
   const legacy = cookies(req).laya_auth || cookies(req).jev_auth || (req.headers.authorization || '').replace(/^Bearer /i, '');
-  if (legacy && isDirectLocal(req) && legacy.length === token.length && crypto.timingSafeEqual(Buffer.from(legacy), Buffer.from(token))) return true;
+  if (legacy && isDirectLocal(req) && safeEqual(legacy, token)) return true;
   const device = deviceFor(req);
   if (!device || device.status !== 'approved') return false;
   if (Date.now() - Date.parse(device.lastSeenAt) > 5 * 60 * 1000 || device.lastIp !== clientIp(req)) { device.lastSeenAt = new Date().toISOString(); device.lastIp = clientIp(req); saveSettings(); }
@@ -704,7 +760,7 @@ async function canApproveFrom(req) {
   if (!LOOPBACK.includes(req.socket.remoteAddress) || req.headers['cf-connecting-ip'] !== undefined || req.headers['cf-ray'] !== undefined) return false;
   const device = deviceFor(req);
   if (!device || device.status !== 'approved') return false;
-  const ip = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  const ip = String(req.headers['x-forwarded-for'] || '').split(',').at(-1)?.trim() || '';
   if (!isTailnetIp(ip)) return false;
   const [net, who] = await Promise.all([tailnet().catch(() => null), whois(ip).catch(() => null)]);
   return Boolean(net?.self && who && who.userId !== undefined && who.userId === net.self.userId && !(who.tags || []).length);
@@ -828,9 +884,10 @@ async function autoCloseIdle() {
       hours:prefs.hours,
       tasks,
       statusOf:s => {
-        if (s.harness === 'claude') return claudeLive.get(s.nativeId)?.statusUpdatedAt || 0;
-        if (s.harness === 'antigravity' && s.file) { try { return fs.statSync(s.file).mtimeMs; } catch {} }
-        return 0;
+        const procStart = s.tty ? processStartMs(pidOnTty(s.tty, cliProcessNames(s.harness))) : 0;
+        if (s.harness === 'claude') return Math.max(claudeLive.get(s.nativeId)?.statusUpdatedAt || 0, procStart);
+        if (s.harness === 'antigravity' && s.file) { try { return Math.max(fs.statSync(s.file).mtimeMs, procStart); } catch {} }
+        return procStart;
       },
     });
     for (const session of idle) {
@@ -1146,6 +1203,7 @@ async function stopFactoryAgent(run, nodeId, { silentLog = false } = {}) {
     }
   }
   if (!silentLog) factories.addLog(run.id, { fromNodeId: 'user', fromName: 'You', text: `Stopped ${node.name}.` });
+  sessions(true);
   factories.saveRuns();
   syncFactories();
   broadcast('factories', { runId: run.id });
@@ -1216,6 +1274,7 @@ async function messageFactoryOrchestrator(run, input) {
       const target = endTarget(existing);
       if (target) await endAgent(target).catch(() => {});
       cancelSessionTasks(existing.id, 'Steered by user.');
+      sessions(true);
     } else if (ag.permissionsChanged && existing.tty && existing.liveState !== 'working') {
       const target = endTarget(existing);
       if (target) await endAgent(target).catch(() => {});
@@ -1246,7 +1305,7 @@ async function messageFactoryOrchestrator(run, input) {
     }
     factories.addLog(run.id, { fromNodeId: 'user', fromName: 'You', text: `Messaged ${orch.name}: ${userText.slice(0, 160)}` });
     broadcast('factories', { runId: run.id });
-    return { status, value: { ...value, run: runSummary(run) } };
+    return { status, value: { ...value, ...(value.task ? { task: publicTask(value.task) } : {}), run: runSummary(run) } };
   }
 
   // Fallback: no discovered orchestrator session yet (e.g. headless CLI without session_id) — start a continuation turn in the same run workspace.
@@ -1345,6 +1404,7 @@ async function drainQueue(targetSessionId = '') {
       broadcast('queue', { sessionId:sid });
       broadcast('sessions', {});
     } catch (error) {
+      queue.requeueFront(next);
       console.error(`Queue dispatch failed for ${sid}: ${error.message}`);
     } finally {
       drainingSessions.delete(sid);
@@ -1510,9 +1570,18 @@ async function agentRoute(req, res, pathname) {
 }
 // Shed on the other devices of your tailnet (server/mesh-api.js).
 const meshSettings = meshStore(dataDir);
+const endOwnLocal = async session => {
+  const target = endTarget(session);
+  if (!target) return { ok:true, ended:false };
+  const result = await endAgent(target);
+  cancelSessionTasks(session.id, 'Ended from another device.');
+  sessions(true); broadcast('sessions', {});
+  if (!result.stopped) throw new Error('close its Terminal window on the Mac.');
+  return { ok:true, ended:true };
+};
 const mesh = createMesh({
   store:meshSettings, label, shedCli, talkers:TALKERS, exchanges,
-  sessions, publicSession, sessionMessages, createTask, sendExchange, refreshQueuedTasks, syncExchanges, broadcast,
+  sessions, publicSession, sessionMessages, endSession:endOwnLocal, createTask, sendExchange, refreshQueuedTasks, syncExchanges, broadcast,
   task:id => tasks.find(t => t.id === id), publicTask, markTask:(id, patch) => { const t = tasks.find(x => x.id === id); if (t) updateTask(t, patch); },
   cancelTask,
   readyHarnesses:() => Object.entries(harnessHealth() || {}).filter(([name, h]) => h.state === 'ready' && available[name]).map(([name]) => name),
@@ -1522,14 +1591,7 @@ const remoteAgents = factoryRemote({ mesh, tasks:() => tasks, save:saveTasks, on
 setInterval(() => remoteAgents.poll().catch(error => console.error(`Remote agents: ${error.message}`)), 4000).unref();
 const moves = deviceSwitch({
   mesh, sessions:() => sessions(true), roots:() => meshSettings.roots(),
-  endOwn:async session => {
-    const target = endTarget(session);
-    if (!target) return;
-    const result = await endAgent(target);
-    cancelSessionTasks(session.id, 'Moved to another device.');
-    sessions(true); broadcast('sessions', {});
-    if (!result.stopped) throw new Error('close its Terminal window on the Mac.');
-  },
+  endOwn:endOwnLocal,
 });
 function transcriptSize(file) { try { return fs.statSync(file).size; } catch { return 0; } }
 function titleFor(prompt) { return prompt.replace(/\s+/g, ' ').trim().slice(0, 90); }
@@ -1574,7 +1636,6 @@ async function chooseOption(tty, input) {
 }
 
 // Claude, Codex and Antigravity run in a visible Terminal: typed into the tab that already holds the session, or a new window that resumes it.
-const QUESTION_ON_SCREEN = /Do you want to|Esc to cancel|Enter to confirm|enter Confirm|enter Toggle|Allow .*\?|\(y\/n\)|\[y\/n\]|Terms of Service|Choose your color scheme|❯\s*1\.|›\s*1\.\s|Would you like to|Press enter to confirm|trust this folder/i;
 // The request returns as soon as the task exists; typing into Terminal (about a second of AppleScript and a pause)
 // runs in the background, so sending feels instant and the server keeps answering other requests meanwhile.
 function startTerminalTask(task, route, modelDecision, cwd, agentPrompt, skipPermissions) {
@@ -1593,13 +1654,18 @@ async function deliverToTerminal(task, route, modelDecision, cwd, agentPrompt, s
       // Never type a message while the agent shows a question: the Return would pick whatever option is highlighted
       // (for example "No, exit" on a folder-trust question).
       const liveScreen = await readTerminalAsync(session.tty, 18) || '';
-      const isAsking = task.harness === 'antigravity' ? parseTerminalScreen(liveScreen, 'antigravity').asking : QUESTION_ON_SCREEN.test(liveScreen);
+      const screenParsed = parseTerminalScreen(liveScreen, task.harness);
+      const isAsking = task.harness === 'antigravity'
+        ? screenParsed.asking
+        : screenParsed.asking || Boolean(parseMenu(liveScreen)) || (!footerMode(liveScreen) && /Terms of Service|Choose your color scheme|trust this folder/i.test(liveScreen));
       if (isAsking) throw new Error(`${harnessName} is waiting for an answer in its Terminal. Answer it from the Terminal tab first, then send your message again.`);
       // A model picked in the drawer: Claude switches with /model first, and the message follows once it's done.
       if (task.harness === 'claude' && modelDecision.source === 'selected' && terminalModel(modelDecision.model)) {
         await typeIntoTerminalAsync(session.tty, `/model ${modelDecision.model}`, { prompt:true, agent:'claude' });
         await new Promise(resolve => setTimeout(resolve, 1500));
-        if (QUESTION_ON_SCREEN.test(await readTerminalAsync(session.tty, 14) || '')) throw new Error(`Claude asked something after /model ${modelDecision.model}. Answer it from the Terminal tab, then send your message again.`);
+        const afterModel = await readTerminalAsync(session.tty, 14) || '';
+        const modelParsed = parseTerminalScreen(afterModel, 'claude');
+        if (modelParsed.asking || Boolean(parseMenu(afterModel))) throw new Error(`Claude asked something after /model ${modelDecision.model}. Answer it from the Terminal tab, then send your message again.`);
       }
       // Where the transcript ends now: Shed looks for the message (and the reply) from here on.
       const transcriptFile = session.file || (task.harness === 'antigravity' ? antigravityCliTranscriptPath(session.nativeId) : '');
@@ -1612,7 +1678,7 @@ async function deliverToTerminal(task, route, modelDecision, cwd, agentPrompt, s
       const promptFile = path.join(promptDir, `${task.id}.txt`);
       fs.writeFileSync(promptFile, agentPrompt, { mode:0o600 });
       // --no-alt-screen keeps Codex's output in Terminal's scrollback, which is what the drawer's terminal view reads.
-      const argv = ['codex', ...(session ? ['resume', session.nativeId] : []), '--no-alt-screen', ...(modelDecision.model ? ['--model', modelDecision.model] : []), ...(skipPermissions ? ['--dangerously-bypass-approvals-and-sandbox'] : [])];
+      const argv = ['codex', ...(session ? ['resume', session.nativeId] : []), '--no-alt-screen', ...(modelDecision.model ? ['--model', modelDecision.model] : []), ...(skipPermissions ? ['--dangerously-bypass-approvals-and-sandbox'] : []), '--'];
       trustShedWorkspace(task.harness, cwd);
       const tty = await openTerminalAsync(cwd, argv, promptFile);
       Object.assign(task, { tty, permissions:skipPermissions ? 'skip' : 'default', ...(session ? { transcriptFile:session.file, nativeSessionId:session.nativeId } : {}), output:`Opened a new Terminal window on the Mac (${tty.replace('/dev/', '')}).${skipPermissions ? '' : ' Codex will ask there before running commands; answer from the Terminal view.'}` });
@@ -1634,7 +1700,7 @@ async function deliverToTerminal(task, route, modelDecision, cwd, agentPrompt, s
       const promptFile = path.join(promptDir, `${task.id}.txt`);
       fs.writeFileSync(promptFile, agentPrompt, { mode:0o600 });
       if (session) task.transcriptOffset = transcriptSize(session.file);
-      const argv = ['claude', ...(session ? ['--resume', session.nativeId] : []), ...(modelDecision.model ? ['--model', modelDecision.model] : []), ...(skipPermissions ? ['--dangerously-skip-permissions'] : ['--allow-dangerously-skip-permissions'])];
+      const argv = ['claude', ...(session ? ['--resume', session.nativeId] : []), ...(modelDecision.model ? ['--model', modelDecision.model] : []), ...(skipPermissions ? ['--dangerously-skip-permissions'] : ['--allow-dangerously-skip-permissions']), '--'];
       trustShedWorkspace(task.harness, cwd);
       const tty = await openTerminalAsync(cwd, argv, promptFile);
       Object.assign(task, { tty, permissions:skipPermissions ? 'skip' : 'default', output:`Opened a new Terminal window on the Mac (${tty.replace('/dev/', '')}).${skipPermissions ? '' : ' Claude will ask there before using tools; answer from the Terminal view.'}` });
@@ -1675,7 +1741,7 @@ function startTask(input, route, modelDecision, requestedCwd = '') {
     routeReason: route.reason, routeSource: route.source || 'local', routeFallbackReason:route.fallbackReason || '',
     model:modelDecision.model, modelReason:modelDecision.reason, modelSource:modelDecision.source, modelFallbackReason:modelDecision.fallbackReason || '', cwd, output: '', error: '',
     createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
-    ...(attachments.length ? { attachments } : {}), ...(attachments.length || longPrompt ? { agentPrompt } : {}),
+    ...(attachments.length ? { attachments } : {}), ...(attachments.length || longPrompt || agentPrompt !== input.prompt.trim() ? { agentPrompt } : {}),
   };
   tasks.unshift(task); saveTasks();
   // Codex open in the desktop app (no terminal) takes queued messages; everything else runs in a visible Terminal.
@@ -1691,19 +1757,22 @@ function startTask(input, route, modelDecision, requestedCwd = '') {
   const modelArgs = modelDecision.model ? ['--model', modelDecision.model] : [];
   function buildArgs(resumeSession, promptText) {
     if (harness === 'codex') return resumeSession ? ['exec', 'resume', '--json', '--skip-git-repo-check', ...modelArgs, ...(skip ? ['--dangerously-bypass-approvals-and-sandbox'] : []), resumeSession.nativeId, '-'] : ['exec', '--json', '--skip-git-repo-check', ...modelArgs, ...(skip ? ['--dangerously-bypass-approvals-and-sandbox'] : []), '-C', cwd, '-'];
-    if (harness === 'claude') return ['-p', promptText, '--output-format', 'stream-json', '--verbose', ...(mode === 'plan' ? ['--permission-mode', 'plan'] : []), ...modelArgs, ...(skip ? ['--dangerously-skip-permissions'] : []), ...(resumeSession ? ['--resume', resumeSession.nativeId] : [])];
+    if (harness === 'claude') return ['-p', '--output-format', 'stream-json', '--verbose', ...(mode === 'plan' ? ['--permission-mode', 'plan'] : []), ...modelArgs, ...(skip ? ['--dangerously-skip-permissions'] : []), ...(resumeSession ? ['--resume', resumeSession.nativeId] : []), '--', promptText];
     if (harness === 'gemini') return ['-p', promptText, '-o', 'stream-json', ...modelArgs, ...(skip ? ['--yolo'] : []), ...(resumeSession ? ['--resume', resumeSession.nativeId] : [])];
-    if (harness === 'pi') return ['-p', '--mode', 'json', ...modelArgs, ...(resumeSession ? ['--session', resumeSession.file] : []), promptText];
+    if (harness === 'pi') return ['-p', '--mode', 'json', ...modelArgs, ...(resumeSession ? ['--session', resumeSession.file] : []), '--', promptText];
     if (harness === 'antigravity') {
       trustShedWorkspace('antigravity', cwd);
       return ['-p', promptText, '--output-format', 'stream-json', ...modelArgs, ...(resumeSession ? ['--conversation', resumeSession.nativeId] : []), ...(skip ? ['--dangerously-skip-permissions'] : [])];
     }
-    return ['run', '--format', 'json', ...modelArgs, ...(skip ? ['--auto'] : []), ...(resumeSession ? ['--session', resumeSession.nativeId] : []), promptText];
+    return ['run', '--format', 'json', ...modelArgs, ...(skip ? ['--auto'] : []), ...(resumeSession ? ['--session', resumeSession.nativeId] : []), '--', promptText];
   }
   function launch(resumeSession, promptText, retried = false) {
     const args = buildArgs(resumeSession, promptText);
     const child = spawn(command, args, { cwd, env: { ...process.env, NO_COLOR: '1' }, stdio: ['pipe', 'pipe', 'pipe'] });
     active.set(task.id, child);
+    child.stdin.on('error', () => {});
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
     if (harness === 'codex') child.stdin.end(promptText); else child.stdin.end();
     let pending = '';
     let agStreamed = '';
@@ -1769,7 +1838,7 @@ function startTask(input, route, modelDecision, requestedCwd = '') {
         return;
       }
       const agFailed = harness === 'antigravity' && ['ERROR', 'INVALID'].includes(agResultStatus);
-      updateTask(task, { status: task.status === 'cancelling' ? 'cancelled' : code === 0 && !agFailed ? 'completed' : 'failed', exitCode: code, updatedAt: new Date().toISOString() });
+      updateTask(task, { status: ['cancelling', 'cancelled'].includes(task.status) ? 'cancelled' : code === 0 && !agFailed ? 'completed' : 'failed', exitCode: code, updatedAt: new Date().toISOString() });
       active.delete(task.id); sessions(true);
       if (task.factoryRunId) syncFactories();
       recordPostTurnCheckpoint(task);
@@ -1784,6 +1853,12 @@ async function cancelTask(id) {
   const task = tasks.find(t => t.id === id), child = active.get(id);
   if (task && child) { updateTask(task, { status:'cancelling' }); child.kill('SIGTERM'); return { status:200, value:{ task:publicTask(task) } }; }
   if (task?.delivery === 'remote' && task.status === 'running') { await remoteAgents.cancel(task); return { status:200, value:{ task:publicTask(task) } }; }
+  if (task?.delivery === 'queue' && ['queued', 'running'].includes(task.status)) {
+    const thread = task.sessionId?.startsWith('codex:') ? task.sessionId.slice('codex:'.length) : '';
+    if (thread) await interruptCodexThread(thread).catch(() => {});
+    updateTask(task, { status:'cancelled', error:'Cancelled from Shed.', updatedAt:new Date().toISOString() });
+    return { status:200, value:{ task:publicTask(task) } };
+  }
   // A task running in a Terminal window: end the agent in that window.
   if (task?.delivery === 'terminal' && task.tty && ['running', 'cancelling'].includes(task.status)) {
     const command = cliProcessNames(task.harness);
@@ -1956,8 +2031,8 @@ function publicBase(req) {
 }
 
 const server = http.createServer(async (req, res) => {
-  const pathname = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`).pathname;
   try {
+    const pathname = new URL(req.url || '/', 'http://localhost').pathname;
     if (!pathname.startsWith('/api/')) return serveStatic(req, res, pathname);
     if (!checkOrigin(req)) return send(res, 403, { error: 'Invalid origin.' });
     if (pathname === '/api/auth/status' && req.method === 'GET') return send(res, 200, { passwordConfigured:passwordConfigured(), canSetup:isLocalRequest(req) && !passwordConfigured() });
@@ -1974,13 +2049,18 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/api/auth' && req.method === 'POST') {
       // Failed sign-ins are limited per visitor (their real address, not the tunnel's) and in total per hour.
       const ip = clientIp(req);
+      // Prune stale IP buckets so failed probes cannot grow `attempts` unboundedly.
+      if (attempts.size > 500) {
+        const cutoff = Date.now() - 3600000;
+        for (const [k, v] of attempts) if (!v.some(at => at >= cutoff)) attempts.delete(k);
+      }
       const recent = (attempts.get(ip) || []).filter(at => Date.now() - at < 60000);
       const hourly = (attempts.get('*') || []).filter(at => Date.now() - at < 3600000);
       if (recent.length >= 8 || hourly.length >= 60) return send(res, 429, { error:'Too many sign-in attempts. Try again later.' });
       const input = await body(req);
       const suppliedToken = typeof input.token === 'string' ? input.token.trim() : '';
       const suppliedPassword = typeof input.password === 'string' ? input.password : '';
-      const validToken = isDirectLocal(req) && suppliedToken.length === token.length && crypto.timingSafeEqual(Buffer.from(suppliedToken), Buffer.from(token));
+      const validToken = isDirectLocal(req) && safeEqual(suppliedToken, token);
       const validPassword = passwordConfigured() && verifyPassword(suppliedPassword, settings.passwordHash);
       if (!validToken && !validPassword) {
         recent.push(Date.now()); hourly.push(Date.now()); attempts.set(ip, recent); attempts.set('*', hourly);
@@ -1990,6 +2070,11 @@ const server = http.createServer(async (req, res) => {
       attempts.delete(ip);
       const local = isDirectLocal(req);
       const paired = !local && usePairingCode(input.pairCode);
+      if (!local && !paired) {
+        const pendingAll = devices().filter(d => d.status === 'pending' && Date.now() - Date.parse(d.createdAt) < 86400000);
+        const pendingIp = pendingAll.filter(d => d.lastIp === ip);
+        if (pendingAll.length >= 20 || pendingIp.length >= 5) return send(res, 429, { error:'Too many devices waiting for approval. Approve or revoke one on your Mac first.' });
+      }
       const { device, key } = createDevice(req, local || paired ? 'approved' : 'pending');
       if (!local && !settings.phoneConnectedAt) { settings = { ...settings, phoneConnectedAt:new Date().toISOString() }; saveSettings(); }
       if (device.status === 'pending') notify({ title:'New device wants to use Shed', body:`${device.name} from ${device.lastIp}. Approve it on your Mac or another signed-in device, or ignore this to keep it out.`, url:'/?view=settings', tag:`device-${device.id}` }).catch(() => {});
@@ -2032,7 +2117,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (pathname.startsWith('/api/agent/')) {
       const supplied = (req.headers.authorization || '').replace(/^Bearer /i, '');
-      if (!isDirectLocal(req) || supplied.length !== agentKey.length || !crypto.timingSafeEqual(Buffer.from(supplied), Buffer.from(agentKey))) return send(res, 401, { error:'Shed did not accept this command. Run it from an agent session on the Mac where Shed runs.' });
+      if (!isDirectLocal(req) || !safeEqual(supplied, agentKey)) return send(res, 401, { error:'Shed did not accept this command. Run it from an agent session on the Mac where Shed runs.' });
       return agentRoute(req, res, pathname);
     }
     if (!isAuthorized(req)) return send(res, 401, { error: 'Authentication required.' });
@@ -2115,7 +2200,7 @@ const server = http.createServer(async (req, res) => {
       // The list versions match what /api/sessions and /api/tasks give, so the next poll answers "same".
       refreshQueuedTasks(); syncExchanges(); syncComparisons(); syncFactories();
       const sessionList = JSON.stringify({ sessions:sessions().map(publicSession) }), taskList = JSON.stringify({ tasks:tasks.slice(0, 60).map(taskSummary), exchanges:exchanges.all().slice(0, 40).map(exchangeSummary) });
-      const cached = harnessHealth(), health = Object.keys(cached || {}).length ? cached : await checkHealth();
+      const cached = harnessHealth(), health = Object.values(cached || {}).some(h => h?.checkedAt) ? cached : await checkHealth();
       const device = (await tailnet().catch(() => null))?.self?.name || tailnetName(os.hostname());
       return writeJson(res, 200, `{"me":${JSON.stringify(meInfo(req))},"device":${JSON.stringify(device)},"sessions":${sessionList.slice(12, -1)},"sessionsV":"${versionOf(sessionList)}","tasks":${taskList.slice(9, taskList.indexOf(',"exchanges":'))},"exchanges":${taskList.slice(taskList.indexOf(',"exchanges":') + 13, -1)},"tasksV":"${versionOf(taskList)}","comparisons":${JSON.stringify(comparisons.all().slice(0, 20).map(compareSummary))},"factoryRuns":${JSON.stringify(factories.allRuns().slice(0, 25).map(runSummary))},"harnesses":${JSON.stringify(health)},"models":${JSON.stringify(Object.fromEntries(harnesses.map(harness => [harness, modelConfig(harness, settings.modelRouting)])))}}`);
     }
@@ -2227,6 +2312,7 @@ const server = http.createServer(async (req, res) => {
       const input = await body(req);
       if (typeof input.path !== 'string' || !input.path.trim()) return send(res, 400, { error:'Choose a worktree to remove.' });
       const removed = await removeWorktree(input.path, { force:Boolean(input.force), deleteBranch:input.deleteBranch !== false });
+      await pruneWorktreeCheckpointRefs(checkpoints, removed.project, removed.removed);
       const affected = sessions().filter(s => s.cwd === removed.removed).map(s => s.id);
       if (affected.length) hideSessions(affected, true);
       broadcast('sessions', {});
@@ -2235,13 +2321,15 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/api/worktrees/cleanup' && req.method === 'POST') {
       const input = await body(req);
       const all = await listWorktrees();
+      const liveCwds = new Set(sessions().filter(s => s.liveState !== 'history' && s.cwd).map(s => s.cwd));
       const targets = Array.isArray(input.paths) && input.paths.length
         ? all.filter(w => input.paths.includes(w.path))
-        : all.filter(w => w.merged && !w.dirty);
+        : all.filter(w => w.merged && !w.dirty && !liveCwds.has(w.path));
       const removed = [], failed = [];
       for (const wt of targets) {
         try {
           const resWt = await removeWorktree(wt.path, { force:Boolean(input.force), deleteBranch:true });
+          await pruneWorktreeCheckpointRefs(checkpoints, resWt.project, resWt.removed);
           removed.push(resWt);
         } catch (error) { failed.push({ path:wt.path, branch:wt.branch, error:error.message }); }
       }
@@ -2319,7 +2407,8 @@ const server = http.createServer(async (req, res) => {
       if (!prompt) return send(res, 400, { error:'Write a message first.' });
       const chosen = [...new Set((Array.isArray(input.harnesses) ? input.harnesses : []).filter(h => harnesses.includes(h)))].slice(0, 4);
       if (chosen.length < 2) return send(res, 400, { error:'Pick at least 2 harnesses to compare.' });
-      const health = Object.keys(harnessHealth() || {}).length ? harnessHealth() : await checkHealth();
+      const cachedH = harnessHealth();
+      const health = Object.values(cachedH || {}).some(h => h?.checkedAt) ? cachedH : await checkHealth();
       const notReady = chosen.filter(h => health[h]?.state !== 'ready');
       if (notReady.length) return send(res, 400, { error:`Not ready: ${notReady.join(', ')}.` });
       const attachmentIds = Array.isArray(input.attachments) ? input.attachments.filter(id => typeof id === 'string' && UPLOAD_ID.test(id)).slice(0, 10) : [];
@@ -2345,7 +2434,7 @@ const server = http.createServer(async (req, res) => {
         } else if (baseCwd) {
           entryCwd = autoWorkspace(`${path.basename(baseCwd)}-${h}`, false);
         }
-        const planned = await planTask({ prompt, harness:h, model:String(input.models?.[h] || ''), cwd:entryCwd, newSession:true, sessionId:null, followup:'auto', attachments:[], attachmentPaths:sharedAttachments, ...(input.skipPermissions !== undefined ? { skipPermissions:Boolean(input.skipPermissions) } : {}) });
+        const planned = await planTask({ prompt, harness:h, model:String(input.models?.[h] || ''), cwd:entryCwd, anyCwd:true, newSession:true, sessionId:null, followup:'auto', attachments:[], attachmentPaths:sharedAttachments, ...(input.skipPermissions !== undefined ? { skipPermissions:Boolean(input.skipPermissions) } : {}) });
         // planTask may normalize cwd only against known sessions, so pass our isolated entryCwd explicitly to startTask
         const task = startTask(planned.input, planned.route, planned.model, entryCwd);
         Object.assign(task, { compareId:compId, ...(branch ? { branch, project } : {}) });
@@ -2374,7 +2463,8 @@ const server = http.createServer(async (req, res) => {
       if (!author) return send(res, 404, { error:'Session not found.' });
       if (!author.cwd || !fs.existsSync(author.cwd)) return send(res, 404, { error:'This session has no project folder on the Mac.' });
       const input = await body(req);
-      const health = Object.keys(harnessHealth() || {}).length ? harnessHealth() : await checkHealth();
+      const cachedH = harnessHealth();
+      const health = Object.values(cachedH || {}).some(h => h?.checkedAt) ? cachedH : await checkHealth();
       const ready = Object.entries(health).filter(([, st]) => st.state === 'ready').map(([name]) => name);
       const requested = typeof input.harness === 'string' && input.harness && input.harness !== 'auto' ? input.harness : '';
       const targetHarness = requested || ready.find(h => h !== author.harness) || ready[0];
@@ -2455,7 +2545,10 @@ const server = http.createServer(async (req, res) => {
             'Content-Disposition': `${query.get('download') === '1' ? 'attachment' : 'inline'}; filename="${fname}"`,
             ...(info.mime === 'image/svg+xml' ? { 'Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; sandbox" } : {}),
           });
-          return fs.createReadStream(info.full).pipe(res);
+          const stream = fs.createReadStream(info.full);
+          stream.on('error', () => { if (!res.headersSent) res.writeHead(404); res.destroy(); });
+          res.on('close', () => stream.destroy());
+          return stream.pipe(res);
         }
         return send(res, 200, { file: { path: info.rel, size: info.size, modifiedAt: info.modifiedAt, editable: info.editable, mime: info.mime, content: info.content } });
       }
@@ -2722,11 +2815,15 @@ const server = http.createServer(async (req, res) => {
         let prompt = typeof input.prompt === 'string' ? input.prompt.trim() : '';
         let mode = input.mode === 'plan' ? 'plan' : 'build';
         let modelChoice = typeof input.model === 'string' ? input.model : '';
-        let attachments = [];
+        let attachments = Array.isArray(input.attachments) ? input.attachments.filter(id => typeof id === 'string' && UPLOAD_ID.test(id)).slice(0, 10) : [];
+        let skipPermissions = input.skipPermissions !== undefined ? Boolean(input.skipPermissions) : undefined;
         if (input.queueId) {
+          const qItem = queue.get(String(input.queueId));
+          if (!qItem || qItem.sessionId !== sid) return send(res, 404, { error:'Queued message is no longer pending for this session.' });
           const promoted = queue.takeById(String(input.queueId));
           if (!promoted) return send(res, 404, { error:'Queued message is no longer pending.' });
           prompt = promoted.prompt; mode = promoted.mode || 'build'; modelChoice = promoted.model || ''; attachments = promoted.attachments || [];
+          if (promoted.skipPermissions !== undefined) skipPermissions = Boolean(promoted.skipPermissions);
           broadcast('queue', { sessionId:sid });
         }
         if (!prompt) return send(res, 400, { error:'Write a steering message first.' });
@@ -2740,12 +2837,13 @@ const server = http.createServer(async (req, res) => {
           active.delete(runningTask.id);
           updateTask(runningTask, { status:'cancelled', error:'Interrupted for mid-run steering.', updatedAt:new Date().toISOString() });
         } else if (session.liveState === 'working' && session.tty) {
-          await typeIntoTerminalAsync(session.tty, '\u0003').catch(() => {});
+          await typeIntoTerminalAsync(session.tty, '\u0003', { agent:cliProcessNames(session.harness) }).catch(() => {});
           await new Promise(resolve => setTimeout(resolve, 400));
         } else if (session.liveState === 'working' && session.harness === 'codex' && !session.tty) {
           await interruptCodexThread(session.nativeId).catch(() => {});
         }
-        const { input:planned, route, cwd, model } = await planTask({ prompt, agentPrompt:mode === 'plan' ? planModePrompt(prompt) : steerPrompt(prompt), mode, sessionId:sid, followup:'stay', harness:'auto', model:modelChoice, newSession:false, attachments, attachmentPaths:[] });
+        cancelSessionTasks(sid, 'Interrupted for mid-run steering.');
+        const { input:planned, route, cwd, model } = await planTask({ prompt, agentPrompt:mode === 'plan' ? planModePrompt(prompt) : steerPrompt(prompt), mode, sessionId:sid, followup:'stay', harness:'auto', model:modelChoice, newSession:false, attachments, attachmentPaths:[], ...(skipPermissions !== undefined ? { skipPermissions } : {}) });
         const targetCwd = route.session?.cwd || cwd;
         if (mode !== 'plan' && targetCwd) {
           const cp = await captureCheckpoint(targetCwd, { sessionId:sid, label:`Before steer: ${titleFor(prompt)}`, kind:'pre-turn' }).catch(() => null);
@@ -2780,7 +2878,7 @@ const server = http.createServer(async (req, res) => {
       if (loginMatch[2] === 'login' && req.method === 'POST') {
         if (!available[name]) return send(res, 400, { error:`${name} is not installed on this Mac.` });
         const existing = loginTerminals.get(name);
-        if (existing && (await readTerminalAsync(existing, 1)) !== null) return send(res, 200, { tty:existing });
+        if (existing && (await readTerminalAsync(existing, 1)) !== null && agentInForeground(existing, [...cliProcessNames(name), 'node'])) return send(res, 200, { tty:existing });
         const tty = await openTerminalAsync(os.homedir(), loginCommands[name]);
         loginTerminals.set(name, tty);
         return send(res, 200, { tty });
@@ -2852,6 +2950,7 @@ const server = http.createServer(async (req, res) => {
       const session = sessions(true).find(s => s.id === decodeURIComponent(permMatch[1]));
       if (!session || !['claude', 'antigravity'].includes(session.harness) || !session.tty) return send(res, 409, { error:'Only Claude or Antigravity sessions open in a Terminal window can change mode here.' });
       if (session.harness === 'antigravity') {
+        if (target === 'ask') return send(res, 400, { error:'Antigravity supports plan, edits, auto, or skip (no ask mode).' });
         const procNames = cliProcessNames('antigravity');
         if (!agentInForeground(session.tty, procNames)) return send(res, 409, { error:'Antigravity is no longer running in that Terminal tab.' });
         const screen = await readTerminalAsync(session.tty, 18) || '';
@@ -2887,7 +2986,7 @@ const server = http.createServer(async (req, res) => {
       }
       if (!agentInForeground(session.tty, 'claude')) return send(res, 409, { error:'Claude is no longer running in that Terminal tab.' });
       let screen = await readTerminalAsync(session.tty, 14) || '';
-      if (QUESTION_ON_SCREEN.test(screen)) return send(res, 409, { error:'Claude is asking something. Answer it from the Terminal tab first.' });
+      if (parseTerminalScreen(screen, 'claude').asking || Boolean(parseMenu(screen))) return send(res, 409, { error:'Claude is asking something. Answer it from the Terminal tab first.' });
       if (/\n\s*❯ *\S/.test(screen)) return send(res, 409, { error:'There is unsent text on the Terminal\'s input line. Clear it on the Mac first.' });
       const start = footerMode(screen);
       if (!start) return send(res, 409, { error:'Shed can\'t read Claude\'s mode from its Terminal right now. Try again in a moment.' });
@@ -2974,7 +3073,7 @@ const server = http.createServer(async (req, res) => {
     }
     const uploadMatch = pathname.match(/^\/api\/uploads\/([\w-]+)$/);
     if (uploadMatch && req.method === 'DELETE') { uploads.discard(uploadMatch[1]); return send(res, 200, { ok:true }); }
-    if (pathname === '/api/tasks' && req.method === 'POST') { const { status, value } = await createTask({ ...await body(req, PROMPT_BODY), anyCwd:false }); return send(res, status, value); }
+    if (pathname === '/api/tasks' && req.method === 'POST') { const { status, value } = await createTask({ ...await body(req, PROMPT_BODY), anyCwd:false }); return send(res, status, value?.task ? { ...value, task:publicTask(value.task) } : value); }
     if (pathname.startsWith('/api/tasks/') && req.method === 'GET') {
       refreshQueuedTasks();
       const task = tasks.find(t => t.id === pathname.slice('/api/tasks/'.length));
@@ -3009,8 +3108,13 @@ server.listen(port, host, () => {
     for (const session of sessions().filter(s => s.liveState !== 'history' && s.cwd)) repoRoot(session.cwd).catch(() => {});
   });
   setInterval(() => checkHealth().catch(error => console.error(`Harness health check failed: ${error.message}`)), 60000).unref();
-  watchAndNotify();
-  setInterval(() => { sessions(true); watchAndNotify(); syncFactories(); drainQueue().catch(() => {}); }, 10000).unref();
+  watchAndNotify().catch(error => console.error(`Notify check failed: ${error.message}`));
+  setInterval(() => {
+    try { sessions(true); } catch (error) { console.error(`Sessions refresh failed: ${error.message}`); }
+    watchAndNotify().catch(error => console.error(`Notify check failed: ${error.message}`));
+    try { syncFactories(); } catch (error) { console.error(`Factory sync failed: ${error.message}`); }
+    drainQueue().catch(() => {});
+  }, 10000).unref();
   let lastRemoteKey = JSON.stringify(remoteStatus());
   setInterval(() => {
     const status = remoteStatus(), key = JSON.stringify(status);

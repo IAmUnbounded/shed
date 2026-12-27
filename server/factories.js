@@ -334,11 +334,21 @@ export function resolveStoragePath(rootDir, requested, { mustExist = false } = {
     try { if (!fs.statSync(real).isFile()) return null; } catch { return null; }
     return { full: real, rel };
   }
-  // Verify existing ancestor chain stays inside realRoot (blocks symlink escape on write).
+  // Reject symlinks on the leaf itself and verify every existing ancestor stays inside realRoot (including dangling symlinks).
+  try {
+    if (fs.lstatSync(candidate).isSymbolicLink()) return null;
+  } catch (error) {
+    if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') return null;
+  }
   let check = path.dirname(candidate);
   while (check && check !== realRoot && check.startsWith(realRoot + path.sep)) {
-    if (fs.existsSync(check)) {
-      const realAnc = fs.realpathSync(check);
+    let st = null;
+    try { st = fs.lstatSync(check); } catch (error) {
+      if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') return null;
+    }
+    if (st) {
+      let realAnc;
+      try { realAnc = fs.realpathSync(check); } catch { return null; }
       if (realAnc !== realRoot && !realAnc.startsWith(realRoot + path.sep)) return null;
       break;
     }
@@ -729,7 +739,13 @@ export function factoryStore(dataDir, factoriesDir) {
         for (const del of run.delegations || []) {
           if (del.status !== 'running') continue;
           const task = taskFor(del.taskId);
-          if (!task) continue;
+          if (!task) {
+            del.status = 'failed';
+            del.error = 'Worker task record is no longer available.';
+            del.finishedAt = new Date().toISOString();
+            changed = true;
+            continue;
+          }
           if (task.status === 'completed') {
             del.status = 'completed';
             del.reply = String(task.output || '').trim().slice(-20000);

@@ -143,13 +143,15 @@ function codexRecord(file) {
 function claudeRecord(file) {
   const stat = fs.statSync(file);
   const lines = jsonLines(sliceFile(file, HEAD_BYTES));
-  const first = lines.find(x => x.type === 'user' && !x.isSidechain && isUsefulPrompt(contentText(x.message?.content)));
+  const first = lines.find(x => x.type === 'user' && !x.isSidechain && isUsefulPrompt(contentText(x.message?.content)))
+    || lines.find(x => x.type === 'user' && !x.isSidechain && isTypedMessage(contentText(x.message?.content)));
   const title = clean(contentText(first?.message?.content));
   const tail = sliceFile(file, 128 * 1024, true), tailRows = jsonLines(tail);
   const recent = tailRows.filter(x => x.type === 'user' && !x.isSidechain).map(x => contentText(x.message?.content)).filter(isUsefulPrompt);
-  const id = first?.sessionId || path.basename(file, '.jsonl');
+  const id = first?.sessionId || lines.find(x => typeof x.sessionId === 'string' && x.sessionId)?.sessionId || path.basename(file, '.jsonl');
+  const cwd = first?.cwd || lines.find(x => typeof x.cwd === 'string' && x.cwd)?.cwd || '';
   const answered = x => x.type === 'assistant' && !x.isSidechain;
-  return { id: `claude:${id}`, nativeId: id, harness: 'claude', title: title || 'Untitled Claude session', lastPrompt: clean(recent.at(-1), 260), cwd: first?.cwd || '', currentModel: lastModel(tail), permissions: claudePermissions(tail), updatedAt: lastActivity(tailRows, stat, x => x.type === 'user' || x.type === 'assistant'), replied: answeredIn(lines, stat, answered), file, source: 'desktop' };
+  return { id: `claude:${id}`, nativeId: id, harness: 'claude', title: title || 'Untitled Claude session', lastPrompt: clean(recent.at(-1), 260), cwd, currentModel: lastModel(tail), permissions: claudePermissions(tail), updatedAt: lastActivity(tailRows, stat, x => x.type === 'user' || x.type === 'assistant'), replied: answeredIn(lines, stat, answered), file, source: 'desktop' };
 }
 
 function geminiRecord(file) {
@@ -159,9 +161,9 @@ function geminiRecord(file) {
   const messages = Array.isArray(data.messages) ? data.messages : [];
   const first = messages.find(x => x.type === 'user' || x.role === 'user');
   const last = messages.filter(x => x.type === 'user' || x.role === 'user').at(-1);
-  const title = clean(first?.content || first?.text || first?.message);
+  const title = clean(contentText(first?.content ?? first?.text ?? first?.message));
   const id = data.sessionId || path.basename(file, '.json');
-  return { id: `gemini:${id}`, nativeId: id, harness: 'gemini', title: title || 'Untitled Gemini session', lastPrompt: clean(last?.content || last?.text || last?.message, 260), cwd: data.cwd || '', currentModel: [...messages].reverse().find(x => typeof x.model === 'string')?.model || '', updatedAt: data.lastUpdated || stat.mtime.toISOString(), replied: messages.some(x => x !== first && !(x.type === 'user' || x.role === 'user')), file, source: 'desktop' };
+  return { id: `gemini:${id}`, nativeId: id, harness: 'gemini', title: title || 'Untitled Gemini session', lastPrompt: clean(contentText(last?.content ?? last?.text ?? last?.message), 260), cwd: data.cwd || '', currentModel: [...messages].reverse().find(x => typeof x.model === 'string')?.model || '', updatedAt: data.lastUpdated || stat.mtime.toISOString(), replied: messages.some(x => x !== first && !(x.type === 'user' || x.role === 'user')), file, source: 'desktop' };
 }
 
 function piRecord(file) {
@@ -253,6 +255,7 @@ function antigravitySummaryData(dbFile) {
   const hit = antigravityDbCache.get(dbFile);
   if (hit && hit.key === key) return hit.data;
   const cols = querySqlite(dbFile, 'PRAGMA table_info(conversation_summaries)').map(c => c.name);
+  if (!cols.length) return hit?.data || { rows:[], subagents:new Set() };
   const appCol = cols.includes('app_data_dir') ? ', app_data_dir' : '';
   const all = querySqlite(dbFile, `SELECT conversation_id, title, preview, step_count, last_modified_time, workspace_uris, status, parent_conversation_id, nesting_depth${appCol} FROM conversation_summaries`);
   const rows = [], subagents = new Set();
@@ -376,7 +379,7 @@ export function discoverSessions() {
   try { sessions.push(...opencodeCached()); } catch {}
   const live = liveSessionStates(sessions);
   return sessions.filter(session => !(session.title.startsWith('Untitled ') && !session.cwd))
-    .map(session => ({ ...session, liveState:live.get(session.id)?.liveState || 'history', tty:live.get(session.id)?.tty || '', permissions:live.get(session.id)?.permissions || session.permissions || '' }))
+    .map(session => ({ ...session, liveState:live.get(session.id)?.liveState || 'history', tty:live.get(session.id)?.tty || '', livePid:live.get(session.id)?.livePid || session.livePid || null, permissions:live.get(session.id)?.permissions || session.permissions || '' }))
     .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
 }
 
@@ -424,8 +427,9 @@ export function sessionMessages(session) {
   }
   if (!file || !fs.existsSync(file)) return [];
   if (session.harness === 'gemini') {
-    const data = JSON.parse(fs.readFileSync(file, 'utf8'));
-    return (data.messages || []).map(x => ({ role: x.type === 'user' || x.role === 'user' ? 'user' : 'assistant', text: displayText(x.content || x.text || x.message), at: x.timestamp || x.time })).filter(x => x.text).slice(-60);
+    let data;
+    try { data = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return []; }
+    return (data.messages || []).map(x => ({ role: x.type === 'user' || x.role === 'user' ? 'user' : 'assistant', text: displayText(contentText(x.content ?? x.text ?? x.message)), at: x.timestamp || x.time })).filter(x => x.text).slice(-60);
   }
   const rows = jsonLines(sliceFile(file, 2 * 1024 * 1024, true));
   const messages = [];
@@ -474,7 +478,7 @@ export function codexQueuedProgress(task) {
 }
 
 export function publicSession(session) {
-  const { file, nativeId, dbFile, agStatus, ...safe } = session;
+  const { file, nativeId, dbFile, agStatus, livePid, ...safe } = session;
   return safe;
 }
 
@@ -516,11 +520,17 @@ export function claudeTerminalProgress(task) {
           if (isTypedMessage(raw) && clean(raw, 20000).startsWith(expected)) scan.foundAt = Date.parse(row.timestamp);
           continue;
         }
+        if (row.type === 'user') {
+          const raw = contentText(row.message?.content);
+          if (isTypedMessage(raw)) { scan.nextTurn = true; break; }
+          continue;
+        }
         if (row.type === 'assistant') {
           const message = displayText(contentText(row.message?.content));
           if (message) scan.output.push(message);
         }
       }
+      if (scan.nextTurn) break;
     }
   } finally { fs.closeSync(fd); }
   return { found:Boolean(scan.foundAt), foundAt:scan.foundAt, output:scan.output.join('\n\n') };

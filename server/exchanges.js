@@ -7,16 +7,17 @@ export const MAX_DEPTH = 3;
 export const HOURLY_LIMIT = 20;
 const KEEP = 200;
 const label = { claude:'Claude', codex:'Codex', gemini:'Gemini', pi:'Pi', opencode:'OpenCode', antigravity:'Antigravity' };
-const project = cwd => cwd ? path.basename(cwd) : 'a project';
+const project = cwd => cwd ? String(cwd).replace(/[\\/]+$/, '').split(/[\\/]/).pop() || 'a project' : 'a project';
 export const describe = session => `${label[session.harness] || session.harness} session${session.device ? ` on ${session.device}` : ''} working on ${project(session.cwd)} ("${String(session.title || '').slice(0, 80)}")`;
 
 // The first line marks the message for the UI, which shows it as coming from the other agent rather than from you.
 export const MESSAGE_MARK = 'Message from another agent session, sent through Shed';
 export function messagePrompt(from, message, cli) {
+  const canReplyBack = from.harness !== 'agent' && from.id && !String(from.id).endsWith(':agent') && from.id !== 'agent';
   return [
     `${MESSAGE_MARK}. It is the ${describe(from)}:`,
     message.trim(),
-    `Answer in your normal reply; Shed passes your reply back to it. If you need to ask it something yourself, run: ${cli} ask ${from.id} "your message"`,
+    `Answer in your normal reply; Shed passes your reply back to it.${canReplyBack ? ` If you need to ask it something yourself, run: ${cli} ask ${from.id} "your message"` : ''}`,
   ].join('\n\n');
 }
 export function introductionPrompt(to, note, cli) {
@@ -64,7 +65,7 @@ export function exchangeStore(dataDir) {
         const task = taskFor(x.taskId);
         const next = !task ? { status:'failed', error:'The message was lost.' }
           : task.status === 'completed' ? { status:'answered', reply:String(task.output || '').trim().slice(-20000), answeredAt:task.updatedAt }
-          : ['failed', 'cancelled'].includes(task.status) ? { status:'failed', error:task.error || 'The other session did not take the message.' }
+          : ['failed', 'cancelled', 'interrupted'].includes(task.status) ? { status:'failed', error:task.error || 'The other session did not take the message.' }
           : { status:task.starting ? 'sending' : 'waiting' };
         if (Object.entries(next).some(([k, v]) => x[k] !== v)) { Object.assign(x, next); changed = true; }
       }

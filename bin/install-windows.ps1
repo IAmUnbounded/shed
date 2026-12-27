@@ -37,12 +37,14 @@ New-Item -ItemType Directory -Force -Path $Dir | Out-Null
 $bundle = Join-Path $env:TEMP 'shed-agent.tar'
 Invoke-WebRequest -UseBasicParsing -Uri "$Source/mesh/v1/bundle.tar" -OutFile $bundle
 & "$env:SystemRoot\System32\tar.exe" -x -f $bundle -C $Dir
+if ($LASTEXITCODE -ne 0) { Remove-Item $bundle -Force -ErrorAction SilentlyContinue; throw "Failed to extract Shed bundle (tar exit $LASTEXITCODE)." }
 Remove-Item $bundle -Force
 
 # `shed` for agents on this PC (shed devices, shed send, ...).
-Set-Content -Path (Join-Path $Dir 'shed.cmd') -Value "@`"$node`" `"%~dp0bin\shed`" %*" -Encoding ASCII
+Set-Content -Path (Join-Path $Dir 'shed.cmd') -Value "@echo off`r`n`"$node`" `"%~dp0bin\shed`" %*" -Encoding Default
 $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-if (-not (($userPath -split ';') -contains $Dir)) { [Environment]::SetEnvironmentVariable('Path', ($userPath.TrimEnd(';') + ';' + $Dir), 'User') }
+$parts = @($userPath -split ';' | Where-Object { $_ })
+if (-not ($parts -contains $Dir)) { [Environment]::SetEnvironmentVariable('Path', (($parts + $Dir) -join ';'), 'User') }
 
 Say "Allowing Tailscale devices (and only them) to reach port $Port ..."
 Get-NetFirewallRule -DisplayName 'Shed agent (Tailscale only)' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
@@ -60,12 +62,19 @@ Start-ScheduledTask -TaskName $TaskName
 # Antigravity's sign-in is only readable inside your own Windows session, so a helper there runs agy for the agent.
 if (Get-Command agy -ErrorAction SilentlyContinue) {
   $helperLog = Join-Path $Dir 'agy-helper.log'
-  $helper = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -WindowStyle Hidden -Command `"& '$node' '$Dir\server\agy-helper.js' *>> '$helperLog'`"" -WorkingDirectory $Dir
+  $qNode = $node -replace "'", "''"
+  $qScript = (Join-Path $Dir 'server\agy-helper.js') -replace "'", "''"
+  $qLog = $helperLog -replace "'", "''"
+  $helper = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -WindowStyle Hidden -Command `"& '$qNode' '$qScript' *>> '$qLog'`"" -WorkingDirectory $Dir
   $atSignIn = New-ScheduledTaskTrigger -AtLogOn -User $Me
   $you = New-ScheduledTaskPrincipal -UserId $Me -LogonType Interactive -RunLevel Limited
   Register-ScheduledTask -TaskName $HelperName -Action $helper -Trigger $atSignIn -Settings $settings -Principal $you -Force | Out-Null
-  Start-ScheduledTask -TaskName $HelperName
-  Say 'Antigravity found. It is offered while you are signed in to Windows.'
+  try {
+    Start-ScheduledTask -TaskName $HelperName -ErrorAction Stop
+    Say 'Antigravity found. It is offered while you are signed in to Windows.'
+  } catch {
+    Say 'Antigravity found. Its helper will start the next time you sign in to Windows.'
+  }
 }
 
 Set-Content -Path (Join-Path $Dir 'uninstall.ps1') -Encoding UTF8 -Value @"

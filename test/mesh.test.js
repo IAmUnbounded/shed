@@ -3,28 +3,28 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { pathStyle, parseStatus, identifyPeer, isTailnetIp, checkPath, packTar, unpackTar, freeName, validEntry, mapPath, rewriteTranscript, claudeProjectDir, meshStore, signature, deviceName } from '../server/mesh.js';
+import { pathStyle, parseStatus, identifyPeer, isTailnetIp, checkPath, packTar, unpackTar, mergeTar, freeName, validEntry, mapPath, rewriteTranscript, claudeProjectDir, meshStore, signature, deviceName } from '../server/mesh.js';
 import { createMesh } from '../server/mesh-api.js';
 
 const status = parseStatus({
   BackendState:'Running',
-  Self:{ DNSName:'mac.tail1.ts.net.', HostName:'Mac', TailscaleIPs:['100.73.79.100', 'fd7a::1'], OS:'macOS', UserID:7 },
+  Self:{ DNSName:'mac.tail1.ts.net.', HostName:'Mac', TailscaleIPs:['100.64.0.10', 'fd7a::1'], OS:'macOS', UserID:7 },
   Peer:{
-    a:{ DNSName:'laptop.tail1.ts.net.', HostName:'LAPTOP', TailscaleIPs:['100.92.26.86'], OS:'windows', Online:true, UserID:7 },
+    a:{ DNSName:'laptop.tail1.ts.net.', HostName:'LAPTOP', TailscaleIPs:['100.64.0.20'], OS:'windows', Online:true, UserID:7 },
     b:{ DNSName:'friend.tail1.ts.net.', HostName:'friend', TailscaleIPs:['100.100.1.2'], OS:'linux', Online:false, UserID:9 },
   },
 });
 
 test('reads the tailnet: this device and its peers, online first', () => {
   assert.equal(status.self.name, 'mac');
-  assert.equal(status.self.ip, '100.73.79.100');
+  assert.equal(status.self.ip, '100.64.0.10');
   assert.deepEqual(status.peers.map(p => [p.name, p.online, p.sameOwner]), [['laptop', true, true], ['friend', false, false]]);
   assert.equal(deviceName('Mac.tail.ts.net.'), 'mac');
 });
 
 test('only tailnet addresses count', () => {
-  assert.ok(isTailnetIp('100.73.79.100'));
-  assert.ok(isTailnetIp('fd7a:115c:a1e0::2201:4fdb'));
+  assert.ok(isTailnetIp('100.64.0.10'));
+  assert.ok(isTailnetIp('fd7a:115c:a1e0::1234:5678'));
   assert.ok(!isTailnetIp('100.200.1.1'));
   assert.ok(!isTailnetIp('192.168.1.4'));
   assert.ok(!isTailnetIp('127.0.0.1'));
@@ -32,8 +32,9 @@ test('only tailnet addresses count', () => {
 
 test('lets in devices of the same owner, and others only once trusted', async () => {
   const req = ip => ({ socket:{ remoteAddress:ip } });
-  const lookup = async ip => ({ '100.92.26.86':{ name:'laptop', userId:7 }, '100.100.1.2':{ name:'friend', userId:9 }, '100.100.1.3':{ name:'server', userId:7, tags:['tag:prod'] } })[ip];
-  assert.equal((await identifyPeer(req('::ffff:100.92.26.86'), { status, lookup })).ok, true);
+  const lookup = async ip => ({ '100.64.0.10':{ name:'mac', userId:7 }, '100.64.0.20':{ name:'laptop', userId:7 }, '100.100.1.2':{ name:'friend', userId:9 }, '100.100.1.3':{ name:'server', userId:7, tags:['tag:prod'] } })[ip];
+  assert.equal((await identifyPeer(req('::ffff:100.64.0.20'), { status, lookup })).ok, true);
+  assert.equal((await identifyPeer(req('100.64.0.10'), { status, lookup })).ok, false, 'this device itself may not bypass local auth via its own Tailscale IP');
   assert.equal((await identifyPeer(req('100.100.1.2'), { status, lookup })).ok, false);
   assert.equal((await identifyPeer(req('100.100.1.2'), { status, lookup, trusted:['friend'] })).ok, true);
   assert.equal((await identifyPeer(req('100.100.1.3'), { status, lookup })).ok, false, 'tagged devices are not "yours" by owner');
@@ -124,4 +125,25 @@ test('app data folders in the home folder are private', () => {
   assert.throws(() => checkPath('~/AppData/Roaming', { home }), /App data/);
   assert.throws(() => checkPath('~/appdata', { home }), /App data/);
   assert.equal(checkPath('~/code/Library/x', { home }).abs, path.join(home, 'code/Library/x'));
+});
+
+test('checkPath blocks dangling symlinks escaping root and mergeTar enforces entry containment and rejects escaping symlinks', async () => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'mesh-sec-')));
+  const root = path.join(dir, 'home'), outside = path.join(dir, 'outside'), src = path.join(dir, 'app'), dest = path.join(dir, 'dest');
+  try {
+    fs.mkdirSync(root); fs.mkdirSync(outside); fs.mkdirSync(src); fs.mkdirSync(dest);
+    fs.symlinkSync(path.join(outside, 'ghost.txt'), path.join(root, 'dangling'));
+    assert.throws(() => checkPath(path.join(root, 'dangling'), { roots:[root], home:root }), /does not share|outside|hidden|private|symlink/i);
+
+    fs.writeFileSync(path.join(src, 'ok.txt'), 'fine');
+    fs.symlinkSync(path.join(outside, 'nope'), path.join(src, 'dangling-link'));
+    await mergeTar(packTar(src).stdout, dest, { entry:'app' });
+    assert.equal(fs.readFileSync(path.join(dest, 'app', 'ok.txt'), 'utf8'), 'fine');
+    assert.equal(fs.existsSync(path.join(dest, 'app', 'dangling-link')), false);
+    fs.symlinkSync(outside, path.join(src, 'escape-dir'));
+    await assert.rejects(mergeTar(packTar(src).stdout, dest, { entry:'app' }), /pointing outside/i);
+    await assert.rejects(mergeTar(packTar(src).stdout, dest, { entry:'../evil' }), /name|not allowed/i);
+  } finally {
+    fs.rmSync(dir, { recursive:true, force:true });
+  }
 });

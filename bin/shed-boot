@@ -12,14 +12,22 @@ SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 APP_DIR="$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)"
 TARGET_USER="${SUDO_USER:-$(id -un)}"
 TARGET_UID="$(id -u "$TARGET_USER")"
-TARGET_HOME="$(eval echo "~$TARGET_USER")"
-NODE_BIN="$(command -v node || echo /opt/homebrew/bin/node)"
+TARGET_HOME="$(dscl . -read "/Users/$TARGET_USER" NFSHomeDirectory 2>/dev/null | awk '{print $2}' || true)"
+[ -n "$TARGET_HOME" ] || TARGET_HOME="/Users/$TARGET_USER"
+NODE_BIN="$(command -v node 2>/dev/null || true)"
+if [ -z "$NODE_BIN" ]; then
+  for cand in /opt/homebrew/bin/node /usr/local/bin/node "$TARGET_HOME/.local/bin/node"; do
+    if [ -x "$cand" ]; then NODE_BIN="$cand"; break; fi
+  done
+fi
 DATA_DIR="$APP_DIR/.jev-data"
 
 SERVER_DAEMON="/Library/LaunchDaemons/dev.shed.server.plist"
 TUNNEL_DAEMON="/Library/LaunchDaemons/dev.shed.tunnel.plist"
-USER_SERVER_AGENT="$TARGET_HOME/Library/LaunchAgents/com.local.jev-task-plane.plist"
-USER_TUNNEL_AGENT="$TARGET_HOME/Library/LaunchAgents/com.local.jev-task-plane-tunnel.plist"
+USER_SERVER_AGENT="$TARGET_HOME/Library/LaunchAgents/dev.shed.server.plist"
+[ -f "$USER_SERVER_AGENT" ] || USER_SERVER_AGENT="$TARGET_HOME/Library/LaunchAgents/com.local.jev-task-plane.plist"
+USER_TUNNEL_AGENT="$TARGET_HOME/Library/LaunchAgents/dev.shed.tunnel.plist"
+[ -f "$USER_TUNNEL_AGENT" ] || USER_TUNNEL_AGENT="$TARGET_HOME/Library/LaunchAgents/com.local.jev-task-plane-tunnel.plist"
 LOCK_AGENT="$TARGET_HOME/Library/LaunchAgents/dev.shed.lock-screen.plist"
 
 need_root() {
@@ -65,12 +73,15 @@ cmd_status() {
 
 cmd_install() {
   need_root install
+  [ -n "$NODE_BIN" ] && [ -x "$NODE_BIN" ] || { echo "Node.js not found. Install Node 20+ and retry." >&2; exit 1; }
+  NODE_DIR="$(dirname -- "$NODE_BIN")"
+  mkdir -p "$DATA_DIR" && chown "$TARGET_USER" "$DATA_DIR" && chmod 700 "$DATA_DIR"
 
   # Stop & disable user LaunchAgents so they never collide on port 4378 after login
-  launchctl bootout "gui/$TARGET_UID" "$USER_SERVER_AGENT" 2>/dev/null || true
-  launchctl bootout "gui/$TARGET_UID" "$USER_TUNNEL_AGENT" 2>/dev/null || true
-  [ -f "$USER_SERVER_AGENT" ] && mv "$USER_SERVER_AGENT" "$USER_SERVER_AGENT.disabled"
-  [ -f "$USER_TUNNEL_AGENT" ] && mv "$USER_TUNNEL_AGENT" "$USER_TUNNEL_AGENT.disabled"
+  for agent in "$TARGET_HOME/Library/LaunchAgents/dev.shed.server.plist" "$TARGET_HOME/Library/LaunchAgents/com.local.jev-task-plane.plist" "$TARGET_HOME/Library/LaunchAgents/dev.shed.tunnel.plist" "$TARGET_HOME/Library/LaunchAgents/com.local.jev-task-plane-tunnel.plist"; do
+    launchctl bootout "gui/$TARGET_UID" "$agent" 2>/dev/null || true
+    [ -f "$agent" ] && mv "$agent" "$agent.disabled"
+  done
 
   # Unload previous system daemons if reinstalling
   launchctl bootout system "$SERVER_DAEMON" 2>/dev/null || true
@@ -92,7 +103,7 @@ cmd_install() {
   <key>EnvironmentVariables</key>
   <dict>
     <key>HOME</key><string>$TARGET_HOME</string>
-    <key>PATH</key><string>$TARGET_HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    <key>PATH</key><string>$TARGET_HOME/.local/bin:$NODE_DIR:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
     <key>LAYA_HEADLESS_CLAUDE</key><string>1</string>
     <key>LAYA_HEADLESS_CODEX</key><string>1</string>
     <key>LAYA_HEADLESS_ANTIGRAVITY</key><string>1</string>
@@ -149,10 +160,10 @@ cmd_uninstall() {
   launchctl bootout system "$SERVER_DAEMON" 2>/dev/null || true
   launchctl bootout system "$TUNNEL_DAEMON" 2>/dev/null || true
   rm -f "$SERVER_DAEMON" "$TUNNEL_DAEMON"
-  [ -f "$USER_SERVER_AGENT.disabled" ] && mv "$USER_SERVER_AGENT.disabled" "$USER_SERVER_AGENT"
-  [ -f "$USER_TUNNEL_AGENT.disabled" ] && mv "$USER_TUNNEL_AGENT.disabled" "$USER_TUNNEL_AGENT"
-  [ -f "$USER_SERVER_AGENT" ] && launchctl bootstrap "gui/$TARGET_UID" "$USER_SERVER_AGENT" 2>/dev/null || true
-  [ -f "$USER_TUNNEL_AGENT" ] && launchctl bootstrap "gui/$TARGET_UID" "$USER_TUNNEL_AGENT" 2>/dev/null || true
+  for agent in "$TARGET_HOME/Library/LaunchAgents/dev.shed.server.plist" "$TARGET_HOME/Library/LaunchAgents/com.local.jev-task-plane.plist" "$TARGET_HOME/Library/LaunchAgents/dev.shed.tunnel.plist" "$TARGET_HOME/Library/LaunchAgents/com.local.jev-task-plane-tunnel.plist"; do
+    [ -f "$agent.disabled" ] && mv "$agent.disabled" "$agent"
+    [ -f "$agent" ] && launchctl bootstrap "gui/$TARGET_UID" "$agent" 2>/dev/null || true
+  done
   echo "Removed pre-login LaunchDaemons and restored user LaunchAgents."
 }
 
@@ -174,6 +185,7 @@ cmd_auto_lock() {
 </dict>
 </plist>
 EOF
+  chown "$TARGET_USER" "$LOCK_AGENT" 2>/dev/null || true
   echo "Installed $LOCK_AGENT (puts display to sleep / locks screen 3s after Automatic Login)."
 }
 

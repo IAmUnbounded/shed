@@ -101,12 +101,12 @@ test('pinTailscaleName restores the name the phone last used, or freezes the cur
     };
     return { run, calls };
   };
-  const booted = { hostname:'sukhads-mac-mini.tail1234.ts.net' };
+  const booted = { hostname:'my-mac-mini.tail1234.ts.net' };
   try {
     // First connect, nothing remembered: freeze the current name.
     let f = fake('');
     let res = await pinTailscaleName(booted, { dataDir:dir, bin:'/x/tailscale', run:f.run });
-    assert.deepEqual(f.calls, ['debug prefs', 'set --hostname=sukhads-mac-mini']);
+    assert.deepEqual(f.calls, ['debug prefs', 'set --hostname=my-mac-mini']);
     assert.equal(res.pinned, true);
     assert.equal(res.moved, false);
 
@@ -121,8 +121,8 @@ test('pinTailscaleName restores the name the phone last used, or freezes the cur
 
     // A different tailnet: the remembered name does not apply.
     f = fake('');
-    await pinTailscaleName({ hostname:'sukhads-mac-mini.other99.ts.net' }, { dataDir:dir, bin:'/x/tailscale', run:f.run });
-    assert.deepEqual(f.calls, ['debug prefs', 'set --hostname=sukhads-mac-mini']);
+    await pinTailscaleName({ hostname:'my-mac-mini.other99.ts.net' }, { dataDir:dir, bin:'/x/tailscale', run:f.run });
+    assert.deepEqual(f.calls, ['debug prefs', 'set --hostname=my-mac-mini']);
 
     // Already pinned (by us, `tailscale set`, or the user): never touched.
     f = fake('mac');

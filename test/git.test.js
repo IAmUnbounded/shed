@@ -24,7 +24,7 @@ test('reads git status records, including renames and paths with spaces', () => 
   const s = parseStatus(text);
   assert.equal(s.branch, 'shed/fix-login'); assert.equal(s.upstream, 'origin/shed/fix-login');
   assert.deepEqual([s.ahead, s.behind], [2, 1]);
-  assert.deepEqual(s.files, [{ path:'src/app.js', status:'M' }, { path:'new name.txt', oldPath:'old name.txt', status:'R' }, { path:'gone.txt', status:'D' }, { path:'notes/todo list.md', status:'?' }]);
+  assert.deepEqual(s.files, [{ path:'src/app.js', status:'M', xy:'.M' }, { path:'new name.txt', oldPath:'old name.txt', status:'R', xy:'R.' }, { path:'gone.txt', status:'D', xy:'D.' }, { path:'notes/todo list.md', status:'?' }]);
 });
 
 test('reads numstat counts, binary files and renames', () => {
@@ -161,6 +161,28 @@ test('worktrees support suffix, listing, local merge, dirty protection, conflict
     const rm = await removeWorktree(wt2.path, { home, force:true, deleteBranch:true });
     assert.equal(rm.branchDeleted, true);
     assert.equal(fs.existsSync(wt2.path), false);
+  } finally {
+    fs.rmSync(dir, { recursive:true, force:true });
+    fs.rmSync(home, { recursive:true, force:true });
+  }
+});
+
+test('discardFile handles unborn repos and mergeWorktree rejects flag-like targets', async () => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'shed-unborn-')));
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'shed-unborn-h-')));
+  const g = (...args) => execFileSync('git', args, { cwd:dir, encoding:'utf8' });
+  try {
+    g('init', '-q', '-b', 'main');
+    fs.writeFileSync(path.join(dir, 'draft.txt'), 'hello\n');
+    g('add', 'draft.txt');
+    await discardFile(dir, 'draft.txt');
+    assert.equal(fs.existsSync(path.join(dir, 'draft.txt')), false);
+
+    g('config', 'user.email', 'test@example.com'); g('config', 'user.name', 'Test');
+    fs.writeFileSync(path.join(dir, 'a.txt'), 'a\n');
+    g('add', 'a.txt'); g('commit', '-q', '-m', 'init');
+    const wt = await sessionWorktree(dir, 'Flag check', { home, suffix:'c' });
+    await assert.rejects(mergeWorktree(wt.path, { home, targetBranch:'--abort' }), /Invalid|branch/i);
   } finally {
     fs.rmSync(dir, { recursive:true, force:true });
     fs.rmSync(home, { recursive:true, force:true });

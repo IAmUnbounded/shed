@@ -24,7 +24,8 @@ const label = { claude:'Claude', codex:'Codex', antigravity:'Antigravity' };
 const HARNESSES = ['claude', 'codex', 'antigravity'];
 const commands = { antigravity:'agy' };
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-const MODEL = /^[\w.\-[\]]{1,80}$/;
+const SAFE_ID = /^[0-9a-zA-Z_-]{1,80}$/;
+const MODEL = /^[a-zA-Z0-9][\w.:/\-[\]]{0,99}$/;
 fs.mkdirSync(dataDir, { recursive:true, mode:0o700 });
 const log = (...a) => console.log(new Date().toISOString(), ...a);
 
@@ -86,7 +87,7 @@ function record(file, harness) {
     const meta = lines.find(x => x.type === 'session_meta')?.payload || {};
     const first = lines.find(x => x.type === 'response_item' && x.payload?.type === 'message' && x.payload.role === 'user' && useful(textOf(x.payload.content)) && !textOf(x.payload.content).includes('AGENTS.md'));
     const id = path.basename(file).match(/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$/i)?.[1] || meta.id;
-    if (id) item = { id:`codex:${id}`, nativeId:id, harness, title:clean(textOf(first?.payload?.content)) || 'Untitled Codex session', cwd:meta.cwd || '', updatedAt:stat.mtime.toISOString(), file };
+    if (id && (UUID.test(id) || SAFE_ID.test(String(id)))) item = { id:`codex:${id}`, nativeId:String(id), harness, title:clean(textOf(first?.payload?.content)) || 'Untitled Codex session', cwd:meta.cwd || '', updatedAt:stat.mtime.toISOString(), file };
   }
   parsed.set(file, { key, item });
   return item;
@@ -195,8 +196,9 @@ function runAntigravity(task, session) {
     onData:d => { reader.push(d); if (seen.conversation && !task.sessionId) { task.sessionId = `antigravity:${seen.conversation}`; saveTasks(); } },
     done:({ code, stderr }) => {
       reader.end();
+      const sessionId = task.sessionId || (seen.conversation ? `antigravity:${seen.conversation}` : null);
       const failed = code !== 0 || (seen.status !== '' && seen.status !== 'SUCCESS');
-      finishTask(task, { failed, output:seen.output.trim(), error:seen.error || stderr || `Exited with code ${code}.`, sessionId:task.sessionId });
+      finishTask(task, { failed, output:seen.output.trim(), error:seen.error || stderr || `Exited with code ${code}.`, sessionId });
     },
   };
   running.set(task.id, null);
@@ -296,31 +298,41 @@ const mesh = createMesh({
 const agentKey = crypto.randomBytes(24).toString('base64url');
 const send = (res, status, value) => { res.writeHead(status, { 'Content-Type':'application/json; charset=utf-8', 'Cache-Control':'no-store' }); res.end(JSON.stringify(value)); };
 const readBody = req => new Promise(resolve => { let t = ''; req.setEncoding('utf8'); req.on('data', d => { t += d; }); req.on('end', () => { try { resolve(t ? JSON.parse(t) : {}); } catch { resolve({}); } }); });
+const safeEqual = (a, b) => {
+  const ba = Buffer.from(String(a || '')), bb = Buffer.from(String(b || ''));
+  return ba.length > 0 && ba.length === bb.length && crypto.timingSafeEqual(ba, bb);
+};
 const server = http.createServer(async (req, res) => {
-  const pathname = new URL(req.url || '/', 'http://x').pathname;
-  const local = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
-  if (pathname === '/' && local) {
-    res.writeHead(200, { 'Content-Type':'text/plain; charset=utf-8' });
-    const net = await tailnet().catch(() => null);
-    return res.end(`Shed agent on ${net?.self?.name || os.hostname()}\nMesh: ${mesh.listener.address || mesh.listener.error || 'starting'}\nAgents: ${Object.keys(installed).join(', ') || 'none installed'}\nTasks: ${tasks.length}, running ${running.size}\n`);
-  }
-  const supplied = (req.headers.authorization || '').replace(/^Bearer /i, '');
-  if (!pathname.startsWith('/api/agent/') || !local || supplied.length !== agentKey.length || !crypto.timingSafeEqual(Buffer.from(supplied), Buffer.from(agentKey))) return send(res, 401, { error:'Run this from a shell on this device.' });
-  const input = req.method === 'POST' ? await readBody(req) : {};
   try {
+    const pathname = new URL(req.url || '/', 'http://localhost').pathname;
+    const local = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
+    if (pathname === '/' && local) {
+      res.writeHead(200, { 'Content-Type':'text/plain; charset=utf-8' });
+      const net = await tailnet().catch(() => null);
+      return res.end(`Shed agent on ${net?.self?.name || os.hostname()}\nMesh: ${mesh.listener.address || mesh.listener.error || 'starting'}\nAgents: ${Object.keys(installed).join(', ') || 'none installed'}\nTasks: ${tasks.length}, running ${running.size}\n`);
+    }
+    const supplied = (req.headers.authorization || '').replace(/^Bearer /i, '');
+    if (!pathname.startsWith('/api/agent/') || !local || !safeEqual(supplied, agentKey)) return send(res, 401, { error:'Run this from a shell on this device.' });
+    const input = req.method === 'POST' ? await readBody(req) : {};
     // Agents here run headless and cannot be told apart, so a message is "from an agent on this device".
     const net = await tailnet();
     const caller = { id:'agent', harness:'agent', cwd:typeof input.cwd === 'string' ? input.cwd : '', title:`an agent on ${net.self?.name || os.hostname()}` };
-    if (pathname === '/api/agent/sessions') return send(res, 200, { sessions:sessions(true).filter(s => s.liveState !== 'history').map(s => ({ id:s.id, label:label[s.harness], project:s.cwd ? path.basename(s.cwd) : 'a project', title:s.title, state:s.liveState })) });
+    if (pathname === '/api/agent/sessions') {
+      const list = sessions(true);
+      const visible = [...list.filter(s => s.liveState !== 'history'), ...list.filter(s => s.liveState === 'history').slice(0, 20)];
+      return send(res, 200, { sessions:visible.map(s => ({ id:s.id, label:label[s.harness], project:s.cwd ? path.basename(s.cwd) : 'a project', title:s.title, state:s.liveState })) });
+    }
     if (pathname === '/api/agent/ask') {
       const message = String(input.message || '').trim();
       if (!message) return send(res, 400, { error:'Say what to send.' });
-      const remote = mesh.splitDevice(input.to).device ? await mesh.forwardAsk({ from:caller, to:input.to, message, depth:0 }) : null;
+      const depth = depthFor(caller.id, exchanges.open());
+      const remote = mesh.splitDevice(input.to).device ? await mesh.forwardAsk({ from:caller, to:input.to, message, depth }) : null;
       if (remote) return send(res, 201, { exchange:remote });
-      const to = sessions(true).find(s => s.id === mesh.splitDevice(input.to).id);
+      const found = sessions(true).find(s => s.id === mesh.splitDevice(input.to).id);
+      const to = found && found.liveState === 'history' ? { ...found, liveState:'open' } : found;
       const why = refusal({ from:caller, to, open:exchanges.open() });
       if (why) return send(res, 409, { error:why });
-      const { exchange } = await sendExchange({ kind:'ask', from:caller, to, message, agentPrompt:messagePrompt(caller, message, shedCli), target:to, depth:depthFor(caller.id, exchanges.open()) });
+      const { exchange } = await sendExchange({ kind:'ask', from:caller, to, message, agentPrompt:messagePrompt(caller, message, shedCli), target:to, depth });
       return send(res, 201, { exchange:{ id:exchange.id, toLabel:describe(to) } });
     }
     const ex = pathname.match(/^\/api\/agent\/exchanges\/([\w:-]{1,110})$/);

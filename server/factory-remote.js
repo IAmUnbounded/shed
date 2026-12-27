@@ -17,7 +17,7 @@ const hashFile = file => crypto.createHash('sha1').update(fs.readFileSync(file))
 function eachFile(root, visit, dir = root, depth = 0) {
   if (depth > 8) return;
   for (const entry of fs.readdirSync(dir, { withFileTypes:true })) {
-    if (entry.name.startsWith('.')) continue;
+    if (entry.name.startsWith('.') || entry.isSymbolicLink()) continue;
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) eachFile(root, visit, full, depth + 1);
     else if (entry.isFile()) visit(path.relative(root, full).split(path.sep).join('/'), full);
@@ -25,13 +25,16 @@ function eachFile(root, visit, dir = root, depth = 0) {
 }
 export function snapshot(root) {
   const out = {};
-  if (fs.existsSync(root)) eachFile(root, (rel, full) => { out[rel] = hashFile(full); });
+  if (fs.existsSync(root) && !fs.lstatSync(root).isSymbolicLink()) eachFile(root, (rel, full) => { out[rel] = hashFile(full); });
   return out;
 }
 // Brings back only what the other device changed. A file that changed here meanwhile is kept, and the other version is
 // saved next to it with the device's name.
 export function mergeBack(received, local, base, device) {
   const changed = [];
+  let st;
+  try { st = fs.lstatSync(received); } catch { return changed; }
+  if (st.isSymbolicLink() || !st.isDirectory()) return changed;
   eachFile(received, (rel, full) => {
     const hash = hashFile(full);
     if (hash === base[rel]) return;
@@ -62,7 +65,9 @@ export function factoryRemote({ mesh, tasks, save, onChange = () => {}, home = o
   async function device(name, harness = 'auto') {
     const target = await mesh.requireShed(name);
     if (target.self) return null;
-    if (harness !== 'auto' && target.harnesses?.length && !target.harnesses.includes(harness)) throw err(`${harness} is not ready on ${target.name}. It has: ${target.harnesses.join(', ')}.`, 409);
+    const ready = target.harnesses || [];
+    if (!ready.length) throw err(`No coding agent is ready on ${target.name}.`, 409);
+    if (harness !== 'auto' && !ready.includes(harness)) throw err(`${harness} is not ready on ${target.name}. It has: ${ready.join(', ')}.`, 409);
     return target;
   }
 
@@ -73,7 +78,10 @@ export function factoryRemote({ mesh, tasks, save, onChange = () => {}, home = o
       const source = run.project || run.cwd;
       const cwd = mapPath(source, home, target.home);
       const there = await peerRequest(target, `/mesh/v1/files/list?${new URLSearchParams({ path:cwd })}`).then(() => true, error => { if (error.status === 404) return false; throw error; });
-      if (!there) await mesh.pushLocal(source, target, pathStyle(cwd).dirname(cwd), { onExists:'merge', exclude:PROJECT_EXCLUDES });
+      if (!there) {
+        const gitFile = fs.statSync(path.join(source, '.git'), { throwIfNoEntry:false })?.isFile();
+        await mesh.pushLocal(source, target, pathStyle(cwd).dirname(cwd), { onExists:'merge', exclude:[...PROJECT_EXCLUDES, ...(gitFile ? ['.git'] : [])] });
+      }
       return { cwd, copied:!there };
     })().catch(error => { projects.delete(key); throw error; }));
     return projects.get(key);
@@ -82,21 +90,29 @@ export function factoryRemote({ mesh, tasks, save, onChange = () => {}, home = o
   async function dispatch(task, target, { run, buildPrompt, sessionId, ownBranch }) {
     const project = await projectOn(target, run);
     const join = pathStyle(target.home).join;
-    const base = join(target.home, 'Shed Workspaces', 'Factory Storage', run.factoryId);
+    // Each task gets its own remote storage folder so parallel workers never race and clock skew / deletions stay clean.
+    const base = join(target.home, 'Shed Workspaces', 'Factory Storage', run.factoryId, task.id);
     const dirs = [run.runStorageDir, run.storageDir].filter(d => d && fs.existsSync(d)).map(local => ({ local, remote:join(base, path.basename(local)), base:snapshot(local) }));
-    for (const dir of dirs) await mesh.pushLocal(dir.local, target, base, { onExists:'merge' });
-    if (task.status !== 'running') return; // stopped while the files were on their way
+    for (const dir of dirs) await mesh.pushLocal(dir.local, target, base, { onExists:'overwrite' });
+    if (task.status !== 'running') {
+      peerRequest(target, '/mesh/v1/files/remove', { method:'POST', json:{ path:base } }).catch(() => {});
+      return; // stopped while the files were on their way
+    }
     // Paths in the assignment point at this device; the agent needs its own.
     const swaps = [...dirs.map(d => [d.local, d.remote]), [run.cwd, project.cwd], [run.project, project.cwd]].filter(([from]) => from).sort((a, b) => b[0].length - a[0].length);
-    const agentPrompt = buildPrompt({ device:target.name, cwd:project.cwd, runStorageDir:join(base, path.basename(run.runStorageDir)), storageDir:join(base, path.basename(run.storageDir)), localize:text => swaps.reduce((t, [from, to]) => t.split(from).join(to), text) });
+    const cwdHint = ownBranch ? 'your current working directory' : project.cwd;
+    const agentPrompt = buildPrompt({ device:target.name, cwd:cwdHint, runStorageDir:join(base, path.basename(run.runStorageDir)), storageDir:join(base, path.basename(run.storageDir)), localize:text => swaps.reduce((t, [from, to]) => t.split(from).join(to), text) });
     const started = await peerRequest(target, '/mesh/v1/tasks', { method:'POST', timeout:60000, json:{
       prompt:task.prompt, agentPrompt, model:task.model || '', skipPermissions:task.remote.skipPermissions,
       ...(sessionId ? { sessionId } : { harness:task.remote.harness, cwd:project.cwd, ownBranch }),
     } });
     if (!started.task) throw err(`${target.name} queued this instead of starting it. Try again when that session is idle.`, 409);
-    Object.assign(task.remote, { taskId:started.task.id, dirs });
+    Object.assign(task.remote, { taskId:started.task.id, dirs, storageBase:base });
+    if (task.status !== 'running') {
+      await cancel(task).catch(() => {}); // stopped while that device was starting it
+      return;
+    }
     patch(task, { harness:started.task.harness || task.harness, model:started.task.model || task.model, cwd:started.task.cwd || project.cwd, output:`Running on ${target.name}${project.copied ? ' (project folder copied there)' : ''}.` });
-    if (task.status !== 'running') await cancel(task); // stopped while that device was starting it
   }
 
   // Starts an assignment and returns its task at once; copying files and starting the agent goes on in the background.
@@ -131,7 +147,11 @@ export function factoryRemote({ mesh, tasks, save, onChange = () => {}, home = o
         } catch (error) { problems.push(error.message); }
         finally { fs.rmSync(staging, { recursive:true, force:true }); }
       }
+      const storageBase = task.remote.storageBase;
       delete task.remote.dirs;
+      delete task.remote.storageBase;
+      if (storageBase) peerRequest(target, '/mesh/v1/files/remove', { method:'POST', json:{ path:storageBase } }).catch(() => {});
+      if (task.status !== 'running') return;
       const lost = problems.length ? `Its files could not be copied back from ${target.name}: ${problems[0]}` : '';
       // The reply is still good when only the files failed, so say so in the reply, where the lead will read it.
       patch(task, { status:there.status, output:[there.output || '', lost].filter(Boolean).join('\n\n'), error:[there.error || '', lost].filter(Boolean).join('\n') });
@@ -176,7 +196,14 @@ export function factoryRemote({ mesh, tasks, save, onChange = () => {}, home = o
         await peerRequest(target, `/mesh/v1/s/${encodeURIComponent(task.remote.sessionId)}/end`, { method:'POST', json:{}, timeout:30000 });
       }
     }
+    const storageBase = task.remote.storageBase;
     delete task.remote.dirs;
+    delete task.remote.storageBase;
+    if (storageBase) {
+      mesh.requireShed(task.remote.device)
+        .then(target => peerRequest(target, '/mesh/v1/files/remove', { method:'POST', json:{ path:storageBase } }))
+        .catch(() => {});
+    }
     patch(task, { status:'cancelled', error:'Cancelled from Shed.' });
   }
 

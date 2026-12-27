@@ -33,7 +33,7 @@ export function parseStatus(data) {
   })).filter(p => p.name && p.ip).sort((a, b) => Number(b.online) - Number(a.online) || a.name.localeCompare(b.name));
   return {
     running:data.BackendState === 'Running',
-    self:{ name:deviceName(self.DNSName || self.HostName), hostName:self.HostName || '', dnsName:String(self.DNSName || '').replace(/\.$/, ''), ip:(self.TailscaleIPs || []).find(ip => ip.includes('.')) || '', os:self.OS || '', userId },
+    self:{ name:deviceName(self.DNSName || self.HostName), hostName:self.HostName || '', dnsName:String(self.DNSName || '').replace(/\.$/, ''), ip:(self.TailscaleIPs || []).find(ip => ip.includes('.')) || '', ip6:(self.TailscaleIPs || []).find(ip => ip.includes(':')) || '', os:self.OS || '', userId },
     peers,
   };
 }
@@ -69,6 +69,9 @@ export async function whois(ip, { bin = findTailscale() } = {}) {
 export async function identifyPeer(req, { status, trusted = [], lookup = whois }) {
   const ip = bareIp(req.socket.remoteAddress);
   if (!isTailnetIp(ip) || !status?.self) return { ok:false, why:'Only devices on your tailnet can use this.' };
+  if (ip === status.self.ip || (status.self.ip6 && ip.toLowerCase() === status.self.ip6.toLowerCase())) {
+    return { ok:false, why:'This device cannot call its own mesh listener.' };
+  }
   const who = await lookup(ip);
   if (!who?.name) return { ok:false, why:'Tailscale does not know this device.' };
   const sameOwner = who.userId !== undefined && who.userId === status.self.userId && !(who.tags || []).length;
@@ -82,28 +85,66 @@ export async function identifyPeer(req, { status, trusted = [], lookup = whois }
 export function expandHome(p, home = os.homedir()) {
   p = String(p || '').trim();
   if (p === '~') return home;
-  if (p.startsWith('~/')) return path.join(home, p.slice(2));
+  if (/^~[\\/]/.test(p)) return path.join(home, p.slice(2));
   return p;
 }
+const normCmp = p => process.platform === 'win32' ? p.toLowerCase() : p;
+const isInsideDir = (abs, dir) => {
+  const a = normCmp(abs), d = normCmp(dir);
+  if (a === d) return true;
+  const sep = d.endsWith(path.sep) ? '' : path.sep;
+  return a.startsWith(d + sep);
+};
 // App data folders in the home folder hold browser profiles, saved logins and app tokens, so they are private too.
 const PRIVATE_HOME = new Set(['appdata', 'application data', 'local settings', 'library']);
 const privateInHome = (abs, home) => {
-  const rel = path.relative(home, abs);
+  const rel = path.relative(normCmp(home), normCmp(abs));
   return Boolean(rel) && !rel.startsWith('..') && !path.isAbsolute(rel) && PRIVATE_HOME.has(rel.split(path.sep)[0].toLowerCase());
 };
+function resolveWithAncestors(abs) {
+  let cur = abs;
+  const tail = [];
+  for (;;) {
+    let st = null;
+    try { st = fs.lstatSync(cur); } catch (error) {
+      if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw Object.assign(new Error('That path is a link to somewhere Shed does not share.'), { status:403 });
+    }
+    if (st) {
+      // If an existing leaf or ancestor is a symlink (including a dangling one), realpathSync rejects dangling links cleanly.
+      const realBase = fs.realpathSync(cur);
+      return tail.length ? path.join(realBase, ...tail) : realBase;
+    }
+    const parent = path.dirname(cur);
+    if (parent === cur) return abs;
+    tail.unshift(path.basename(cur));
+    cur = parent;
+  }
+}
+function isDanglingSymlink(abs) {
+  try { return fs.lstatSync(abs).isSymbolicLink() && !fs.existsSync(abs); } catch { return false; }
+}
 export function checkPath(p, { roots = [os.homedir()], home = os.homedir(), mustExist = false } = {}) {
   const expanded = expandHome(p, home);
   if (!expanded || !path.isAbsolute(expanded)) throw Object.assign(new Error('Give a full path, like ~/Documents/report.pdf.'), { status:400 });
   const abs = path.resolve(expanded);
-  const root = roots.map(r => path.resolve(expandHome(r, home))).find(r => abs === r || abs.startsWith(r + path.sep));
+  const resolvedRoots = roots.map(r => path.resolve(expandHome(r, home)));
+  const root = resolvedRoots.find(r => isInsideDir(abs, r));
   if (!root) throw Object.assign(new Error(`${abs} is outside the folders Shed shares (${roots.join(', ')}).`), { status:403 });
   if (path.relative(root, abs).split(path.sep).some(part => part.startsWith('.'))) throw Object.assign(new Error('Hidden folders (like ~/.ssh) are not shared.'), { status:403 });
   if (privateInHome(abs, home)) throw Object.assign(new Error('App data folders (like ~/Library or AppData) are not shared.'), { status:403 });
-  if (fs.existsSync(abs)) {
-    const real = fs.realpathSync(abs);
-    const realRoots = roots.map(r => { const x = path.resolve(expandHome(r, home)); try { return fs.realpathSync(x); } catch { return x; } });
-    if (!realRoots.some(r => real === r || real.startsWith(r + path.sep))) throw Object.assign(new Error('That path is a link to somewhere Shed does not share.'), { status:403 });
-  } else if (mustExist) throw Object.assign(new Error(`${abs} does not exist.`), { status:404 });
+  if (isDanglingSymlink(abs)) throw Object.assign(new Error('That path is a link to somewhere Shed does not share.'), { status:403 });
+  const exists = fs.existsSync(abs);
+  if (!exists && mustExist) throw Object.assign(new Error(`${abs} does not exist.`), { status:404 });
+  // Resolve symlinks even when the leaf does not exist yet so ancestor escapes cannot bypass roots/hidden/private checks.
+  let real = abs;
+  try { real = exists ? fs.realpathSync(abs) : resolveWithAncestors(abs); }
+  catch { throw Object.assign(new Error('That path is a link to somewhere Shed does not share.'), { status:403 }); }
+  const realHome = (() => { try { return fs.realpathSync(home); } catch { return path.resolve(home); } })();
+  const realRoots = resolvedRoots.map(r => { try { return fs.realpathSync(r); } catch { return r; } });
+  const realRoot = realRoots.find(r => isInsideDir(real, r));
+  if (!realRoot) throw Object.assign(new Error('That path is a link to somewhere Shed does not share.'), { status:403 });
+  if (path.relative(realRoot, real).split(path.sep).some(part => part.startsWith('.'))) throw Object.assign(new Error('Hidden folders (like ~/.ssh) are not shared.'), { status:403 });
+  if (privateInHome(real, realHome)) throw Object.assign(new Error('App data folders (like ~/Library or AppData) are not shared.'), { status:403 });
   return { abs, root };
 }
 
@@ -126,11 +167,51 @@ export const PROJECT_EXCLUDES = ['node_modules', '.venv', 'venv', '__pycache__',
 const ENTRY = /^[^/\\\0]{1,255}$/;
 export const validEntry = name => ENTRY.test(name) && name !== '.' && name !== '..' && !name.startsWith('.');
 
+function assertNoEscapingSymlinks(rootDir, cur = rootDir) {
+  const realRoot = fs.realpathSync(rootDir);
+  const st = fs.lstatSync(cur);
+  if (st.isSymbolicLink()) {
+    let resolved;
+    try { resolved = fs.realpathSync(cur); } catch { fs.rmSync(cur, { force:true }); return; }
+    if (!isInsideDir(resolved, realRoot)) throw Object.assign(new Error('The transfer contains a link pointing outside the folder.'), { status:403 });
+    return;
+  }
+  if (!st.isDirectory()) return;
+  for (const name of fs.readdirSync(cur)) assertNoEscapingSymlinks(rootDir, path.join(cur, name));
+}
+
+function mergeDir(src, dst, { exclude = [], keepNewer = true } = {}) {
+  const ex = new Set(exclude);
+  fs.mkdirSync(dst, { recursive:true });
+  for (const entry of fs.readdirSync(src, { withFileTypes:true })) {
+    if (ex.has(entry.name)) continue;
+    const from = path.join(src, entry.name), to = path.join(dst, entry.name);
+    if (entry.isSymbolicLink()) continue; // never copy symlinks during merge
+    if (entry.isDirectory()) {
+      mergeDir(from, to, { exclude, keepNewer });
+    } else if (entry.isFile()) {
+      if (keepNewer && fs.existsSync(to)) {
+        try {
+          if (fs.lstatSync(to).isSymbolicLink()) continue;
+          if (fs.statSync(to).mtimeMs > fs.statSync(from).mtimeMs) continue;
+        } catch {}
+      }
+      fs.copyFileSync(from, to);
+      try { const s = fs.statSync(from); fs.utimesSync(to, s.atime, s.mtime); } catch {}
+    }
+  }
+}
+
 export function packTar(abs, { exclude = [] } = {}) {
-  const child = spawn(TAR, ['-c', '-f', '-', ...exclude.flatMap(e => ['--exclude', e]), '-C', path.dirname(abs), path.basename(abs)], { stdio:['ignore', 'pipe', 'pipe'], env:{ ...process.env, COPYFILE_DISABLE:'1' } });
+  const child = spawn(TAR, ['-c', '-f', '-', ...exclude.flatMap(e => ['--exclude', e]), '-C', path.dirname(abs), '--', path.basename(abs)], { stdio:['ignore', 'pipe', 'pipe'], env:{ ...process.env, COPYFILE_DISABLE:'1' } });
   let stderr = '';
   child.stderr.on('data', d => { stderr = (stderr + d).slice(-2000); });
-  child.done = new Promise(resolve => child.on('close', code => resolve({ code, stderr })));
+  child.done = new Promise(resolve => {
+    let settled = false;
+    const fin = (code, err = '') => { if (!settled) { settled = true; resolve({ code, stderr:err || stderr }); } };
+    child.on('error', error => fin(-1, error.message));
+    child.on('close', code => fin(code));
+  });
   return child;
 }
 
@@ -146,14 +227,22 @@ export async function unpackTar(stream, destDir, entry, { onExists = 'rename' } 
     const child = spawn(TAR, ['-x', '-o', '-f', '-', '-C', staging], { stdio:['pipe', 'ignore', 'pipe'] });
     let stderr = '';
     child.stderr.on('data', d => { stderr = (stderr + d).slice(-2000); });
-    const closed = new Promise(resolve => child.on('close', resolve));
-    stream.on('error', () => child.stdin.destroy());
+    const closed = new Promise(resolve => {
+      let settled = false;
+      const fin = code => { if (!settled) { settled = true; resolve(code); } };
+      child.on('error', error => { stderr = error.message; fin(-1); });
+      child.on('close', fin);
+    });
+    stream.on('error', () => { try { child.stdin.destroy(); } catch {} });
     child.stdin.on('error', () => {});
     stream.pipe(child.stdin);
     const code = await closed;
     if (code !== 0) throw new Error(`The transfer was cut off or damaged${stderr ? `: ${stderr.trim().split('\n')[0]}` : '.'}`);
     const received = path.join(staging, entry);
-    if (!fs.existsSync(received)) throw new Error('The transfer arrived empty.');
+    let recStat;
+    try { recStat = fs.lstatSync(received); } catch { throw new Error('The transfer arrived empty.'); }
+    if (recStat.isSymbolicLink()) throw Object.assign(new Error('Top-level symlinks are not allowed in transfers.'), { status:403 });
+    assertNoEscapingSymlinks(received);
     let target = path.join(destDir, entry);
     if (fs.existsSync(target)) {
       if (onExists === 'overwrite') fs.rmSync(target, { recursive:true, force:true });
@@ -164,16 +253,53 @@ export async function unpackTar(stream, destDir, entry, { onExists = 'rename' } 
   } finally { fs.rmSync(staging, { recursive:true, force:true }); }
 }
 // A project folder that comes with a session lands on top of the folder that is already there, if any. A file there that
-// is newer than the one arriving is kept.
-export async function mergeTar(stream, destDir, { exclude = [] } = {}) {
+// is newer than the one arriving is kept. Extracts into staging first and merges only `entry` so nothing outside it is touched.
+export async function mergeTar(stream, destDir, { exclude = [], entry = '' } = {}) {
+  if (entry && !validEntry(entry)) throw Object.assign(new Error('That folder name is not allowed.'), { status:400 });
   fs.mkdirSync(destDir, { recursive:true });
-  const child = spawn(TAR, ['-x', '-o', '--keep-newer-files', ...exclude.flatMap(e => ['--exclude', e]), '-f', '-', '-C', destDir], { stdio:['pipe', 'ignore', 'pipe'] });
-  let stderr = '';
-  child.stderr.on('data', d => { stderr = (stderr + d).slice(-2000); });
-  child.stdin.on('error', () => {});
-  stream.pipe(child.stdin);
-  const code = await new Promise(resolve => child.on('close', resolve));
-  if (code !== 0) throw Object.assign(new Error(`The folder did not arrive whole: ${stderr.trim().split('\n')[0]}`), { status:502 });
+  const staging = path.join(destDir, `.shed-incoming-${crypto.randomBytes(5).toString('hex')}`);
+  fs.mkdirSync(staging);
+  try {
+    const child = spawn(TAR, ['-x', '-o', ...exclude.flatMap(e => ['--exclude', e]), '-f', '-', '-C', staging], { stdio:['pipe', 'ignore', 'pipe'] });
+    let stderr = '';
+    child.stderr.on('data', d => { stderr = (stderr + d).slice(-2000); });
+    const closed = new Promise(resolve => {
+      let settled = false;
+      const fin = code => { if (!settled) { settled = true; resolve(code); } };
+      child.on('error', error => { stderr = error.message; fin(-1); });
+      child.on('close', fin);
+    });
+    stream.on('error', () => { try { child.stdin.destroy(); } catch {} });
+    child.stdin.on('error', () => {});
+    stream.pipe(child.stdin);
+    const code = await closed;
+    if (code !== 0) throw Object.assign(new Error(`The folder did not arrive whole: ${stderr.trim().split('\n')[0]}`), { status:502 });
+    if (entry) {
+      const received = path.join(staging, entry);
+      let st;
+      try { st = fs.lstatSync(received); } catch { throw Object.assign(new Error('The transfer arrived empty.'), { status:502 }); }
+      if (st.isSymbolicLink()) throw Object.assign(new Error('Top-level symlinks are not allowed in transfers.'), { status:403 });
+      assertNoEscapingSymlinks(received);
+      const target = path.join(destDir, entry);
+      if (st.isDirectory()) mergeDir(received, target, { exclude, keepNewer:true });
+      else if (st.isFile()) {
+        if (!fs.existsSync(target) || (!fs.lstatSync(target).isSymbolicLink() && fs.statSync(target).mtimeMs <= st.mtimeMs)) fs.copyFileSync(received, target);
+      }
+    } else {
+      for (const name of fs.readdirSync(staging)) {
+        if (!validEntry(name)) continue;
+        const received = path.join(staging, name);
+        const st = fs.lstatSync(received);
+        if (st.isSymbolicLink()) continue;
+        assertNoEscapingSymlinks(received);
+        const target = path.join(destDir, name);
+        if (st.isDirectory()) mergeDir(received, target, { exclude, keepNewer:true });
+        else if (st.isFile()) {
+          if (!fs.existsSync(target) || (!fs.lstatSync(target).isSymbolicLink() && fs.statSync(target).mtimeMs <= st.mtimeMs)) fs.copyFileSync(received, target);
+        }
+      }
+    }
+  } finally { fs.rmSync(staging, { recursive:true, force:true }); }
 }
 export function freeName(dir, entry) {
   const ext = path.extname(entry), base = ext && ext !== entry ? entry.slice(0, -ext.length) : entry;
@@ -198,7 +324,7 @@ export function signature(abs, cap = 5000) {
 export function peerRequest(peer, route, { method = 'GET', json, stream, headers = {}, timeout = 15000, raw = false } = {}) {
   return new Promise((resolve, reject) => {
     const host = peer.ip.includes(':') ? `[${peer.ip}]` : peer.ip;
-    const req = http.request({ host:peer.ip, port:peer.port || MESH_PORT, path:route, method, headers:{ Host:`${host}:${peer.port || MESH_PORT}`, ...(json !== undefined ? { 'Content-Type':'application/json' } : {}), ...(stream ? { 'Content-Type':'application/x-tar' } : {}), ...headers } }, res => {
+    const req = http.request({ host:peer.ip, port:peer.port || MESH_PORT, path:route, method, headers:{ Host:`${host}:${peer.port || MESH_PORT}`, 'X-Shed-Mesh':String(MESH_VERSION), ...(json !== undefined ? { 'Content-Type':'application/json' } : {}), ...(stream ? { 'Content-Type':'application/x-tar' } : {}), ...headers } }, res => {
       if (raw && res.statusCode < 300) return resolve({ status:res.statusCode, headers:res.headers, stream:res });
       let text = '';
       res.setEncoding('utf8');

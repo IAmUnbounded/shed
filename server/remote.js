@@ -31,7 +31,7 @@ export function cleanToken(value) {
 }
 
 function findBinary(name, extraPaths = [], envVar = '') {
-  if (envVar && process.env[envVar]) return process.env[envVar];
+  if (envVar && process.env[envVar] && fs.existsSync(process.env[envVar])) return process.env[envVar];
   const found = (spawnSync(process.platform === 'win32' ? 'where.exe' : 'which', [name], { encoding:'utf8', timeout:2000 }).stdout || '').trim().split(/\r?\n/)[0];
   if (found) return found;
   return extraPaths.find(file => fs.existsSync(file)) || '';
@@ -97,7 +97,7 @@ export function resetTailscaleCache() {
 
 // The Tailscale address is <machine name>.<tailnet>. Unless the name is pinned, Tailscale takes it
 // from the Mac's hostname at the time, which comes from DHCP ("mac.lan") once Wi-Fi is up but falls
-// back to the LocalHostName ("Sukhads-Mac-mini") when tailscaled starts first at boot. That moved the
+// back to the LocalHostName ("My-Mac-mini") when tailscaled starts first at boot. That moved the
 // phone's saved address on 2026-12-01, so Shed pins the name: it restores the one the phone last
 // used (same tailnet), or freezes the current one. A name already pinned, or set in the admin
 // console, is left alone.

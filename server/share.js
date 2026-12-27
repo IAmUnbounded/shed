@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import net from 'node:net';
+import dns from 'node:dns/promises';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 
@@ -47,22 +49,138 @@ async function viaYtDlp(url, dir, cookiesBrowser) {
   return { caption, author, date:date.replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3'), error:result.code === 0 ? '' : (result.stderr.match(/ERROR: (.*)/)?.[1] || result.stderr.trim().split('\n').pop() || 'yt-dlp failed.') };
 }
 
-const decode = s => s.replace(/&quot;/g, '"').replace(/&#039;|&#x27;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n))).replace(/&amp;/g, '&');
+export const decode = s => s
+  .replace(/&quot;/g, '"')
+  .replace(/&#039;|&#x27;/gi, "'")
+  .replace(/&lt;/g, '<')
+  .replace(/&gt;/g, '>')
+  .replace(/&#x([0-9a-f]+);/gi, (m, h) => { const n = parseInt(h, 16); return n >= 0 && n <= 0x10FFFF ? String.fromCodePoint(n) : m; })
+  .replace(/&#(\d+);/g, (m, n) => { const v = Number(n); return v >= 0 && v <= 0x10FFFF ? String.fromCodePoint(v) : m; })
+  .replace(/&amp;/g, '&');
+
+export function isPrivateIp(rawIp) {
+  let ip = String(rawIp || '').trim().toLowerCase();
+  if (ip.startsWith('[') && ip.endsWith(']')) ip = ip.slice(1, -1);
+  if (ip.includes('%')) ip = ip.slice(0, ip.indexOf('%'));
+  const mapped = ip.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/i);
+  if (mapped) ip = mapped[1];
+  const mappedHex = ip.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i);
+  if (mappedHex) {
+    const hi = parseInt(mappedHex[1], 16), lo = parseInt(mappedHex[2], 16);
+    ip = `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
+  }
+  const fam = net.isIP(ip);
+  if (fam === 4) {
+    const [a, b] = ip.split('.').map(Number);
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true; // Tailscale / CGNAT
+    if (a === 169 && b === 254) return true; // link-local
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a >= 224) return true; // multicast / reserved
+    return false;
+  }
+  if (fam === 6) {
+    if (ip === '::' || ip === '::1') return true;
+    if (/^(fc|fd|fe8|fe9|fea|feb|ff)/i.test(ip)) return true; // ULA (incl. Tailscale fd7a:115c:a1e0::), link-local, multicast
+    return false;
+  }
+  return true;
+}
+
+async function assertPublicUrl(rawUrl, { httpsOnly = false } = {}) {
+  const parsed = new URL(rawUrl);
+  if (httpsOnly ? parsed.protocol !== 'https:' : !['http:', 'https:'].includes(parsed.protocol)) {
+    throw new Error('Blocked URL protocol.');
+  }
+  const host = parsed.hostname.replace(/^\[|\]$/g, '');
+  if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.ts.net')) {
+    throw new Error('Blocked local hostname.');
+  }
+  if (net.isIP(host)) {
+    if (isPrivateIp(host)) throw new Error('Blocked private IP.');
+    return parsed.toString();
+  }
+  const addrs = await dns.lookup(host, { all: true, verbatim: true });
+  if (!addrs.length || addrs.some(a => isPrivateIp(a.address))) {
+    throw new Error('Blocked private DNS target.');
+  }
+  return parsed.toString();
+}
+
+async function safeFetch(url, options, { maxBytes, httpsOnly = false, maxRedirects = 4 } = {}) {
+  let current = url;
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    current = await assertPublicUrl(current, { httpsOnly: hop === 0 ? httpsOnly : false });
+    const response = await fetch(current, { ...options, redirect: 'manual' });
+    if (response.status >= 300 && response.status < 400) {
+      await response.body?.cancel().catch(() => {});
+      const loc = response.headers.get('location');
+      if (!loc || hop === maxRedirects) throw new Error('Too many redirects.');
+      current = new URL(loc, current).toString();
+      continue;
+    }
+    const declared = Number(response.headers.get('content-length') || 0);
+    if (declared > maxBytes) {
+      await response.body?.cancel().catch(() => {});
+      return { response, bytes: null };
+    }
+    if (!response.body) return { response, bytes: Buffer.alloc(0) };
+    const reader = response.body.getReader();
+    const chunks = [];
+    let total = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => {});
+          return { response, bytes: null };
+        }
+        chunks.push(Buffer.from(value));
+      }
+    } catch {
+      await reader.cancel().catch(() => {});
+      return { response, bytes: null };
+    }
+    return { response, bytes: Buffer.concat(chunks, total) };
+  }
+  throw new Error('Too many redirects.');
+}
+
+export function readMeta(html, name) {
+  const re = /<meta\b([^>]*)>/gi;
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const keyRe = new RegExp(`(?:^|\\s)(?:property|name)\\s*=\\s*(?:"${escaped}"|'${escaped}')(?:\\s|$)`, 'i');
+  const contentRe = /(?:^|\s)content\s*=\s*(?:"([^"]*)"|'([^']*)')/i;
+  let m;
+  while ((m = re.exec(html))) {
+    const attrs = m[1];
+    if (!keyRe.test(attrs)) continue;
+    const cm = attrs.match(contentRe);
+    if (cm) return decode(cm[1] ?? cm[2] ?? '');
+  }
+  return '';
+}
 
 // What the site shows link previews: the post's image or video and its caption.
 async function viaPreview(url, dir) {
-  const response = await fetch(url, { headers:{ 'User-Agent':'facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)' }, signal:AbortSignal.timeout(20000), redirect:'follow' });
-  const html = (await response.text()).slice(0, 2_000_000);
-  const meta = name => { const m = html.match(new RegExp(`<meta[^>]+(?:property|name)="${name}"[^>]+content="([^"]*)"`, 'i')); return m ? decode(m[1]) : ''; };
-  const caption = meta('og:description') || meta('description') || meta('og:title');
-  const media = meta('og:video') || meta('og:video:secure_url') || meta('og:image');
+  const { response, bytes } = await safeFetch(
+    url,
+    { headers:{ 'User-Agent':'facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)' }, signal:AbortSignal.timeout(20000) },
+    { maxBytes: 2_000_000 }
+  );
+  if (!response.ok || !bytes) return { caption: '' };
+  const html = bytes.toString('utf8');
+  const caption = readMeta(html, 'og:description') || readMeta(html, 'description') || readMeta(html, 'og:title');
+  const media = readMeta(html, 'og:video') || readMeta(html, 'og:video:secure_url') || readMeta(html, 'og:image');
   if (media && /^https:\/\//.test(media)) {
-    const file = response.ok ? await fetch(media, { signal:AbortSignal.timeout(60000) }) : null;
-    if (file?.ok && Number(file.headers.get('content-length') || 0) <= MAX_BYTES) {
-      const type = file.headers.get('content-type') || '';
+    const got = await safeFetch(media, { signal:AbortSignal.timeout(60000) }, { maxBytes: MAX_BYTES, httpsOnly: true }).catch(() => null);
+    if (got?.response?.ok && got.bytes?.length && got.bytes.length <= MAX_BYTES) {
+      const type = got.response.headers.get('content-type') || '';
       const ext = type.includes('mp4') ? '.mp4' : type.includes('png') ? '.png' : type.includes('webp') ? '.webp' : type.includes('video') ? '.mp4' : '.jpg';
-      const bytes = Buffer.from(await file.arrayBuffer());
-      if (bytes.length && bytes.length <= MAX_BYTES) fs.writeFileSync(path.join(dir, `post${ext}`), bytes, { mode:0o600 });
+      fs.writeFileSync(path.join(dir, `post${ext}`), got.bytes, { mode:0o600 });
     }
   }
   return { caption };

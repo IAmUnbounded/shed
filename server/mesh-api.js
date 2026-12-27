@@ -23,9 +23,27 @@ const readJson = req => new Promise((resolve, reject) => {
   let text = '';
   req.setEncoding('utf8');
   req.on('data', d => { text += d; if (text.length > MAX_JSON) { reject(err('Request too large.', 413)); req.destroy(); } });
-  req.on('end', () => { try { resolve(text ? JSON.parse(text) : {}); } catch { reject(err('Invalid JSON.')); } });
+  req.on('end', () => {
+    const ct = String(req.headers['content-type'] || '').toLowerCase();
+    if (text && req.method !== 'GET' && ct && !ct.includes('application/json')) return reject(err('Send application/json.', 415));
+    try { resolve(text ? JSON.parse(text) : {}); } catch { reject(err('Invalid JSON.')); }
+  });
   req.on('error', reject);
 });
+const safeDecodeEntry = raw => {
+  const s = String(raw || '');
+  try { return decodeURIComponent(s); } catch { return s; }
+};
+function allowedMeshHost(hostHeader, net) {
+  if (!hostHeader || !net?.self) return true;
+  const h = String(hostHeader).trim().toLowerCase();
+  const port = String(MESH_PORT);
+  const allowed = new Set();
+  if (net.self.ip) { allowed.add(`${net.self.ip}:${port}`); allowed.add(net.self.ip); }
+  if (net.self.ip6) { allowed.add(`[${net.self.ip6.toLowerCase()}]:${port}`); allowed.add(`[${net.self.ip6.toLowerCase()}]`); }
+  if (net.self.dnsName) { allowed.add(`${net.self.dnsName.toLowerCase()}:${port}`); allowed.add(net.self.dnsName.toLowerCase()); }
+  return allowed.has(h);
+}
 const readBuffer = (req, cap) => new Promise((resolve, reject) => {
   const parts = []; let size = 0;
   req.on('data', d => { size += d.length; if (size > cap) { reject(err('That transcript is too large to move.', 413)); req.destroy(); } else parts.push(d); });
@@ -64,7 +82,7 @@ export function createMesh(ctx) {
     const want = String(name || '').trim().toLowerCase().replace(/\.$/, '');
     const net = await tailnet();
     if (!net.self) throw err(net.detail || 'Tailscale is not running on this device.', 503);
-    if (!want || [net.self.name, net.self.hostName.toLowerCase(), net.self.dnsName, net.self.ip].includes(want)) return { self:true, name:net.self.name };
+    if (!want || [net.self.name, net.self.hostName.toLowerCase(), net.self.dnsName, net.self.ip].includes(want)) return { self:true, name:net.self.name, harnesses:ctx.readyHarnesses() };
     const peer = net.peers.find(p => [p.name, p.hostName.toLowerCase(), p.dnsName, p.ip].includes(want));
     if (!peer) throw err(`There is no device called "${name}" on your tailnet. Run \`shed devices\` to see them.`, 404);
     if (!peer.online) throw err(`${peer.name} is offline.`, 409);
@@ -161,7 +179,7 @@ export function createMesh(ctx) {
     if (dst.self) {
       const { abs: destAbs } = checkPath(to?.path || '~/Shed Inbox', { roots:store.roots() });
       const res = await peerRequest(src, `/mesh/v1/files/pack?${q({ path:from.path })}`, { raw:true, timeout:120000 });
-      const result = await unpackTar(res.stream, destAbs, String(res.headers['x-shed-entry'] || ''), { onExists });
+      const result = await unpackTar(res.stream, destAbs, safeDecodeEntry(res.headers['x-shed-entry']), { onExists });
       if (move) await peerRequest(src, '/mesh/v1/files/remove', { method:'POST', json:{ path:from.path } });
       return { device:dst.name, ...result, moved:Boolean(move), from:{ device:src.name, path:from.path } };
     }
@@ -185,7 +203,12 @@ export function createMesh(ctx) {
     let folder = null;
     if (bringFolder && session.cwd && fs.existsSync(session.cwd)) {
       checkPath(session.cwd, { roots:store.roots(), mustExist:true });
-      folder = await pushLocal(session.cwd, target, pathStyle(toCwd).dirname(toCwd), { onExists:'merge', exclude:PROJECT_EXCLUDES });
+      const isHome = pathStyle(session.cwd).relative(home, session.cwd) === '';
+      if (!isHome) {
+        const there = await peerRequest(target, `/mesh/v1/files/list?${q({ path:toCwd })}`).then(() => true, error => { if (error.status === 404) return false; throw error; });
+        const gitFile = fs.statSync(path.join(session.cwd, '.git'), { throwIfNoEntry:false })?.isFile();
+        folder = await pushLocal(session.cwd, target, pathStyle(toCwd).dirname(toCwd), { onExists:'merge', exclude:[...PROJECT_EXCLUDES, ...(there || gitFile ? ['.git'] : [])] });
+      }
     }
     const note = `This session was moved here from ${net.self.name}${toCwd && toCwd !== session.cwd ? `; its project folder was ${session.cwd} there and is ${toCwd} here` : ''}.`;
     const message = prompt.trim() || 'Continue where you left off. Start with one line on where things stand.';
@@ -228,9 +251,11 @@ export function createMesh(ctx) {
   // Agent CLI ids for something on another device are "<device>:<id>".
   function splitDevice(id) {
     const text = String(id || '');
-    if (HARNESS_PREFIX.test(text)) return { device:'', id:text };
     const i = text.indexOf(':');
-    return i > 0 && DEVICE.test(text.slice(0, i)) ? { device:text.slice(0, i), id:text.slice(i + 1) } : { device:'', id:text };
+    if (i <= 0) return { device:'', id:text };
+    const prefix = text.slice(0, i), rest = text.slice(i + 1);
+    if (HARNESS_PREFIX.test(text) && !HARNESS_PREFIX.test(rest)) return { device:'', id:text };
+    return DEVICE.test(prefix) ? { device:prefix, id:rest } : { device:'', id:text };
   }
   async function forwardAsk({ from, to, message, depth }) {
     const { device, id } = splitDevice(to);
@@ -259,7 +284,7 @@ export function createMesh(ctx) {
     const why = refusal({ from, to, open, recent:0 }) || (depth >= MAX_DEPTH ? `This conversation already passes through ${MAX_DEPTH} sessions. Answer with what you have.` : '') || (recent.length >= HOURLY_LIMIT * 3 ? `${fromDevice} has sent ${HOURLY_LIMIT * 3} messages here in the last hour. Wait a while.` : '') || (ctx.talkers.includes(to.harness) && !to.agAppOnly ? '' : 'Only Claude, Codex and Antigravity CLI sessions can take messages for now.');
     if (why) throw err(why, 409);
     sentFrom.set(fromDevice, [...recent, Date.now()]);
-    const { exchange } = await ctx.sendExchange({ kind:'ask', from, to, message, prompt:`↔ From ${label[from.harness] || from.harness} on ${fromDevice} · ${from.cwd ? path.basename(from.cwd) : 'a project'}: ${message}`, agentPrompt:messagePrompt(from, message, shedCli), target:to, depth });
+    const { exchange } = await ctx.sendExchange({ kind:'ask', from, to, message, prompt:`↔ From ${label[from.harness] || from.harness} on ${fromDevice} · ${from.cwd ? pathStyle(from.cwd).basename(from.cwd) : 'a project'}: ${message}`, agentPrompt:messagePrompt(from, message, shedCli), target:to, depth });
     return { exchange:{ id:exchange.id, toLabel:`${describe(to)} on ${(await tailnet()).self?.name || 'the other device'}` } };
   }
   function exchangeView(id) {
@@ -271,9 +296,17 @@ export function createMesh(ctx) {
   }
   // A new session on this device, started by an agent (here or on another device), whose reply goes back to it.
   async function acceptRun(input, fromDevice) {
-    const started = await localTask({ prompt:input.prompt, agentPrompt:input.agentPrompt, cwd:input.cwd, harness:input.harness }, fromDevice);
+    let agentPrompt = input.agentPrompt;
+    if (input.from && typeof input.from === 'object') {
+      const f = input.from;
+      const fromName = f.device || fromDevice || 'another device';
+      const who = f.harness && f.harness !== 'agent' ? `the ${describe({ ...f, device:fromName })}` : `an agent on ${fromName}`;
+      const canAsk = f.id && f.id !== 'agent' && f.harness !== 'agent';
+      agentPrompt = `${String(input.prompt || '').trim()}\n\n(Started by ${who} through Shed. Your final reply is sent back to it.${canAsk ? ` To ask it something, run: ${shedCli} ask ${fromName}:${f.id} "your message"` : ''})`;
+    }
+    const started = await localTask({ prompt:input.prompt, agentPrompt, cwd:input.cwd, harness:input.harness }, fromDevice);
     if (!started.task) throw err('It was queued instead of started.', 409);
-    const exchange = ctx.exchanges.add({ id:crypto.randomUUID().slice(0, 8), kind:'run', from:fromDevice ? `${fromDevice}:${input.fromId || 'agent'}` : String(input.fromId || 'agent'), to:'', message:String(input.prompt || '').slice(0, 2000), taskId:started.task.id, depth:0, status:'sending', createdAt:new Date().toISOString() });
+    const exchange = ctx.exchanges.add({ id:crypto.randomUUID().slice(0, 8), kind:'run', from:fromDevice ? `${fromDevice}:${input.from?.id || input.fromId || 'agent'}` : String(input.from?.id || input.fromId || 'agent'), to:'', message:String(input.prompt || '').slice(0, 2000), taskId:started.task.id, depth:0, status:'sending', createdAt:new Date().toISOString() });
     ctx.markTask(started.task.id, { exchangeId:exchange.id, exchangeKind:'run' });
     ctx.broadcast('exchanges', {});
     return { exchange:{ id:exchange.id, toLabel:`a new ${label[started.task.harness] || started.task.harness} session` } };
@@ -336,8 +369,13 @@ export function createMesh(ctx) {
   async function peerRoute(req, res) {
     const url = new URL(req.url || '/', 'http://mesh');
     const p = url.pathname;
+    // Block browser cross-origin CSRF and DNS-rebinding attempts against the Tailscale mesh listener.
+    if (req.headers.origin || req.headers['sec-fetch-site'] || req.headers['sec-fetch-mode'] || req.headers.referer) {
+      return json(res, 403, { error:'Browser requests are not allowed on the mesh listener.' });
+    }
     if (!store.enabled) return json(res, 403, { error:'This device has the mesh turned off in Shed.' });
     const net = await tailnet();
+    if (!allowedMeshHost(req.headers.host, net)) return json(res, 403, { error:'Invalid Host header.' });
     const peer = await identifyPeer(req, { status:net, trusted:store.trusted() });
     if (!peer.ok) return json(res, 403, { error:peer.why });
     try {
@@ -369,8 +407,12 @@ export function createMesh(ctx) {
       if (p === '/mesh/v1/files/list' && req.method === 'GET') return json(res, 200, localFiles(url.searchParams.get('path')));
       if (p === '/mesh/v1/files/pack' && req.method === 'GET') {
         const { abs } = checkPath(url.searchParams.get('path'), { roots:store.roots(), mustExist:true });
-        const pack = packTar(abs, { exclude:url.searchParams.get('project') === '1' ? PROJECT_EXCLUDES : [] });
-        res.writeHead(200, { 'Content-Type':'application/x-tar', 'X-Shed-Entry':path.basename(abs) });
+        const gitFile = fs.statSync(path.join(abs, '.git'), { throwIfNoEntry:false })?.isFile();
+        const exclude = url.searchParams.get('project') === '1' ? [...PROJECT_EXCLUDES, ...(gitFile ? ['.git'] : [])] : [];
+        const headerEntry = encodeURIComponent(path.basename(abs));
+        const pack = packTar(abs, { exclude });
+        res.writeHead(200, { 'Content-Type':'application/x-tar', 'X-Shed-Entry':headerEntry });
+        pack.stdout.on('error', () => res.destroy());
         pack.stdout.pipe(res);
         res.on('close', () => { if (pack.exitCode === null) pack.kill(); });
         return;
@@ -378,7 +420,7 @@ export function createMesh(ctx) {
       if (p === '/mesh/v1/files/unpack' && req.method === 'PUT') {
         const onExists = ['overwrite', 'merge'].includes(url.searchParams.get('onExists')) ? url.searchParams.get('onExists') : 'rename';
         const { abs } = checkPath(url.searchParams.get('dest') || '~/Shed Inbox', { roots:store.roots() });
-        const entry = url.searchParams.get('entry') || '';
+        const entry = safeDecodeEntry(url.searchParams.get('entry'));
         const result = onExists === 'merge' ? await mergeInto(req, abs, entry) : await unpackTar(req, abs, entry, { onExists });
         return json(res, 201, { ...result, device:net.self.name });
       }
@@ -391,9 +433,11 @@ export function createMesh(ctx) {
     } catch (error) { return json(res, error.status || 400, { error:error.message || 'Failed.' }); }
   }
   // A project folder that comes with a session lands on top of the folder that is already there, if any.
+  // Extracts into staging first and merges only `entry` inside `destDir` so nothing outside `entry` can ever be written.
   async function mergeInto(stream, destDir, entry) {
     if (!validEntry(entry)) throw err('That folder name is not allowed.');
-    await mergeTar(stream, destDir);
+    checkPath(path.join(destDir, entry), { roots:store.roots() });
+    await mergeTar(stream, destDir, { entry });
     return { path:path.join(destDir, entry) };
   }
   // Binds to this device's Tailscale address, and rebinds when it changes or Tailscale comes up later.
@@ -449,6 +493,8 @@ export function createMesh(ctx) {
     if (!r.stream) { res.writeHead(200, { 'Content-Type':'application/json; charset=utf-8', 'Cache-Control':'no-store' }); return res.end(JSON.stringify(r)); }
     const pass = ['content-type', 'content-length', 'content-range', 'accept-ranges', 'content-disposition', 'content-security-policy', 'x-content-type-options'];
     res.writeHead(r.status, Object.fromEntries(pass.filter(h => r.headers[h]).map(h => [h, r.headers[h]])));
+    r.stream.on('error', () => res.destroy());
+    res.on('close', () => r.stream.destroy());
     r.stream.pipe(res);
   }
   async function onDevice(name, local, remote) {
@@ -512,16 +558,16 @@ export function createMesh(ctx) {
       if (pathname === '/api/agent/remote-sessions') {
         const device = await requireShed(input.device);
         const list = device.self ? localSessions() : (await peerRequest(device, '/mesh/v1/sessions')).sessions;
-        return send(res, 200, { device:device.name, sessions:list.filter(s => s.liveState !== 'history').map(s => ({ id:`${device.name}:${s.id}`, label:label[s.harness] || s.harness, project:s.cwd ? path.basename(s.cwd) : 'a project', title:s.title, state:s.liveState })) });
+        const canMessage = s => (device.kind === 'agent' || s.liveState !== 'history') && ctx.talkers.includes(s.harness) && !s.agAppOnly;
+        return send(res, 200, { device:device.name, sessions:list.filter(canMessage).map(s => ({ id:`${device.name}:${s.id}`, label:label[s.harness] || s.harness, project:s.cwd ? pathStyle(s.cwd).basename(s.cwd) : 'a project', title:s.title, state:s.liveState })) });
       }
       if (pathname === '/api/agent/run') {
         const prompt = String(input.prompt || '').trim();
         if (!prompt) throw err('Say what the new session should do.');
         const device = await requireShed(input.device);
         const net = await tailnet();
-        const who = caller ? `the ${describe(caller)} on ${net.self?.name}` : `an agent on ${net.self?.name}`;
-        const agentPrompt = `${prompt}\n\n(Started by ${who} through Shed. Your final reply is sent back to it.${caller ? ` To ask it something, run: ${shedCli} ask ${net.self?.name}:${caller.id} "your message"` : ''})`;
-        const payload = { prompt, agentPrompt, cwd:input.folder || undefined, harness:input.harness || 'auto', fromId:caller?.id || 'agent' };
+        const from = { id:caller?.id || 'agent', harness:caller?.harness || 'agent', cwd:caller?.cwd || '', title:caller?.title || '', device:net.self?.name || '' };
+        const payload = { prompt, from, cwd:input.folder || undefined, harness:input.harness || 'auto', fromId:from.id };
         if (device.self) { const r = await acceptRun(payload, ''); return send(res, 201, { exchange:{ id:r.exchange.id, toLabel:r.exchange.toLabel } }); }
         const r = await peerRequest(device, '/mesh/v1/run', { method:'POST', json:payload, timeout:60000 });
         return send(res, 201, { exchange:{ id:`${device.name}:${r.exchange.id}`, toLabel:`${r.exchange.toLabel} on ${device.name}` } });

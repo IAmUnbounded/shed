@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
-import { loadWorktreeConfig } from './worktree-config.js';
+import { spawn } from 'node:child_process';
+import { loadWorktreeConfig, cleanChildEnv } from './worktree-config.js';
 
 // Per-project quick scripts runner (tests, lint, typecheck, build, or custom .shed.yaml scripts).
 // Only executes named scripts discovered from the repo's own .shed.yaml / .shed.json / package.json —
@@ -48,6 +48,7 @@ export function discoverScripts(cwd) {
 }
 
 const lastRuns = new Map(); // key: `${cwd}\0${id}` -> result
+const runningScripts = new Set(); // key: `${cwd}\0${id}`
 
 export function scriptResultsFor(cwd) {
   const out = {};
@@ -61,38 +62,68 @@ export function scriptResultsFor(cwd) {
 export function runProjectScript(cwd, scriptId, { timeout = DEFAULT_TIMEOUT } = {}) {
   const found = discoverScripts(cwd).find(s => s.id === scriptId);
   if (!found) return Promise.reject(new Error('That script is not defined in this project.'));
-  const started = Date.now();
   const key = `${cwd}\0${found.id}`;
+  if (runningScripts.has(key)) return Promise.reject(Object.assign(new Error(`${found.name} is already running.`), { status: 409 }));
+  runningScripts.add(key);
+  const started = Date.now();
   const nodeBin = path.dirname(process.execPath);
   const npmBin = fs.existsSync(path.join(nodeBin, 'npm')) ? path.join(nodeBin, 'npm') : 'npm';
   const scriptPath = process.env.PATH ? `${nodeBin}:${process.env.PATH}` : `${nodeBin}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin`;
+  const win = process.platform === 'win32';
+  const isNpm = found.id.startsWith('npm:');
+  const cmd = isNpm ? npmBin : win ? (process.env.COMSPEC || 'cmd.exe') : '/bin/sh';
+  const args = isNpm ? ['run', '--', found.name] : win ? ['/d', '/s', '/c', found.command] : ['-lc', found.command];
   return new Promise(resolve => {
-    const isNpm = found.id.startsWith('npm:');
-    const cmd = isNpm ? npmBin : '/bin/sh';
-    const args = isNpm ? ['run', found.name] : ['-lc', found.command];
-    execFile(cmd, args, {
-      cwd,
-      timeout,
-      maxBuffer: 4 * 1024 * 1024,
-      encoding: 'utf8',
-      env: { ...process.env, PATH: scriptPath, NO_COLOR: '1', CI: '1' },
-    }, (error, stdout, stderr) => {
+    let stdout = '', stderr = '', timedOut = false, settled = false;
+    const cap = 4 * 1024 * 1024;
+    let child;
+    const killGroup = () => {
+      if (!child?.pid) return;
+      try {
+        if (!win) process.kill(-child.pid, 'SIGKILL');
+        else child.kill('SIGKILL');
+      } catch {
+        try { child.kill('SIGKILL'); } catch {}
+      }
+    };
+    const finish = (code, errMsg = '') => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      runningScripts.delete(key);
       const durationMs = Date.now() - started;
-      const code = error ? (typeof error.code === 'number' ? error.code : -1) : 0;
-      const combined = [stdout, stderr].filter(Boolean).join('\n').trim();
+      const combined = [stdout, stderr, errMsg].filter(Boolean).join('\n').trim();
       const result = {
         id: found.id,
         name: found.name,
         command: found.command,
-        ok: !error,
-        code,
-        timedOut: Boolean(error?.killed),
+        ok: code === 0 && !timedOut && !errMsg,
+        code: typeof code === 'number' ? code : -1,
+        timedOut,
         durationMs,
         output: combined.slice(-12000),
         ranAt: new Date().toISOString(),
       };
       lastRuns.set(key, result);
       resolve(result);
-    });
+    };
+    const timer = setTimeout(() => { timedOut = true; killGroup(); }, timeout);
+    try {
+      child = spawn(cmd, args, {
+        cwd,
+        detached: !win,
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: cleanChildEnv({ PATH: scriptPath, NO_COLOR: '1', CI: '1' }),
+      });
+    } catch (error) {
+      return finish(-1, error.message);
+    }
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', d => { stdout = (stdout + d).slice(-cap); });
+    child.stderr.on('data', d => { stderr = (stderr + d).slice(-cap); });
+    child.on('error', error => finish(-1, error.message));
+    child.on('close', code => finish(code));
   });
 }

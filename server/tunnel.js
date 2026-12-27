@@ -52,7 +52,16 @@ async function teardownPrevious(nextMode) {
   clearTimers();
   const prev = child;
   child = null;
-  if (prev) prev.kill('SIGTERM');
+  if (prev && prev.exitCode === null) {
+    await new Promise(resolve => {
+      let done = false;
+      const fin = () => { if (!done) { done = true; clearTimeout(force); resolve(); } };
+      prev.once('close', fin);
+      prev.once('exit', fin);
+      const force = setTimeout(() => { try { prev.kill('SIGKILL'); } catch {} fin(); }, 2500);
+      try { prev.kill('SIGTERM'); } catch { fin(); }
+    });
+  }
   if (activeMode === 'tailscale' && nextMode !== 'tailscale') {
     await runTailscale(['serve', '--https=443', 'off'], 5000).catch(() => {});
   }
@@ -90,14 +99,16 @@ async function holdTailscaleName(gen, ts) {
 
 // tailscaled fetches a name's HTTPS certificate on the first TLS handshake, which takes ~35s, long
 // enough for a phone to give up. One request from the Mac to its own address gets it first.
-async function warmCertificate(url) {
+async function warmCertificate(gen, url) {
   const t0 = Date.now();
   for (let attempt = 0; attempt < 4; attempt++) {
+    if (stopping || gen !== generation) return;
     const ok = await new Promise(resolve => {
       const req = https.get(url, { timeout:90000 }, res => { res.resume(); resolve(true); });
       req.on('timeout', () => req.destroy(new Error('timeout')));
       req.on('error', () => resolve(false));
     });
+    if (stopping || gen !== generation) return;
     if (ok) return log(`HTTPS certificate ready for ${url} (${Math.round((Date.now() - t0) / 1000)}s).`);
     await sleep(5000);
   }
@@ -132,24 +143,26 @@ async function startTailscale(gen, fallbackToQuick) {
   backoffMs = 2000;
   store.writeStatus({ mode:'tailscale', state:'connected', url:ts.url, permanent:true, detail:`Private permanent HTTPS via Tailscale (${ts.hostname}).` });
   rememberTailscaleName(dataDir, ts.hostname);
-  warmCertificate(ts.url);
+  warmCertificate(gen, ts.url);
   let servedHost = ts.hostname;
+  let wasDown = false;
   healthTimer = setInterval(async () => {
     if (gen !== generation || stopping) return;
     const now = await probeTailscale({ fresh:true });
     if (gen !== generation) return;
     if (now.running && now.url) {
-      if (now.hostname !== servedHost) {
-        // Renamed while running (admin console): follow it, and get its certificate ready.
-        log(`Tailscale address changed: ${servedHost} -> ${now.hostname}.`);
+      if (now.hostname !== servedHost || wasDown) {
+        if (now.hostname !== servedHost) log(`Tailscale address changed: ${servedHost} -> ${now.hostname}.`);
         servedHost = now.hostname;
+        wasDown = false;
         await runTailscale(['serve', '--bg', '--https=443', `http://127.0.0.1:${port}`], 15000);
         if (gen !== generation) return;
         rememberTailscaleName(dataDir, now.hostname);
-        warmCertificate(now.url);
+        warmCertificate(gen, now.url);
       }
       store.writeStatus({ mode:'tailscale', state:'connected', url:now.url, permanent:true, detail:`Private permanent HTTPS via Tailscale (${now.hostname}).` });
     } else {
+      wasDown = true;
       store.writeStatus({ mode:'tailscale', state:'error', url:'', permanent:true, detail:now.detail });
     }
   }, 30000);
@@ -170,16 +183,17 @@ function startCloudflareNamed(gen, { hostname, token }) {
     stdio:['ignore', 'pipe', 'pipe'],
   });
   child = proc;
-  let lastError = '';
+  let lastError = '', buf = '';
   const handle = chunk => {
     const value = chunk.toString();
     process.stdout.write(value);
     if (gen !== generation || child !== proc) return;
-    if (/Registered tunnel connection/i.test(value)) {
+    buf = (buf + value).slice(-8192);
+    if (/Registered tunnel connection/i.test(buf)) {
       backoffMs = 2000;
       store.writeStatus({ mode:'cloudflare', state:'connected', url:`https://${hostname}`, permanent:true, detail:`Permanent HTTPS via your Cloudflare tunnel (${hostname}).` });
     }
-    const errLine = value.split('\n').find(l => /\b(ERR|failed|invalid|unauthorized)\b/i.test(l) && !/stream \d+ canceled/i.test(l));
+    const errLine = buf.split('\n').find(l => /\b(ERR|failed|invalid|unauthorized)\b/i.test(l) && !/stream \d+ canceled/i.test(l));
     if (errLine) lastError = errLine.trim().slice(0, 220);
   };
   proc.stdout.on('data', handle);
@@ -212,12 +226,13 @@ function startCloudflareQuick(gen, note = '') {
     stdio:['ignore', 'pipe', 'pipe'],
   });
   child = proc;
-  let lastError = '';
+  let lastError = '', buf = '';
   const handle = chunk => {
     const value = chunk.toString();
     process.stdout.write(value);
     if (gen !== generation || child !== proc) return;
-    const matches = value.match(quickUrl);
+    buf = (buf + value).slice(-8192);
+    const matches = buf.match(quickUrl);
     if (matches?.length) {
       const url = cleanHttpsUrl(matches.at(-1));
       if (url) {
@@ -225,7 +240,7 @@ function startCloudflareQuick(gen, note = '') {
         store.writeStatus({ mode:'quick', state:'connected', url, permanent:false, detail:note || 'Temporary HTTPS link (changes if the tunnel restarts). Use Tailscale or your own Cloudflare tunnel for a permanent link.' });
       }
     }
-    const errLine = value.split('\n').find(l => /\b(ERR|failed|unable)\b/i.test(l) && !/stream \d+ canceled/i.test(l));
+    const errLine = buf.split('\n').find(l => /\b(ERR|failed|unable)\b/i.test(l) && !/stream \d+ canceled/i.test(l));
     if (errLine) lastError = errLine.trim().slice(0, 220);
   };
   proc.stdout.on('data', handle);
@@ -292,7 +307,7 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
     stopping = true;
     clearTimers();
     child?.kill(signal);
-    if (!['off', 'custom'].includes(activeMode)) {
+    if (!['off', 'custom', 'tailscale'].includes(activeMode)) {
       store.writeStatus({ mode:activeMode || 'quick', state:'offline', url:'', permanent:false, detail:'Tunnel stopped.' });
     }
     process.exit(0);

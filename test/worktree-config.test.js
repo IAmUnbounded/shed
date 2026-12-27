@@ -58,7 +58,30 @@ test('safeRepoRel blocks traversal and .git paths', () => {
   assert.equal(safeRepoRel(root, '../secrets'), '');
   assert.equal(safeRepoRel(root, '.git/config'), '');
   assert.equal(safeRepoRel(root, '.git'), '');
+  assert.equal(safeRepoRel(root, '.GIT/config'), '');
   assert.equal(safeRepoRel(root, 'a\0b'), '');
+});
+
+test('parses colon/dot YAML keys and blocks symlink escapes in applyWorktreeSetup', async () => {
+  const cfg = parseSimpleYaml('scripts:\n  test:unit: npm test\n  build.web: npm run build\n');
+  assert.deepEqual(cfg.scripts, { 'test:unit': 'npm test', 'build.web': 'npm run build' });
+
+  const { dir } = gitRepo();
+  const wt = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'shed-wt-sym-')));
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'shed-wt-out-'));
+  try {
+    fs.writeFileSync(path.join(outside, 'secret.txt'), 'nope');
+    fs.symlinkSync(path.join(outside, 'secret.txt'), path.join(dir, 'escape-file'));
+    fs.writeFileSync(path.join(dir, '.shed.yaml'), 'copy:\n  - escape-file\n');
+    const setup = await applyWorktreeSetup(dir, wt, 'shed/sym', { runSetupCommands: false });
+    assert.deepEqual(setup.copied, []);
+    assert.equal(fs.existsSync(path.join(wt, 'escape-file')), false);
+    assert.ok(setup.warnings.some(w => /outside|symlink|unsafe/i.test(w)));
+  } finally {
+    fs.rmSync(dir, { recursive:true, force:true });
+    fs.rmSync(wt, { recursive:true, force:true });
+    fs.rmSync(outside, { recursive:true, force:true });
+  }
 });
 
 test('applyWorktreeSetup copies configured files, auto-symlinks gitignored node_modules, and runs setup & teardown hooks', async () => {

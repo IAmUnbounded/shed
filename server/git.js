@@ -32,8 +32,8 @@ export function parseStatus(text) {
     else if (entry.startsWith('# branch.oid ')) out.oid = entry.slice(13);
     else if (entry.startsWith('# branch.upstream ')) out.upstream = entry.slice(18);
     else if (entry.startsWith('# branch.ab ')) { const m = entry.match(/\+(\d+) -(\d+)/); if (m) { out.ahead = Number(m[1]); out.behind = Number(m[2]); } }
-    else if (entry[0] === '1') { const f = entry.split(' '); out.files.push({ path:f.slice(8).join(' '), status:statusOf(f[1]) }); }
-    else if (entry[0] === '2') { const f = entry.split(' '); out.files.push({ path:f.slice(9).join(' '), oldPath:parts[++i], status:'R' }); }
+    else if (entry[0] === '1') { const f = entry.split(' '); out.files.push({ path:f.slice(8).join(' '), status:statusOf(f[1]), xy:f[1] }); }
+    else if (entry[0] === '2') { const f = entry.split(' '); out.files.push({ path:f.slice(9).join(' '), oldPath:parts[++i], status:'R', xy:f[1] }); }
     else if (entry[0] === 'u') { const f = entry.split(' '); out.files.push({ path:f.slice(10).join(' '), status:'U' }); }
     else if (entry[0] === '?') out.files.push({ path:entry.slice(2), status:'?' });
   }
@@ -78,7 +78,7 @@ export function parseUnifiedDiff(text) {
 const isBinary = buffer => buffer.subarray(0, 8000).includes(0);
 function countLines(file) {
   try {
-    const stat = fs.statSync(file);
+    const stat = fs.lstatSync(file);
     if (!stat.isFile() || stat.size > 1024 * 1024) return { binary:!stat.isFile(), additions:0, deletions:0 };
     const buffer = fs.readFileSync(file);
     if (isBinary(buffer)) return { binary:true, additions:0, deletions:0 };
@@ -148,14 +148,16 @@ export async function fileDiff(cwd, file) {
   return { path:file, oldPath:entry.oldPath, status:entry.status, binary:false, truncated, hunks:parseUnifiedDiff(truncated ? stdout.slice(0, MAX_DIFF) : stdout) };
 }
 
-// Uploads Shed placed in the project stay out of commits.
-function excludeShedFolder(root) {
+// Uploads Shed placed in the project stay out of commits (works in main repos and linked worktrees).
+async function excludeShedFolder(root) {
   try {
-    const exclude = path.join(root, '.git', 'info', 'exclude');
-    if (!fs.statSync(path.join(root, '.git')).isDirectory()) return;
+    const exclude = (await git(root, ['rev-parse', '--path-format=absolute', '--git-path', 'info/exclude'], { timeout:3000 })).stdout.trim();
+    if (!exclude) return;
     const text = fs.existsSync(exclude) ? fs.readFileSync(exclude, 'utf8') : '';
-    if (!/^\.shed\/$/m.test(text)) fs.appendFileSync(exclude, `${text && !text.endsWith('\n') ? '\n' : ''}.shed/\n`);
-  } catch { /* A linked worktree's .git is a file; its exclude lives in the main repository. */ }
+    if (/^\/?\.shed\/?$/m.test(text)) return;
+    fs.mkdirSync(path.dirname(exclude), { recursive:true });
+    fs.appendFileSync(exclude, `${text && !text.endsWith('\n') ? '\n' : ''}.shed/\n`);
+  } catch { /* ignore if not writable */ }
 }
 
 export async function commitAll(cwd, message, { verify = false } = {}) {
@@ -164,7 +166,7 @@ export async function commitAll(cwd, message, { verify = false } = {}) {
   if (subject.length > 5000) throw new Error('That commit message is too long.');
   const root = await repoRoot(cwd);
   if (!root) throw new Error('This folder is not a git repository.');
-  excludeShedFolder(root);
+  await excludeShedFolder(root);
   await git(root, ['add', '-A'], { timeout:30000 });
   const staged = await git(root, ['diff', '--cached', '--quiet'], { okCodes:[0, 1] });
   if (staged.code === 0) throw new Error('There is nothing to commit.');
@@ -186,20 +188,26 @@ export async function discardFile(cwd, file) {
   const full = path.resolve(state.root, entry.path);
   const base = path.resolve(state.root);
   if (!full.startsWith(base + path.sep)) throw new Error('Invalid file path.');
+  const unstage = paths => state.head
+    ? git(state.root, ['reset', '-q', 'HEAD', '--', ...paths], { okCodes:[0, 1] })
+    : git(state.root, ['rm', '--cached', '-q', '-f', '--', ...paths], { okCodes:[0, 1] });
   if (entry.status === '?') {
     fs.rmSync(full, { recursive:true, force:true });
   } else if (entry.status === 'R' && entry.oldPath) {
-    await git(state.root, ['reset', '-q', 'HEAD', '--', entry.oldPath, entry.path], { okCodes:[0, 1] });
+    await unstage([entry.oldPath, entry.path]);
     fs.rmSync(full, { recursive:true, force:true });
-    await git(state.root, ['checkout', '--', entry.oldPath], { okCodes:[0, 1] });
-  } else if (entry.status === 'A') {
-    await git(state.root, ['reset', '-q', 'HEAD', '--', entry.path], { okCodes:[0, 1] });
+    if (state.head) {
+      await git(state.root, ['checkout', 'HEAD', '--', entry.oldPath], { okCodes:[0, 1] });
+      await git(state.root, ['checkout', 'HEAD', '--', entry.path], { okCodes:[0, 1] });
+    }
+  } else if (entry.status === 'A' || entry.xy === 'AD' || entry.xy === 'AM') {
+    await unstage([entry.path]);
     fs.rmSync(full, { recursive:true, force:true });
   } else if (state.head) {
-    await git(state.root, ['reset', '-q', 'HEAD', '--', entry.path], { okCodes:[0, 1] });
+    await unstage([entry.path]);
     await git(state.root, ['checkout', 'HEAD', '--', entry.path]);
   } else {
-    await git(state.root, ['reset', '-q', 'HEAD', '--', entry.path], { okCodes:[0, 1] });
+    await unstage([entry.path]);
     fs.rmSync(full, { recursive:true, force:true });
   }
   recent.delete(state.root);
@@ -212,7 +220,7 @@ export async function push(cwd) {
   if (!state.branch) throw new Error('This checkout is not on a branch, so there is nothing to push.');
   const remotes = (await git(state.root, ['remote'])).stdout.split('\n').filter(Boolean);
   if (!remotes.length) throw new Error('This repository has no remote to push to.');
-  const remote = state.upstream ? state.upstream.split('/')[0] : remotes.includes('origin') ? 'origin' : remotes[0];
+  const remote = (state.upstream && remotes.find(r => state.upstream.startsWith(`${r}/`))) || (remotes.includes('origin') ? 'origin' : remotes[0]);
   await git(state.root, ['push', '-u', remote, `HEAD:refs/heads/${state.branch}`], { timeout:120000 });
   return { branch:state.branch, remote };
 }
@@ -251,6 +259,7 @@ export async function createPullRequest(cwd, { title, body = '', draft = false }
   const heading = String(title || '').trim().slice(0, 250);
   if (!heading) throw new Error('Give the pull request a title.');
   const branch = (await git(root, ['branch', '--show-current'])).stdout.trim();
+  if (!branch) throw new Error('This checkout is not on a branch.');
   const { stdout } = await run('gh', ['pr', 'create', '--title', heading, '--body', String(body).slice(0, 60000), '--head', branch, ...(draft ? ['--draft'] : [])], root, { timeout:60000 });
   prCache.delete(`${root}\0${branch}`);
   const url = stdout.trim().split('\n').filter(line => /^https?:\/\//.test(line)).pop() || stdout.trim();
@@ -276,7 +285,7 @@ export async function failedCheckLogs(cwd, { maxLines = 120 } = {}) {
 
 // A new session in a git project gets a branch of its own in its own checkout (git worktree), so agents working on
 // the same repository at the same time never change each other's files. Branched from the project's current commit.
-export async function sessionWorktree(projectDir, label, { home = os.homedir(), suffix = '', runHooks = true } = {}) {
+export async function sessionWorktree(projectDir, label, { home = os.homedir(), suffix = '', runHooks = true, runSetupCommands = process.env.SHED_TRUST_WORKTREE_HOOKS === '1' } = {}) {
   const root = await repoRoot(projectDir);
   if (!root) return null;
   const [gitDir, common, headOk] = await Promise.all([
@@ -288,7 +297,7 @@ export async function sessionWorktree(projectDir, label, { home = os.homedir(), 
   if (gitDir !== common || !headOk) return null;
   const words = String(label || '').toLowerCase().replace(/[^a-z0-9\s-]/g, ' ').split(/\s+/).filter(w => w.length > 1).slice(0, 5);
   const cleanSuffix = String(suffix || '').toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 16);
-  const baseSlug = words.join('-').slice(0, cleanSuffix ? 30 : 40).replace(/-+$/, '') || 'session';
+  const baseSlug = words.join('-').slice(0, cleanSuffix ? 30 : 40).replace(/^-+|-+$/g, '') || 'session';
   const slug = cleanSuffix ? `${baseSlug}-${cleanSuffix}` : baseSlug;
   const repo = path.basename(root).replace(/[^\w.-]/g, '-');
   const base = path.join(home, 'Shed Workspaces', 'branches');
@@ -302,7 +311,7 @@ export async function sessionWorktree(projectDir, label, { home = os.homedir(), 
   }
   const branch = `shed/${name}`;
   await git(root, ['worktree', 'add', '-b', branch, folder, 'HEAD'], { timeout:120000 });
-  const setup = runHooks ? await applyWorktreeSetup(root, folder, branch) : null;
+  const setup = runHooks ? await applyWorktreeSetup(root, folder, branch, { runSetupCommands }) : null;
   return { path:folder, branch, project:root, ...(setup ? { setup } : {}) };
 }
 
@@ -365,27 +374,30 @@ export async function listWorktrees({ home = os.homedir() } = {}) {
 }
 
 // Removes a Shed-managed worktree under ~/Shed Workspaces/branches, running optional teardown hooks first.
-export async function removeWorktree(worktreePath, { force = false, deleteBranch = true, runHooks = true, home = os.homedir() } = {}) {
-  const branchesBase = fs.realpathSync.native ? (() => { try { return fs.realpathSync(path.join(home, 'Shed Workspaces', 'branches')); } catch { return path.resolve(home, 'Shed Workspaces', 'branches'); } })() : path.resolve(home, 'Shed Workspaces', 'branches');
+export async function removeWorktree(worktreePath, { force = false, deleteBranch = true, runHooks = true, runSetupCommands = process.env.SHED_TRUST_WORKTREE_HOOKS === '1', home = os.homedir() } = {}) {
+  const realFn = fs.realpathSync.native || fs.realpathSync;
+  const branchesBase = (() => { try { return realFn(path.join(home, 'Shed Workspaces', 'branches')); } catch { return path.resolve(home, 'Shed Workspaces', 'branches'); } })();
   let resolved;
-  try { resolved = fs.realpathSync(worktreePath); } catch { resolved = path.resolve(worktreePath); }
+  try { resolved = realFn(worktreePath); } catch { resolved = path.resolve(worktreePath); }
   if (!resolved.startsWith(branchesBase + path.sep)) throw new Error('Only Shed branch worktrees under Shed Workspaces/branches can be removed here.');
   const ctx = await linkedWorktreeContext(resolved);
   if (!ctx) throw new Error('That folder is not a linked git worktree.');
+  const wtRoot = (() => { try { return realFn(ctx.root); } catch { return path.resolve(ctx.root); } })();
+  if (wtRoot !== resolved || !wtRoot.startsWith(branchesBase + path.sep)) throw new Error('Only the worktree root folder can be removed.');
   if (!force) {
-    const state = await changes(resolved);
+    const state = await changes(wtRoot);
     if (state.files.length) throw new Error(`This worktree has ${state.files.length} uncommitted change${state.files.length === 1 ? '' : 's'}. Commit, discard, or force-remove it.`);
   }
-  const teardown = runHooks ? await runWorktreeTeardown(ctx.mainRepo, resolved, ctx.branch) : null;
-  await git(ctx.mainRepo, ['worktree', 'remove', ...(force ? ['--force'] : []), resolved], { timeout:60000 });
+  const teardown = runHooks ? await runWorktreeTeardown(ctx.mainRepo, wtRoot, ctx.branch, { runSetupCommands }) : null;
+  await git(ctx.mainRepo, ['worktree', 'remove', ...(force ? ['--force'] : []), '--', wtRoot], { timeout:60000 });
   await git(ctx.mainRepo, ['worktree', 'prune'], { okCodes:[0, 1], timeout:15000 });
-  roots.delete(resolved); recent.delete(resolved);
+  roots.delete(wtRoot); recent.delete(wtRoot);
   let branchDeleted = false;
   if (deleteBranch && ctx.branch && ctx.branch.startsWith('shed/')) {
-    const del = await git(ctx.mainRepo, ['branch', force ? '-D' : '-d', ctx.branch], { okCodes:[0, 1] });
+    const del = await git(ctx.mainRepo, ['branch', force ? '-D' : '-d', '--', ctx.branch], { okCodes:[0, 1] });
     branchDeleted = del.code === 0;
   }
-  return { removed:resolved, branch:ctx.branch, branchDeleted, project:ctx.mainRepo, ...(teardown ? { teardown } : {}) };
+  return { removed:wtRoot, branch:ctx.branch, branchDeleted, project:ctx.mainRepo, ...(teardown ? { teardown } : {}) };
 }
 
 // Locally merges a clean Shed worktree branch into its main repository's base branch, optionally removing the worktree afterward.
@@ -399,11 +411,16 @@ export async function mergeWorktree(cwd, { targetBranch = '', removeAfter = fals
   if (mainChanges.files.length) throw new Error(`The main checkout (${path.basename(ctx.mainRepo)}) has uncommitted changes. Commit or stash them first.`);
   const target = String(targetBranch || ctx.baseBranch || '').trim();
   if (!target) throw new Error('Could not determine the base branch in the main repository.');
-  if (ctx.baseBranch !== target) await git(ctx.mainRepo, ['checkout', target], { timeout:30000 });
+  if (target.startsWith('-') || target.includes('\0')) throw new Error('Invalid target branch name.');
+  const refCheck = await git(ctx.mainRepo, ['show-ref', '--verify', '--quiet', `refs/heads/${target}`], { okCodes:[0, 1] });
+  if (refCheck.code !== 0) throw new Error(`Branch "${target}" does not exist locally.`);
+  const switched = ctx.baseBranch !== target;
+  if (switched) await git(ctx.mainRepo, ['checkout', '--', target], { timeout:30000 }).catch(() => git(ctx.mainRepo, ['checkout', target], { timeout:30000 }));
   const merge = await git(ctx.mainRepo, ['merge', '--no-ff', ctx.branch, '-m', `Merge branch '${ctx.branch}'`], { okCodes:[0, 1], timeout:60000 });
   if (merge.code !== 0) {
     const conflicted = (await git(ctx.mainRepo, ['diff', '--name-only', '--diff-filter=U'], { okCodes:[0, 1] })).stdout.trim().split('\n').filter(Boolean);
     await git(ctx.mainRepo, ['merge', '--abort'], { okCodes:[0, 1] });
+    if (switched && ctx.baseBranch) await git(ctx.mainRepo, ['checkout', ctx.baseBranch], { okCodes:[0, 1], timeout:30000 });
     throw new Error(conflicted.length ? `Merge conflicts in: ${conflicted.slice(0, 6).join(', ')}. Resolve them in the repo or open a PR instead.` : `Merge failed: ${(merge.stderr || merge.stdout || '').trim().slice(0, 240)}`);
   }
   recent.delete(ctx.mainRepo);

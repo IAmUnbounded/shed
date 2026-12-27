@@ -22,3 +22,11 @@ test('replies cannot inject markup or script links', () => {
   assert.match(html, /<code>&lt;b&gt;<\/code>/);
   assert.match(html, /snake_case_name/, 'underscores inside words are not italics');
 });
+
+test('preserves underscores inside URLs and renders horizontal rules', () => {
+  const html = renderMarkdown('Visit https://example.com/a_b_c and [link](https://example.com/x_y_z).\n\n----\n\n* * *');
+  assert.match(html, /href="https:\/\/example\.com\/a_b_c"/);
+  assert.match(html, /href="https:\/\/example\.com\/x_y_z"/);
+  assert.doesNotMatch(html, /<em>b<\/em>|<em>y<\/em>/);
+  assert.equal((html.match(/<hr>/g) || []).length, 2);
+});

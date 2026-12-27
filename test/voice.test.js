@@ -134,3 +134,11 @@ test('Shed server enables microphone=(self) and bundles voice.js in shell cache 
   assert.match(swSrc, /'\/voice\.js'/);
   assert.match(appSrc, /'\/voice\.js'/);
 });
+
+test('cleanTextForSpeech omits a Markdown table at EOF without trailing newline', () => {
+  const md = 'Here are the stats:\n\n| Name | Value |\n| --- | --- |\n| Speed | Fast |';
+  const spoken = cleanTextForSpeech(md);
+  assert.match(spoken, /Here are the stats:/);
+  assert.match(spoken, /Table omitted\./);
+  assert.doesNotMatch(spoken, /\|/);
+});

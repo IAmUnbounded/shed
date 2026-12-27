@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFile, spawnSync } from 'node:child_process';
 import { claudeLiveSessions, ttyOf, readTerminalAsync, cliPermissionMode } from './terminal.js';
-import { antigravityAsking } from './menu.js';
+import { antigravityAsking, parseMenu } from './menu.js';
 import { procs, parseOpenFiles, watchAgents, startProcWatch } from './procs.js';
 
 export { parseOpenFiles };
@@ -54,10 +54,20 @@ export function parseTerminalScreen(screen, harness) {
     }
     return { asking, active, mode:antigravityFooterMode(text) };
   }
+  if (harness === 'claude') {
+    const mode = footerMode(text);
+    const hasMenu = Boolean(parseMenu(text));
+    // When Claude's normal input box/footer is visible and no menu is drawn, quoted phrases in replies are not prompts.
+    const asking = hasMenu || (!mode && askingPatterns.claude.test(text));
+    return { asking, active: activePattern.test(text), mode };
+  }
+  // Codex: require a parsed menu or a bottom confirmation hint when idle (not conversational "Would you like to" in replies).
+  const codexTail = text.split('\n').map(l => l.trim()).filter(Boolean).slice(-4).join('\n');
+  const codexHint = /Press enter to confirm|esc to cancel/i.test(codexTail) && !activePattern.test(codexTail) && !/^[›❯]\s*$/m.test(codexTail);
   return {
-    asking: askingPatterns[harness].test(text),
+    asking: Boolean(parseMenu(text)) || codexHint,
     active: activePattern.test(text),
-    mode: harness === 'claude' ? footerMode(text) : '',
+    mode: '',
   };
 }
 // Reading a Terminal window takes about 0.3 seconds. Readings are refreshed in the background (at most every
@@ -223,31 +233,35 @@ export function codexWorkState(file) {
 
 // Asked in the background (lsof, then OpenCode's local HTTP server) so a slow answer never holds up the server;
 // callers get the last answer, at most a couple of refreshes old.
-let opencodeState = { key:'', statuses:new Map(), busy:false };
+let opencodeState = { key:'', at:0, statuses:new Map(), busy:false };
 async function fetchOpencodeStatuses(pids) {
   const listeners = await new Promise(resolve => execFile('/usr/sbin/lsof', ['-nP', '-a', '-iTCP', '-sTCP:LISTEN', '-F', 'n', '-p', pids.join(',')], { encoding:'utf8', timeout:3000, maxBuffer:1024 * 1024 }, (error, stdout) => resolve(String(stdout || ''))));
   const ports = [...new Set(listeners.split('\n').flatMap(line => {
     const match = line.match(/^n(?:127\.0\.0\.1|\[::1\]):(\d+)$/);
     return match ? [Number(match[1])] : [];
   }))];
+  const merged = new Map();
   for (const port of ports) for (const endpoint of ['/session/status', '/api/session/status']) {
     try {
       const response = await fetch(`http://127.0.0.1:${port}${endpoint}`, { signal:AbortSignal.timeout(2000) });
       if (!response.ok) continue;
       const data = await response.json();
-      if (data && typeof data === 'object' && !Array.isArray(data)) return new Map(Object.entries(data));
+      if (data && typeof data === 'object' && !Array.isArray(data)) {
+        for (const [k, v] of Object.entries(data)) merged.set(k, v);
+        break;
+      }
     } catch { /* Try another local OpenCode endpoint. */ }
   }
-  return new Map();
+  return merged;
 }
 function opencodeStatuses(processes) {
   const pids = [...processes].filter(([, name]) => name === 'opencode').map(([pid]) => pid);
-  if (!pids.length) { opencodeState = { key:'', statuses:new Map(), busy:false }; return new Map(); }
+  if (!pids.length) { opencodeState = { key:'', at:0, statuses:new Map(), busy:false }; return new Map(); }
   const key = pids.join(',');
-  if (!opencodeState.busy) {
+  if (!opencodeState.busy && (opencodeState.key !== key || Date.now() - opencodeState.at > 2000)) {
     opencodeState.busy = true;
     fetchOpencodeStatuses(pids)
-      .then(statuses => { opencodeState = { key, statuses, busy:false }; })
+      .then(statuses => { opencodeState = { key, at:Date.now(), statuses, busy:false }; })
       .catch(() => { opencodeState.busy = false; });
   }
   return opencodeState.key === key ? opencodeState.statuses : new Map();

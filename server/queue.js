@@ -14,15 +14,17 @@ export function queueStore(dataDir) {
   try { list = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { list = []; }
   const save = () => {
     fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
-    fs.writeFileSync(file, JSON.stringify(list.slice(-KEEP), null, 2), { mode: 0o600 });
-    fs.chmodSync(file, 0o600);
+    const tmp = `${file}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(list.slice(-KEEP), null, 2), { mode: 0o600 });
+    fs.chmodSync(tmp, 0o600);
+    fs.renameSync(tmp, file);
   };
 
   return {
     all: () => list.filter(i => i.status === 'queued'),
     forSession: sessionId => list.filter(i => i.sessionId === sessionId && i.status === 'queued'),
     get: id => list.find(i => i.id === id) || null,
-    enqueue({ sessionId, prompt, mode = 'build', model = '', followup = 'stay', attachments = [], skipPermissions = false }) {
+    enqueue({ sessionId, prompt, mode = 'build', model = '', followup = 'stay', attachments = [], skipPermissions }) {
       const clean = String(prompt || '').trim();
       if (!sessionId || !clean) throw new Error('Choose a session and write a message to queue.');
       const item = {
@@ -33,7 +35,7 @@ export function queueStore(dataDir) {
         model: String(model || ''),
         followup: String(followup || 'stay'),
         attachments: Array.isArray(attachments) ? attachments : [],
-        skipPermissions: Boolean(skipPermissions),
+        ...(skipPermissions !== undefined ? { skipPermissions: Boolean(skipPermissions) } : {}),
         status: 'queued',
         createdAt: new Date().toISOString(),
       };
@@ -41,6 +43,12 @@ export function queueStore(dataDir) {
       if (list.length > KEEP) list = list.slice(-KEEP);
       save();
       return item;
+    },
+    requeueFront(item) {
+      if (!item?.id) return;
+      list = list.filter(i => i.id !== item.id);
+      list.unshift({ ...item, status: 'queued' });
+      save();
     },
     cancel(id) {
       const item = list.find(i => i.id === id && i.status === 'queued');

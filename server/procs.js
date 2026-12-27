@@ -63,8 +63,9 @@ export function refreshProcs() {
     if (!info) return snapshot;
     const byPid = parsePsArgs(args, parsePsInfo(info));
     const agentPids = [...byPid.values()].filter(row => agentFilter(path.basename(row.comm).toLowerCase())).map(row => row.pid);
-    const files = agentPids.length ? parseOpenFiles(await run('/usr/sbin/lsof', ['-nP', '-F', 'pn', '-p', agentPids.join(',')], 8000)) : new Map();
-    snapshot = { at:Date.now(), byPid, files, filesFor:new Set(agentPids) };
+    const rawFiles = agentPids.length ? await run('/usr/sbin/lsof', ['-nP', '-F', 'pn', '-p', agentPids.join(',')], 8000) : '';
+    const files = rawFiles ? parseOpenFiles(rawFiles) : new Map();
+    snapshot = { at:Date.now(), byPid, files, filesFor:new Set(rawFiles ? agentPids : []) };
     return snapshot;
   })().finally(() => { refreshing = null; });
   return refreshing;

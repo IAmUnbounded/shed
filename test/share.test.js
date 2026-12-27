@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { extractUrl, fetchesMedia, sharePrompt, shortcutPlist, siteName } from '../server/share.js';
+import { extractUrl, fetchesMedia, sharePrompt, shortcutPlist, siteName, isPrivateIp, readMeta, decode } from '../server/share.js';
 
 test('finds the link in what the share sheet sends', () => {
   assert.equal(extractUrl('Check this out https://www.instagram.com/reel/Abc123/?igsh=xyz.'), 'https://www.instagram.com/reel/Abc123/?igsh=xyz');
@@ -36,4 +36,20 @@ test('the Shortcut is a valid property list that posts to Shed with its key', ()
   assert.match(xml, /https:\/\/a\.example\/api\/share/);
   assert.match(xml, /Bearer k&lt;&amp;&gt;ey/);
   assert.match(xml, /ActionExtension/);
+});
+
+test('blocks private, loopback, Tailscale, link-local and IPv4-mapped IPv6 addresses', () => {
+  for (const ip of ['127.0.0.1', '10.0.0.5', '172.16.0.1', '192.168.1.10', '169.254.169.254', '100.64.0.1', '100.127.255.254', '::1', 'fd7a:115c:a1e0::1', 'fe80::1', '::ffff:127.0.0.1', '::ffff:7f00:1']) {
+    assert.equal(isPrivateIp(ip), true, `expected ${ip} to be blocked`);
+  }
+  assert.equal(isPrivateIp('93.184.216.34'), false);
+  assert.equal(isPrivateIp('2606:2800:220:1:248:1893:25c8:1946'), false);
+});
+
+test('readMeta handles reversed attribute order, single quotes, and bounded/hex HTML entities', () => {
+  const html = `<meta content='Hello &#x2605; &amp; &#999999999;' property='og:description'><meta content="Fallback" name="description">`;
+  assert.equal(readMeta(html, 'og:description'), 'Hello ★ & &#999999999;');
+  assert.equal(readMeta(html, 'description'), 'Fallback');
+  assert.equal(decode('&#x41;&#66;'), 'AB');
+  assert.equal(decode('&#x9999999;'), '&#x9999999;');
 });

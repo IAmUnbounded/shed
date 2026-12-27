@@ -12,6 +12,7 @@
 //   shed pipe list | shed pipe rm <id>
 // Shed works out which session is asking from this process's parents, so only agents running on this device can use it.
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -41,12 +42,27 @@ try { agent = JSON.parse(fs.readFileSync(path.join(dataDir, 'agent.json'), 'utf8
 catch { fail('Shed is not running on this device (no agent.json in its data folder).'); }
 
 async function call(method, route, payload, timeoutMs = 20000) {
-  let res;
-  try {
-    res = await fetch(`http://127.0.0.1:${agent.port}${route}`, { method, headers:{ Authorization:`Bearer ${agent.key}`, 'Content-Type':'application/json' }, body:payload ? JSON.stringify({ ...payload, pid:process.pid, cwd:process.cwd() }) : undefined, signal:AbortSignal.timeout(timeoutMs) });
-  } catch (error) { fail(`Could not reach Shed: ${error.message}. If you run in a sandbox without network access, ask to run this command outside it.`); }
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) fail(data.error || `Shed answered ${res.status}.`);
+  const body = payload ? JSON.stringify({ ...payload, pid:process.pid, cwd:process.cwd() }) : '';
+  const { status, text } = await new Promise((resolve, reject) => {
+    const req = http.request({
+      host:'127.0.0.1',
+      port:agent.port,
+      path:route,
+      method,
+      headers:{ Authorization:`Bearer ${agent.key}`, ...(body ? { 'Content-Type':'application/json', 'Content-Length':Buffer.byteLength(body) } : {}) },
+    }, res => {
+      let out = '';
+      res.setEncoding('utf8');
+      res.on('data', d => { out += d; });
+      res.on('end', () => resolve({ status:res.statusCode || 0, text:out }));
+    });
+    req.setTimeout(timeoutMs, () => req.destroy(new Error(`timed out after ${Math.round(timeoutMs / 1000)}s`)));
+    req.on('error', reject);
+    if (body) req.end(body); else req.end();
+  }).catch(error => fail(`Could not reach Shed: ${error.message}. If you run in a sandbox without network access, ask to run this command outside it.`));
+  let data = {};
+  try { data = text ? JSON.parse(text) : {}; } catch {}
+  if (status < 200 || status >= 300) fail(data.error || `Shed answered ${status}.`);
   return data;
 }
 
@@ -65,13 +81,33 @@ async function wait(id, seconds) {
   }
 }
 
-const args = process.argv.slice(2);
-function option(name, fallback = '') { const i = args.indexOf(name); return i >= 0 ? args.splice(i, 2)[1] ?? fallback : fallback; }
-function flag(name) { const i = args.indexOf(name); if (i >= 0) args.splice(i, 1); return i >= 0; }
-const waitText = option('--wait');
+const rawArgs = process.argv.slice(2);
+const ddIdx = rawArgs.indexOf('--');
+const optArgs = ddIdx >= 0 ? rawArgs.slice(0, ddIdx) : rawArgs;
+const tailArgs = ddIdx >= 0 ? rawArgs.slice(ddIdx + 1) : [];
+const KNOWN_OPTS = new Set(['--wait', '--cwd', '--harness', '--every', '--from']);
+const KNOWN_FLAGS = new Set(['--move', '--async']);
+const opts = {};
+const flags = new Set();
+const positional = [];
+// Only pull known flags when they sit before positional free-text messages (or before `--`),
+// keeping `--move` / `--wait` intact inside unquoted messages like `shed ask id check the --move flag`.
+for (let i = 0; i < optArgs.length; i++) {
+  const tok = optArgs[i];
+  const minPos = optArgs[0] === 'factory' ? 3 : optArgs[0] === 'pipe' ? 3 : 2;
+  if (KNOWN_OPTS.has(tok) && i + 1 < optArgs.length && positional.length <= minPos) {
+    opts[tok] = optArgs[++i];
+  } else if (KNOWN_FLAGS.has(tok) && positional.length <= minPos) {
+    flags.add(tok);
+  } else {
+    positional.push(tok);
+  }
+}
+const args = [...positional, ...tailArgs];
+const waitText = opts['--wait'] || '';
 const seconds = waitText ? Math.max(5, Math.min(3600, Number(waitText) || 110)) : 110;
-const cwdOption = option('--cwd'), harness = option('--harness'), every = option('--every'), fromAgent = option('--from');
-const move = flag('--move'), asyncMode = flag('--async');
+const cwdOption = opts['--cwd'] || '', harness = opts['--harness'] || '', every = opts['--every'] || '', fromAgent = opts['--from'] || '';
+const move = flags.has('--move'), asyncMode = flags.has('--async');
 const [command, ...rest] = args;
 const size = n => n > 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n > 1e6 ? `${(n / 1e6).toFixed(1)} MB` : n > 1e3 ? `${Math.round(n / 1e3)} KB` : `${n || 0} bytes`;
 

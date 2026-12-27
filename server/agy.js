@@ -12,8 +12,9 @@ import { spawn, spawnSync, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-const MODEL = /^[\w.\-[\]]{1,80}$/;
+const MODEL = /^[a-zA-Z0-9][\w.:/\-[\]]{0,99}$/;
 const win = process.platform === 'win32';
+const isShim = command => win && /\.(cmd|bat)$/i.test(command);
 
 export function killTree(pid) {
   if (!pid) return;
@@ -53,7 +54,15 @@ export function agyReader() {
 export function startAgy(command, job, { onData, done }) {
   let stderr = '', over = false;
   const finish = code => { if (!over) { over = true; done({ code, stderr:stderr.trim() }); } };
-  const child = spawn(command, agyArgs(job), { cwd:job.cwd, windowsHide:true, env:{ ...process.env, NO_COLOR:'1' }, stdio:['pipe', 'pipe', 'pipe'] });
+  let child;
+  const shim = isShim(command);
+  try {
+    child = spawn(shim ? `"${command}"` : command, agyArgs(job), { cwd:job.cwd, shell:shim, windowsHide:true, env:{ ...process.env, NO_COLOR:'1' }, stdio:['pipe', 'pipe', 'pipe'] });
+  } catch (error) {
+    stderr = error.message;
+    finish(1);
+    return { kill:() => {} };
+  }
   child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
   child.stdout.on('data', onData);
   child.stderr.on('data', d => { stderr = (stderr + d).slice(-8000); });
@@ -66,8 +75,16 @@ export function startAgy(command, job, { onData, done }) {
 
 // Whether agy answers and is signed in: `agy models` lists models only then.
 export function checkAgy(command) {
+  const shim = isShim(command);
   return new Promise(resolve => {
-    const child = execFile(command, ['models'], { timeout:30000, windowsHide:true }, (error, stdout) => resolve(!error && /^\S+\s+\S/m.test(stdout.replace(/^(Fetching|Error).*$/gm, ''))));
+    let child;
+    try {
+      child = execFile(shim ? `"${command}"` : command, ['models'], { shell:shim, timeout:30000, windowsHide:true }, (error, stdout) => {
+        if (error) return resolve(false);
+        const cleaned = String(stdout || '').replace(/^(Fetching|Error).*$/gm, '');
+        resolve(/^[a-z0-9][a-z0-9._-]{2,}\s+\S/im.test(cleaned) && !/\b(not signed in|sign in|login required|unauthorized)\b/i.test(cleaned));
+      });
+    } catch { return resolve(false); }
     child.stdin?.end();
   });
 }
@@ -90,8 +107,12 @@ export function serveHelper({ dataDir, command, check = () => checkAgy(command) 
       try { job = JSON.parse(body); } catch { res.writeHead(400); return res.end(); }
       res.writeHead(200, { 'Content-Type':'application/x-ndjson' });
       res.flushHeaders();
+      res.on('error', () => {});
       let over = false;
-      const run = startAgy(command, job, { onData:d => res.write(d), done:result => { over = true; res.end(`\n${JSON.stringify({ shedExit:result })}\n`); } });
+      const run = startAgy(command, job, {
+        onData:d => { if (!res.writableEnded && !res.destroyed) res.write(d); },
+        done:result => { over = true; if (!res.writableEnded && !res.destroyed) res.end(`\n${JSON.stringify({ shedExit:result })}\n`); },
+      });
       // The Shed agent hangs up to stop a run.
       res.on('close', () => { if (!over) run.kill(); });
     });
@@ -125,15 +146,28 @@ export function helperReady(dataDir) {
 }
 // The same as startAgy, but through the helper.
 export function startThroughHelper(dataDir, job, { onData, done }) {
-  let over = false, tail = '';
+  let over = false, rest = '', exitResult = null;
   const finish = result => { if (!over) { over = true; done(result); } };
   const lost = () => finish({ code:1, stderr:'Lost contact with the Antigravity helper. It runs only while you are signed in to Windows on that device.' });
+  const checkLine = line => {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('{') || !trimmed.includes('"shedExit"')) return;
+    try { const parsed = JSON.parse(trimmed); if (parsed?.shedExit) exitResult = parsed.shedExit; } catch {}
+  };
   const req = helperRequest(dataDir, 'POST', JSON.stringify(job), res => {
     res.setEncoding('utf8');
-    res.on('data', d => { tail = (tail + d).slice(-20000); onData(d); });
+    res.on('data', d => {
+      onData(d);
+      const parts = (rest + d).split('\n');
+      rest = parts.pop();
+      for (const line of parts) checkLine(line);
+      if (rest.length > 100000 && !rest.includes('"shedExit"')) rest = '';
+    });
     res.on('error', lost);
     res.on('close', () => {
-      try { finish(JSON.parse(tail.trimEnd().split('\n').at(-1)).shedExit || { code:1, stderr:'' }); } catch { lost(); }
+      if (rest) checkLine(rest);
+      if (exitResult) finish(exitResult);
+      else lost();
     });
   }, lost);
   return { kill:() => { req?.destroy(); finish({ code:1, stderr:'' }); } };

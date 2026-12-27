@@ -12,7 +12,7 @@ export function rankSessions(prompt, sessions, harness = 'auto') {
     const titleHits = words.filter(w => titleWords.has(w));
     const recentHits = words.filter(w => recentWords.has(w));
     const pathHits = words.filter(w => pathWords.has(w));
-    const ageDays = Math.max(0, (now - Date.parse(session.updatedAt)) / 86400000);
+    const ageDays = Math.max(0, (now - (Date.parse(session.updatedAt) || 0)) / 86400000);
     const score = titleHits.length * 4 + recentHits.length * 2 + pathHits.length * 3 + Math.max(0, 2 - Math.log2(ageDays + 1));
     return { session, score, reason: titleHits.length ? `Matches ${titleHits.slice(0, 3).join(', ')} in the session topic` : recentHits.length ? `Matches ${recentHits.slice(0, 3).join(', ')} in the recent conversation` : pathHits.length ? `Matches ${pathHits.slice(0, 3).join(', ')} in the project` : 'Recent session' };
   }).sort((a, b) => b.score - a.score);

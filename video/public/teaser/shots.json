@@ -1,0 +1,207 @@
+{
+  "p-home": {
+    "file": "teaser/p-home.png",
+    "width": 390,
+    "height": 844,
+    "taps": {
+      "input": {
+        "x": 173,
+        "y": 803,
+        "w": 212,
+        "h": 36
+      }
+    }
+  },
+  "p-typed": {
+    "file": "teaser/p-typed.png",
+    "width": 390,
+    "height": 844,
+    "taps": {
+      "send": {
+        "x": 349,
+        "y": 803,
+        "w": 36,
+        "h": 36
+      },
+      "text": {
+        "x": 173,
+        "y": 792,
+        "w": 212,
+        "h": 59
+      }
+    }
+  },
+  "p-sent": {
+    "file": "teaser/p-sent.png",
+    "width": 390,
+    "height": 844,
+    "taps": {}
+  },
+  "p-asking": {
+    "file": "teaser/p-asking.png",
+    "width": 390,
+    "height": 844,
+    "taps": {
+      "yes": {
+        "x": 196,
+        "y": 659,
+        "w": 365,
+        "h": 44
+      }
+    }
+  },
+  "p-approved": {
+    "file": "teaser/p-approved.png",
+    "width": 390,
+    "height": 844,
+    "taps": {}
+  },
+  "p-web": {
+    "file": "teaser/p-web.png",
+    "width": 390,
+    "height": 844,
+    "taps": {}
+  },
+  "p-web-typed": {
+    "file": "teaser/p-web-typed.png",
+    "width": 390,
+    "height": 844,
+    "taps": {
+      "send": {
+        "x": 345,
+        "y": 809,
+        "w": 65,
+        "h": 44
+      },
+      "text": {
+        "x": 196,
+        "y": 643,
+        "w": 363,
+        "h": 62
+      }
+    }
+  },
+  "p-web-sent": {
+    "file": "teaser/p-web-sent.png",
+    "width": 390,
+    "height": 844,
+    "taps": {}
+  },
+  "p-voice-empty": {
+    "file": "teaser/p-voice-empty.png",
+    "width": 390,
+    "height": 844,
+    "taps": {
+      "orb": {
+        "x": 195,
+        "y": 256,
+        "w": 124,
+        "h": 124
+      },
+      "text": {
+        "x": 195,
+        "y": 418,
+        "w": 298,
+        "h": 74
+      }
+    }
+  },
+  "p-voice": {
+    "file": "teaser/p-voice.png",
+    "width": 390,
+    "height": 844,
+    "taps": {
+      "orb": {
+        "x": 195,
+        "y": 256,
+        "w": 124,
+        "h": 124
+      },
+      "text": {
+        "x": 195,
+        "y": 418,
+        "w": 298,
+        "h": 74
+      }
+    }
+  },
+  "p-changes": {
+    "file": "teaser/p-changes.png",
+    "width": 390,
+    "height": 844,
+    "taps": {
+      "ship": {
+        "x": 327,
+        "y": 763,
+        "w": 98,
+        "h": 40
+      }
+    }
+  },
+  "p-checkpoints": {
+    "file": "teaser/p-checkpoints.png",
+    "width": 390,
+    "height": 844,
+    "taps": {}
+  },
+  "p-shipped": {
+    "file": "teaser/p-shipped.png",
+    "width": 390,
+    "height": 844,
+    "taps": {}
+  },
+  "p-files-preview": {
+    "file": "teaser/p-files-preview.png",
+    "width": 390,
+    "height": 844,
+    "taps": {}
+  },
+  "p-model": {
+    "file": "teaser/p-model.png",
+    "width": 390,
+    "height": 844,
+    "taps": {}
+  },
+  "d-home": {
+    "file": "teaser/d-home.png",
+    "width": 1600,
+    "height": 864,
+    "taps": {}
+  },
+  "d-home-talk": {
+    "file": "teaser/d-home-talk.png",
+    "width": 1600,
+    "height": 864,
+    "taps": {}
+  },
+  "d-drawer": {
+    "file": "teaser/d-drawer.png",
+    "width": 1600,
+    "height": 864,
+    "taps": {}
+  },
+  "d-web": {
+    "file": "teaser/d-web.png",
+    "width": 1600,
+    "height": 864,
+    "taps": {}
+  },
+  "d-web-sent": {
+    "file": "teaser/d-web-sent.png",
+    "width": 1600,
+    "height": 864,
+    "taps": {}
+  },
+  "d-compare": {
+    "file": "teaser/d-compare.png",
+    "width": 1600,
+    "height": 864,
+    "taps": {}
+  },
+  "d-compose": {
+    "file": "teaser/d-compose.png",
+    "width": 1600,
+    "height": 864,
+    "taps": {}
+  }
+}

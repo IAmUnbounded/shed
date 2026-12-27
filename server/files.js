@@ -23,7 +23,7 @@ export function listArtifacts(root, limit = 2000) {
     let entries = [];
     try { entries = fs.readdirSync(dir, { withFileTypes:true }); } catch { return; }
     for (const entry of entries) {
-      if (entry.name.startsWith('.') || SKIP.has(entry.name)) continue;
+      if (entry.name.startsWith('.') || SKIP.has(entry.name.toLowerCase())) continue;
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) walk(full, depth + 1);
       else if (entry.isFile() && isArtifact(entry.name)) {
@@ -39,11 +39,12 @@ export function listArtifacts(root, limit = 2000) {
 // Resolves a requested path and refuses anything outside the project folder, including through symlinks.
 export function resolveInside(root, requested) {
   if (typeof requested !== 'string' || !requested || requested.includes('\0')) return null;
+  const realFn = fs.realpathSync.native || fs.realpathSync;
   let realRoot, real;
-  try { realRoot = fs.realpathSync(root); real = fs.realpathSync(path.resolve(root, requested)); } catch { return null; }
+  try { realRoot = realFn(root); real = realFn(path.resolve(root, requested)); } catch { return null; }
   if (real !== realRoot && !real.startsWith(realRoot + path.sep)) return null;
   const rel = path.relative(realRoot, real);
-  if (rel.split(path.sep).some(part => part.startsWith('.') || SKIP.has(part))) return null;
+  if (rel.split(path.sep).some(part => part.startsWith('.') || SKIP.has(part.toLowerCase()))) return null;
   try { if (!fs.statSync(real).isFile() || !isArtifact(real)) return null; } catch { return null; }
   return real;
 }
@@ -59,6 +60,12 @@ export function sendFile(req, res, file, download) {
     // An SVG is shown as an image, never run as a page.
     ...(type === 'image/svg+xml' ? { 'Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; sandbox" } : {}),
   };
+  const pipeStream = opts => {
+    const stream = fs.createReadStream(file, opts);
+    stream.on('error', () => { if (!res.headersSent) res.writeHead(404); res.destroy(); });
+    res.on('close', () => stream.destroy());
+    stream.pipe(res);
+  };
   const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
   if (range && (range[1] || range[2])) {
     let start = range[1] ? Number(range[1]) : stat.size - Number(range[2]);
@@ -66,8 +73,8 @@ export function sendFile(req, res, file, download) {
     start = Math.max(0, start); end = Math.min(end, stat.size - 1);
     if (start > end) { res.writeHead(416, { 'Content-Range':`bytes */${stat.size}` }); return res.end(); }
     res.writeHead(206, { ...headers, 'Content-Range':`bytes ${start}-${end}/${stat.size}`, 'Content-Length':end - start + 1 });
-    return fs.createReadStream(file, { start, end }).pipe(res);
+    return pipeStream({ start, end });
   }
   res.writeHead(200, { ...headers, 'Content-Length':stat.size });
-  fs.createReadStream(file).pipe(res);
+  pipeStream();
 }

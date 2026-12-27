@@ -36,7 +36,7 @@ export function deviceSwitch({ mesh, sessions, endOwn, roots = () => [os.homedir
     } else if (to.self) {
       checkPath(target, { roots:roots(), home });
       const res = await peerRequest(from, `/mesh/v1/files/pack?${new URLSearchParams({ path:cwd, project:'1' })}`, { raw:true, timeout:120000 });
-      await mergeTar(res.stream, parent, { exclude:[...PROJECT_EXCLUDES, ...(there ? ['.git'] : [])] });
+      await mergeTar(res.stream, parent, { entry:pathStyle(target).basename(target), exclude:[...PROJECT_EXCLUDES, ...(there ? ['.git'] : [])] });
     } else throw err(`${to.name} does not have this project, or has its own copy. Switch to this Mac first, then to ${to.name}.`, 409);
     return { cwd:target, copied:true };
   }
@@ -69,13 +69,18 @@ export function deviceSwitch({ mesh, sessions, endOwn, roots = () => [os.homedir
     const session = from.self ? sessions().find(s => s.id === id) : (await peerRequest(from, `/mesh/v1/sessions/${encodeURIComponent(id)}`)).session;
     if (!session) throw err('Session not found.', 404);
     if (['working', 'asking'].includes(session.liveState)) throw err(session.liveState === 'asking' ? `It is waiting for your answer on ${from.name}. Answer it there first, then switch.` : `It is still working on ${from.name}. Switch when it has finished, or end the session first.`, 409);
+    if (!to.self || Array.isArray(to.harnesses)) {
+      const toReady = to.harnesses || [];
+      if (!toReady.length) throw err(`No coding agent is ready on ${to.name}.`, 409);
+      if (session.harness === 'claude' && !toReady.includes('claude')) throw err(`Claude Code is not ready on ${to.name}, so this Claude conversation cannot resume there.`, 409);
+    }
     const project = await bringProject(from, to, session.cwd, { update:Boolean(input.updateFiles), step });
     step(`Moving the conversation to ${to.name}…`);
     const payload = { sessionId:id, device:to.name, prompt:String(input.prompt || ''), bringFolder:false, ...(input.skipPermissions !== undefined ? { skipPermissions:Boolean(input.skipPermissions) } : {}) };
     const moved = from.self ? await mesh.handoffPush(payload) : await peerRequest(from, '/mesh/v1/handoff', { method:'POST', json:payload, timeout:10 * 60 * 1000 });
     // Two open copies would drift apart, and the one left open would block switching back. It is idle, and stays in history.
     let endError = '';
-    if (session.liveState !== 'history') {
+    if (session.liveState !== 'history' && session.canEnd !== false) {
       try { if (from.self) await endOwn(session); else await peerRequest(from, `/mesh/v1/s/${encodeURIComponent(id)}/end`, { method:'POST', json:{}, timeout:60000 }); }
       catch (error) { endError = `The old copy on ${from.name} is still open: ${error.message}`; }
     }
@@ -84,7 +89,7 @@ export function deviceSwitch({ mesh, sessions, endOwn, roots = () => [os.homedir
 
   // Returns at once with a job; job.step says what it is doing, and job.result or job.error how it ended.
   function run(kind, input) {
-    const work = { start, move }[kind];
+    const work = kind === 'start' ? start : kind === 'move' ? move : null;
     if (!work) throw err('Not found.', 404);
     const job = { id:crypto.randomUUID(), status:'running', step:'Connecting…', result:null, error:'' };
     jobs.set(job.id, job);

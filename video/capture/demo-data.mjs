@@ -32,10 +32,25 @@ export const demo = {
       { id:'t2', title:'Make the header sticky and add our opening hours', status:'completed', harness:'claude', sessionId:'claude:bakery', cwd:`${HOME}/bakery-site`, createdAt:ago(5), updatedAt:ago(3), delivery:'terminal', model:'', modelSource:'session', routeSource:'selected', error:'' },
       { id:'t3', title:'Add pagination to the orders API', status:'running', harness:'codex', sessionId:'codex:api', cwd:`${HOME}/orders-api`, createdAt:ago(9), updatedAt:ago(1), delivery:'terminal', model:'gpt-6-sol', modelSource:'auto', routeSource:'auto', error:'' },
     ];
-    return { now, ago, sessions, exchanges, tasks, approved:false, sent:null, uploads:0 };
+    const comparisons = [{
+      id:'cmp1', title:'Add a dark mode to the dashboard', prompt:'Add a dark mode to the dashboard, following the system setting', project:`${HOME}/dashboard`, status:'done', winnerTaskId:null, winnerHarness:null, createdAt:ago(18), updatedAt:ago(2),
+      entries:[
+        { harness:'claude', model:'opus', taskId:'tc1', sessionId:null, cwd:`${HOME}/Shed Workspaces/branches/dashboard-dark-mode-claude`, branch:'shed/dark-mode-claude', status:'completed', liveState:'history', output:'Added a `theme` store that follows `prefers-color-scheme`, dark tokens for every chart, and a toggle in the header. Contrast checked (AA).', error:'', cleaned:false,
+          diff:{ filesCount:5, additions:214, deletions:37, files:[{ status:'M', path:'src/theme.ts' }, { status:'M', path:'src/charts/colors.ts' }, { status:'?', path:'src/components/ThemeToggle.tsx' }] } },
+        { harness:'codex', model:'gpt-6-sol', taskId:'tc2', sessionId:null, cwd:`${HOME}/Shed Workspaces/branches/dashboard-dark-mode-codex`, branch:'shed/dark-mode-codex', status:'completed', liveState:'history', output:'Introduced CSS variables for both themes and swapped hard-coded colours. Charts read the variables at render time. 31 tests pass.', error:'', cleaned:false,
+          diff:{ filesCount:9, additions:166, deletions:121, files:[{ status:'M', path:'src/styles/tokens.css' }, { status:'M', path:'src/charts/Line.tsx' }, { status:'M', path:'src/charts/Bar.tsx' }] } },
+        { harness:'gemini', model:'pro', taskId:'tc3', sessionId:null, cwd:`${HOME}/Shed Workspaces/branches/dashboard-dark-mode-gemini`, branch:'shed/dark-mode-gemini', status:'completed', liveState:'history', output:'Added a Tailwind `dark:` variant to each component and a media-query fallback. The tooltip colours still need a pass.', error:'', cleaned:false,
+          diff:{ filesCount:12, additions:98, deletions:64, files:[{ status:'M', path:'tailwind.config.js' }, { status:'M', path:'src/components/Card.tsx' }, { status:'M', path:'src/components/Tooltip.tsx' }] } },
+      ],
+    }];
+    return { now, ago, sessions, exchanges, tasks, comparisons, approved:false, sent:null, uploads:0, extra:{}, shipped:false };
   },
 
   messages(state, id) {
+    return [...demo.baseMessages(state, id), ...(state.extra[id] || [])];
+  },
+
+  baseMessages(state, id) {
     const { ago } = state;
     const m = (role, text, minutes) => ({ role, text, at:ago(minutes) });
     if (id === 'claude:bakery') return [
@@ -105,10 +120,62 @@ export const demo = {
     ] };
   },
 
+  changes(state, id) {
+    if (id !== 'claude:mobile') return { repo:false };
+    const base = { repo:true, root:`${HOME}/Shed Workspaces/branches/mobile-app-fix-flaky-login-test`, worktree:true, branch:'shed/fix-flaky-login-test', detached:false, head:{ sha:'a1c9e42', subject:'Add login retry banner', date:state.ago(90) }, more:0, scope:'uncommitted' };
+    if (state.shipped) return { ...base, upstream:'origin/shed/fix-flaky-login-test', ahead:0, behind:0, head:{ sha:'7f3b2d0', subject:'Fix the flaky login test', date:state.ago(0) }, files:[], additions:0, deletions:0 };
+    const files = [
+      { path:'tests/login.test.js', status:'M', binary:false, additions:4, deletions:1 },
+      { path:'src/auth/session.ts', status:'M', binary:false, additions:12, deletions:3 },
+      { path:'src/auth/waitForCookie.ts', status:'?', binary:false, additions:18, deletions:0 },
+    ];
+    return { ...base, upstream:'', ahead:0, behind:0, files, additions:34, deletions:4 };
+  },
+
+  diff(file) {
+    const l = (t, o, n, text) => ({ t, ...(o ? { o } : {}), ...(n ? { n } : {}), text });
+    if (file === 'tests/login.test.js') return { path:file, status:'M', binary:false, truncated:false, hunks:[{ header:'@@ -9,7 +9,10 @@', context:"test('signs in and lands on home'", lines:[
+      l(' ', 9, 9, "test('signs in and lands on home', async ({ page }) => {"),
+      l(' ', 10, 10, "  await page.fill('#email', 'maya@example.com');"),
+      l(' ', 11, 11, "  await page.fill('#password', process.env.TEST_PASSWORD);"),
+      l(' ', 12, 12, "  await page.click('#sign-in');"),
+      l('-', 13, 0, "  expect(page.url()).toBe('/home');"),
+      l('+', 0, 13, "  // wait for the session cookie before checking the redirect"),
+      l('+', 0, 14, "  await page.waitForResponse(/\\/api\\/auth/);"),
+      l('+', 0, 15, "  await waitForCookie(page, 'session');"),
+      l('+', 0, 16, "  expect(page.url()).toBe('/home');"),
+      l(' ', 14, 17, '});'),
+    ] }] };
+    return { path:file, status:'M', binary:false, truncated:false, hunks:[{ header:'@@ -21,6 +21,15 @@', context:'export async function signIn', lines:[
+      l(' ', 21, 21, 'export async function signIn(email, password) {'),
+      l('-', 22, 0, '  const res = await fetch(AUTH_URL, post({ email, password }));'),
+      l('+', 0, 22, '  const res = await fetch(AUTH_URL, post({ email, password }), { credentials: \'include\' });'),
+      l('+', 0, 23, '  if (!res.ok) throw new AuthError(res.status);'),
+      l(' ', 23, 24, '  return res.json();'),
+    ] }] };
+  },
+
+  checkpoints(state) {
+    const cp = (id, label, kind, commit, minutes) => ({ id, label, kind, commit, createdAt:state.ago(minutes) });
+    return [
+      cp('cp-0a1b2c', 'After: Fix the flaky login test', 'auto', '9e1f04a2c7', 0.5),
+      cp('cp-1b2c3d', 'Before: Fix the flaky login test', 'auto', '4c7d2b9e10', 3),
+      cp('cp-2c3d4e', 'Before trying a retry loop', 'manual', '1a0e93f7b2', 26),
+      cp('cp-3d4e5f', 'After: Add login retry banner', 'auto', 'a1c9e42d55', 90),
+    ];
+  },
+
   respond(state, method, p, q, body) {
     const ok = value => ({ body:value });
     const live = state.sessions;
     if (p === '/api/events') return 'events';
+    if (p === '/api/bootstrap') return ok({
+      me:demo.respond(state, 'GET', '/api/me').body, sessions:state.sessions, sessionsV:'demo', tasks:state.tasks, exchanges:state.exchanges, tasksV:'demo',
+      comparisons:state.comparisons, harnesses:demo.respond(state, 'GET', '/api/harness-health').body.harnesses, models,
+    });
+    if (p === '/api/comparisons') return ok({ comparisons:state.comparisons, v:'demo' });
+    if (p.startsWith('/api/comparisons/')) return ok({ comparison:state.comparisons.find(c => c.id === decodeURIComponent(p.split('/')[3])) || state.comparisons[0] });
+    if (p === '/api/remote') return ok({ config:{ mode:'auto' }, status:{ mode:'cloudflare-quick', state:'running', url:'https://quiet-river-tunnel.trycloudflare.com', permanent:false, detail:'' }, capabilities:{ cloudflared:true, tailscale:{ installed:false } }, lanUrl:'', canChange:true });
     if (p === '/api/me') return ok({ ok:true, local:false, lanEnabled:false, pendingDevices:[], phoneConnectedAt:state.ago(60 * 24 * 10), available:{ codex:true, claude:true, gemini:true, pi:true, opencode:true }, laya:{ ready:true, state:'ready', model:'laya', error:'' }, hostname:'Mayas-MacBook-Pro', phoneUrl:'', remoteUrl:'https://quiet-river-tunnel.trycloudflare.com' });
     if (p === '/api/auth/status') return ok({ passwordConfigured:true, canSetup:false });
     if (p === '/api/harness-health') return ok({ harnesses:Object.fromEntries(['codex', 'claude', 'gemini', 'pi', 'opencode'].map(h => [h, { installed:true, state:'ready', detail:'Ready', checkedAt:new Date().toISOString() }])) });
@@ -133,12 +200,18 @@ export const demo = {
     if (p.startsWith('/api/tasks/')) return ok({ task:state.tasks.find(t => t.id === decodeURIComponent(p.split('/')[3])) || state.tasks[0], v:'demo' });
     if (p === '/api/followup-preview') return ok({ route:{ harness:'claude', handoff:false, reason:'Stays in this session.', source:'auto', model:'', modelSource:'session' } });
     if (p === '/api/exchanges/introduce') return { status:201, body:{ exchange:state.exchanges[2] } };
-    const match = p.match(/^\/api\/sessions\/([^/]+)(?:\/(terminal|files|file|end|permissions))?$/);
+    const match = p.match(/^\/api\/sessions\/([^/]+)(?:\/(terminal|files|file|end|permissions|changes|diff|pr|checkpoints|scripts|queue))?$/);
     if (match) {
       const id = decodeURIComponent(match[1]);
       const session = live.find(x => x.id === id);
       if (match[2] === 'terminal') return method === 'POST' ? (state.approved = true, ok({ ok:true })) : ok({ ...demo.terminal(state), v:state.approved ? 'b' : 'a' });
       if (match[2] === 'files') return ok(demo.files(state, id));
+      if (match[2] === 'changes') return ok({ ...demo.changes(state, id), v:state.shipped ? 'shipped' : 'open' });
+      if (match[2] === 'diff') return ok(demo.diff(q?.get('path') || ''));
+      if (match[2] === 'pr') return ok({ pr:state.shipped && id === 'claude:mobile' ? { number:42, url:'https://github.com/maya/mobile-app/pull/42', state:'OPEN', title:'Fix the flaky login test', draft:false, review:'', base:'main', branch:'shed/fix-flaky-login-test', checks:{ total:6, passed:5, failed:[], pending:1 } } : null });
+      if (match[2] === 'checkpoints') return ok({ repo:id === 'claude:mobile', checkpoints:id === 'claude:mobile' ? demo.checkpoints(state) : [] });
+      if (match[2] === 'scripts') return ok(id === 'claude:mobile' ? { scripts:[{ id:'test', name:'test', command:'npm test' }, { id:'lint', name:'lint', command:'npm run lint' }, { id:'build', name:'build', command:'npm run build' }], runs:{ test:{ name:'test', ok:true, code:0, durationMs:8400 }, lint:{ name:'lint', ok:true, code:0, durationMs:2100 } } } : { scripts:[], runs:{} });
+      if (match[2] === 'queue') return ok({ items:[] });
       if (match[2] === 'file') return 'landing';
       if (!session) return { status:404, body:{ error:'Session not found.' } };
       return ok({ session:{ ...session, canEnd:session.liveState !== 'history' }, messages:demo.messages(state, id), v:`demo-${id}` });

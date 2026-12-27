@@ -96,6 +96,18 @@ test('a job reports how it ended', async () => {
   assert.throws(() => moves.get('nope'), /restarted/);
 });
 
+test('rejects prototype job kinds and empty harnesses on self target', async () => {
+  const { moves } = setup();
+  assert.throws(() => moves.run('constructor', {}), err => err.status === 404);
+  const emptySelf = deviceSwitch({
+    mesh: { requireShed: async name => name === 'laptop' ? { name:'laptop', shed:true, home:'/far', harnesses:['claude'] } : { self:true, name:'mac', harnesses:[] } },
+    sessions: () => [{ id:'claude:1', harness:'claude', liveState:'open', cwd:'/far/app' }],
+    endOwn: async () => {},
+    peerRequest: async () => ({ session:{ id:'claude:1', harness:'claude', liveState:'open', cwd:'/far/app' } }),
+  });
+  await assert.rejects(emptySelf.move({ from:'laptop', to:'', sessionId:'claude:1' }, quiet), err => err.status === 409 && /No coding agent is ready/.test(err.message));
+});
+
 test('a transcript replaces an older copy of itself, not one that went on by itself', () => {
   const line = (type, uuid) => JSON.stringify({ type, uuid });
   const ours = [line('user', 'a'), line('assistant', 'b'), line('user', 'exit-note')].join('\n');

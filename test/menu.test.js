@@ -177,3 +177,19 @@ test('Antigravity questions are noticed and their options read', () => {
   assert.deepEqual(parseMenu(agyQuestion), { options:['1. Red', '2. Blue', '3. Write-in...'], current:1 });
   for (const screen of [agyCommand, agyTrust, agyQuestion]) assert.deepEqual([parseTerminalScreen(screen, 'antigravity').asking, parseTerminalScreen(screen, 'antigravity').active], [true, false]);
 });
+
+test('reads unnumbered Antigravity menu with indented header and wrapped option line', () => {
+  const wrapped = `
+  Allow access to this directory?
+
+> Yes, allow for this session and remember my
+    preference
+  No, deny for now
+
+  ↑/↓ Navigate · enter Confirm
+                                                auto · Gemini Neon · high`;
+  assert.deepEqual(parseMenu(wrapped), {
+    options: ['Yes, allow for this session and remember my preference', 'No, deny for now'],
+    current: 0,
+  });
+});

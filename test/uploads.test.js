@@ -52,3 +52,19 @@ test('oversized and empty uploads are refused and leave nothing behind', async (
   await assert.rejects(store.stage(request([]), 'empty.txt'), /empty/);
   assert.deepEqual(fs.readdirSync(path.join(data, 'uploads')), []);
 });
+
+test('symlink .shed folder falls back to staged path and linked worktree exclude works', async () => {
+  const data = tmp(), project = tmp(), outside = tmp();
+  const store = uploadStore(data);
+  try {
+    fs.symlinkSync(outside, path.join(project, '.shed'));
+    const up = await store.stage(request(['abc']), 'safe.txt');
+    const [placed] = store.place([up.id], project);
+    assert.ok(placed.startsWith(data));
+    assert.equal(fs.existsSync(path.join(outside, 'uploads')), false);
+  } finally {
+    fs.rmSync(data, { recursive:true, force:true });
+    fs.rmSync(project, { recursive:true, force:true });
+    fs.rmSync(outside, { recursive:true, force:true });
+  }
+});

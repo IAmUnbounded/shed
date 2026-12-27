@@ -37,16 +37,21 @@ function handle(req) {
   if (req.op === 'open') { const tab = T.doScript(req.command); return tab.tty(); }
   throw new Error('Unknown request.');
 }
-let buffer = '';
+const nlData = $.NSData.dataWithBytesLength('\n', 1);
+const pending = $.NSMutableData.data;
 while (true) {
   const data = input.availableData;
   if (Number(data.length) === 0) break;
-  buffer += ObjC.unwrap($.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding));
-  let end;
-  while ((end = buffer.indexOf('\n')) >= 0) {
-    const line = buffer.slice(0, end); buffer = buffer.slice(end + 1);
+  pending.appendData(data);
+  for (;;) {
+    const range = pending.rangeOfDataOptionsRange(nlData, 0, $.NSMakeRange(0, pending.length));
+    if (range.location === $.NSNotFound) break;
+    const lineData = pending.subdataWithRange($.NSMakeRange(0, range.location));
+    pending.replaceBytesInRangeWithBytesLength($.NSMakeRange(0, range.location + 1), null, 0);
+    const decoded = $.NSString.alloc.initWithDataEncoding(lineData, $.NSUTF8StringEncoding);
+    if (!decoded || decoded.isNil()) continue;
     let req;
-    try { req = JSON.parse(line); } catch (e) { continue; }
+    try { req = JSON.parse(ObjC.unwrap(decoded)); } catch (e) { continue; }
     try { reply({ id:req.id, ok:true, value:handle(req) }); }
     catch (e) { reply({ id:req.id, ok:false, error:String(e && e.message || e) }); }
   }
@@ -58,6 +63,8 @@ const waiting = new Map();
 function start() {
   const child = spawn('/usr/bin/osascript', ['-l', 'JavaScript', '-e', SOURCE], { stdio:['pipe', 'pipe', 'pipe'] });
   let buffer = '', errors = '';
+  child.stdout.setEncoding('utf8');
+  child.stderr.setEncoding('utf8');
   child.stdout.on('data', chunk => {
     buffer += chunk;
     let end;

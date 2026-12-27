@@ -27,7 +27,13 @@ function processAlive(pid) {
 
 // A process keeps its terminal for life, so the answer is cached (briefly, in case the PID is reused).
 const ttyCache = new Map();
+function pruneCache(map) {
+  if (map.size <= 200) return;
+  const cutoff = Date.now() - 60000;
+  for (const [k, v] of map) if (v.at < cutoff) map.delete(k);
+}
 export function ttyOf(pid) {
+  pruneCache(ttyCache);
   const hit = ttyCache.get(pid);
   if (hit && Date.now() - hit.at < 60000) return hit.tty;
   const cached = procs()?.byPid.get(pid);
@@ -43,6 +49,7 @@ export function ttyOf(pid) {
 const startCache = new Map();
 export function processStartMs(pid) {
   if (!pid) return 0;
+  pruneCache(startCache);
   const hit = startCache.get(pid);
   if (hit && Date.now() - hit.at < 60000) return hit.ms;
   const cached = procs()?.byPid.get(pid);
@@ -111,6 +118,12 @@ end findTab
 // Prompts are therefore sent as one bracketed paste, followed by a separate Return a moment later.
 // With `agent`, text is only typed while that agent is the terminal's foreground program, checked again before Return:
 // if the agent has exited, Return would run the text as a shell command, so the line is wiped instead.
+// Strips ANSI escape sequences (including bracketed-paste end markers) so untrusted prompt text cannot inject keystrokes.
+const sanitizePromptForPaste = text => String(text || '')
+  .replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '')
+  .replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, '')
+  .replace(/\u001b/g, '');
+
 export function typeIntoTerminal(tty, text, { prompt = false, agent = '' } = {}) {
   const agentName = Array.isArray(agent) ? agent[0] : agent;
   if (agent && !agentInForeground(tty, agent)) throw new Error(`${agentName} is no longer running in that Terminal tab.`);
@@ -126,9 +139,10 @@ end run`, [tty, value]);
   };
   if (!prompt) return send(text);
   // do script always ends with Return; inside a bracketed paste that Return stays part of the text, and a separate Return submits it.
-  send(`\u001b[200~${text}\u001b[201~`);
+  if (agent && !agentInForeground(tty, agent)) throw new Error(`${agentName} is no longer running in that Terminal tab.`);
+  send(`\u001b[200~${sanitizePromptForPaste(text)}\u001b[201~`);
   spawnSync('/bin/sleep', ['0.6']);
-  if (agent && !agentInForeground(tty, agent)) { send('\u0015'); throw new Error(`${agentName} exited while the message was being typed.`); }
+  if (agent && !agentInForeground(tty, agent)) { send('\u0003'); throw new Error(`${agentName} exited while the message was being typed.`); }
   send('');
 }
 
@@ -165,6 +179,9 @@ function osascriptAsync(script, args, timeoutMs = 20000) {
     const child = spawn('/usr/bin/osascript', ['-', ...args], { stdio:['pipe', 'pipe', 'pipe'] });
     let out = '', err = '';
     const timer = setTimeout(() => child.kill(), timeoutMs);
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdin.on('error', () => {});
     child.stdout.on('data', d => { out += d; });
     child.stderr.on('data', d => { err += d; });
     child.on('error', error => { clearTimeout(timer); reject(new Error(`Terminal could not be reached: ${error.message}`)); });
@@ -214,9 +231,10 @@ end run`, [tty, value], 25000);
     if (result !== 'ok') throw new Error('That Terminal tab is no longer open.');
   };
   if (!prompt) return send(text);
-  await send(`\u001b[200~${text}\u001b[201~`);
+  if (agent && !agentInForeground(tty, agent)) throw new Error(`${agentName} is no longer running in that Terminal tab.`);
+  await send(`\u001b[200~${sanitizePromptForPaste(text)}\u001b[201~`);
   await pause(600);
-  if (agent && !agentInForeground(tty, agent)) { await send('\u0015'); throw new Error(`${agentName} exited while the message was being typed.`); }
+  if (agent && !agentInForeground(tty, agent)) { await send('\u0003'); throw new Error(`${agentName} exited while the message was being typed.`); }
   await send('');
 }
 

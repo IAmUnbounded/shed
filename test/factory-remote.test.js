@@ -54,7 +54,7 @@ test('an agent on another device gets the project, storage, setup and its own pa
     assert.equal(fs.readFileSync(path.join(far, 'app', 'main.js'), 'utf8'), 'code');
     assert.ok(!fs.existsSync(path.join(far, 'app', 'node_modules')));
 
-    const store = path.join(far, 'Shed Workspaces', 'Factory Storage', 'fac-1', 'run-1');
+    const store = path.join(far, 'Shed Workspaces', 'Factory Storage', 'fac-1', task.id, 'run-1');
     assert.equal(fs.readFileSync(path.join(store, 'BOARD.md'), 'utf8'), 'plan');
     fs.writeFileSync(path.join(store, 'REPORT.md'), 'done there');
     fs.writeFileSync(path.join(run.runStorageDir, 'BOARD.md'), 'plan, updated here meanwhile');
@@ -93,6 +93,9 @@ test('a harness the device does not have is refused, and a lost send is reported
   const { dir, tasks, remote } = setup();
   try {
     await assert.rejects(remote.device('laptop', 'gemini'), /not ready on laptop/);
+    const emptyMesh = { async requireShed() { return { name:'empty', harnesses:[], shed:true }; } };
+    const emptyRemote = factoryRemote({ mesh:emptyMesh, peerRequest:async () => ({}), tasks:() => [], save() {} });
+    await assert.rejects(emptyRemote.device('empty', 'auto'), /No coding agent is ready/);
     const orphan = { id:'x', delivery:'remote', status:'running', remote:{ device:'laptop', taskId:'' } };
     tasks.push(orphan);
     await remote.poll();

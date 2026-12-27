@@ -4,6 +4,19 @@
   "scripts": {
     "studio": "remotion studio src/index.ts",
     "render": "remotion render src/index.ts ShedTour out/shed-tour.mp4 --codec h264 --crf 20 --concurrency 4",
-    "still": "remotion still src/index.ts ShedTour out/still.png"
+    "still": "remotion still src/index.ts ShedTour out/still.png",
+    "launch:music": "python3 scripts/launch-music.py",
+    "launch": "remotion render src/index.ts ShedLaunch out/shed-launch.mp4 --codec h264 --crf 18 --gl=angle --concurrency 4"
+  },
+  "dependencies": {
+    "@react-three/fiber": "^9.8.2",
+    "@react-three/postprocessing": "^3.2.2",
+    "@remotion/cli": "^4.0.543",
+    "@remotion/three": "^4.0.543",
+    "postprocessing": "^6.39.6",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "remotion": "^4.0.543",
+    "three": "^0.187.0"
   }
 }

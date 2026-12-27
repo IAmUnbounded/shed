@@ -31,12 +31,13 @@ function unframe(buffer, partial) {
     if (buffer.length < offset + len) break;
     const data = buffer.subarray(offset, offset + len);
     buffer = buffer.subarray(offset + len);
+    if (opcode === 0x8) return { messages, rest:Buffer.alloc(0), closed:true };
     if (opcode === 0x1 || opcode === 0x0) {
       partial.push(data);
       if (fin) { messages.push(Buffer.concat(partial).toString()); partial.length = 0; }
     }
   }
-  return { messages, rest:buffer };
+  return { messages, rest:buffer, closed:false };
 }
 
 // What Shed answers when Codex asks this client something (an approval, a form, a question): always "no".
@@ -63,6 +64,7 @@ export function withCodexApp(work, { socket = CODEX_SOCKET, timeoutMs = 10000 } 
       send({ id, method, params });
     });
     conn.on('error', error => finish(new Error(error.code === 'ENOENT' || error.code === 'ECONNREFUSED' ? 'The Codex app is not running.' : error.message)));
+    conn.on('close', () => finish(new Error('The Codex app closed the connection.')));
     conn.on('connect', () => conn.write(`GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${crypto.randomBytes(16).toString('base64')}\r\nSec-WebSocket-Version: 13\r\n\r\n`));
     conn.on('data', chunk => {
       buffer = Buffer.concat([buffer, chunk]);
@@ -76,8 +78,9 @@ export function withCodexApp(work, { socket = CODEX_SOCKET, timeoutMs = 10000 } 
           .then(() => { send({ method:'initialized' }); return work(call); })
           .then(value => finish(null, value), error => finish(error));
       }
-      const { messages, rest } = unframe(buffer, partial);
+      const { messages, rest, closed } = unframe(buffer, partial);
       buffer = rest;
+      if (closed) return finish(new Error('The Codex app closed the connection.'));
       for (const text of messages) {
         let message; try { message = JSON.parse(text); } catch { continue; }
         if (message.id != null && message.method) { send({ id:message.id, ...refusal(message.method) }); continue; }
@@ -90,7 +93,13 @@ export function withCodexApp(work, { socket = CODEX_SOCKET, timeoutMs = 10000 } 
   });
 }
 
-const within = (promise, ms) => Promise.race([promise, new Promise(resolve => setTimeout(() => resolve(TIMED_OUT), ms))]);
+const within = (promise, ms) => {
+  let t;
+  return Promise.race([
+    promise.finally(() => clearTimeout(t)),
+    new Promise(resolve => { t = setTimeout(() => resolve(TIMED_OUT), ms); }),
+  ]);
+};
 const TIMED_OUT = Symbol('timed out');
 
 // Stops the turn a Codex thread is running and the commands it started. `interrupted` is false when it was idle.

@@ -9,24 +9,26 @@ const TEMP_DIRS = ['/tmp/', '/private/tmp/'];
 
 export function cleanupSuggestions(sessions, { now = Date.now(), exists = dir => fs.existsSync(dir), tempDirs = TEMP_DIRS } = {}) {
   const reasons = new Map();
-  const settled = s => s.liveState === 'history' && now - Date.parse(s.updatedAt) > 15 * 60 * 1000;
+  const settled = s => s.liveState === 'history' && now - (Date.parse(s.updatedAt) || 0) > 15 * 60 * 1000;
   for (const s of sessions) {
     if (!settled(s)) continue;
-    if (s.cwd && tempDirs.some(dir => s.cwd.startsWith(dir))) reasons.set(s.id, 'test run');
-    else if (TEST_TITLE.test(s.title)) reasons.set(s.id, 'test run');
+    const title = String(s.title || '');
+    if (s.cwd && tempDirs.some(dir => { const base = dir.replace(/\/$/, ''); return s.cwd === base || s.cwd.startsWith(base + '/'); })) reasons.set(s.id, 'test run');
+    else if (TEST_TITLE.test(title)) reasons.set(s.id, 'test run');
     else if (s.replied === false) reasons.set(s.id, 'never answered');
     else if (s.cwd && !exists(s.cwd)) reasons.set(s.id, 'folder deleted');
   }
   // The same request sent again to the same harness and project (a retry, a double tap): keep the newest that answered.
   const groups = new Map();
   for (const s of sessions) {
-    if (reasons.has(s.id) || s.title.length < 20 || s.title.startsWith('Untitled ')) continue;
-    const key = `${s.harness}\n${s.title}\n${(s.cwd || '').replace(/-\d+$/, '')}`;
+    const title = String(s.title || '');
+    if (reasons.has(s.id) || title.length < 20 || title.startsWith('Untitled ')) continue;
+    const key = `${s.harness}\n${title}\n${(s.cwd || '').replace(/-\d+$/, '')}`;
     groups.set(key, [...(groups.get(key) || []), s]);
   }
   for (const group of groups.values()) {
     if (group.length < 2) continue;
-    const keep = [...group].sort((a, b) => (b.replied !== false) - (a.replied !== false) || Date.parse(b.updatedAt) - Date.parse(a.updatedAt))[0];
+    const keep = [...group].sort((a, b) => (b.replied !== false) - (a.replied !== false) || (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0))[0];
     for (const s of group) if (s !== keep && settled(s)) reasons.set(s.id, 'duplicate');
   }
   return reasons;
