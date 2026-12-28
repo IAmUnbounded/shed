@@ -19,7 +19,7 @@ test('model roster accepts harness model IDs and rejects duplicates', () => {
 test('Claude lists every model Claude Code offers, the newest of each family by alias and older ones off', async () => {
   const fs = await import('node:fs'), os = await import('node:os'), path = await import('node:path');
   const { modelConfig, offeredModels } = await import('../server/models.js');
-  const { sessionModel } = await import('../server/laya.js');
+  const { sessionModel } = await import('../server/router.js');
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'shed-models-'));
   const dir = path.join(home, '.claude', 'cache', 'model-catalog');
   fs.mkdirSync(dir, { recursive:true });

@@ -104,9 +104,9 @@ cmd_install() {
   <dict>
     <key>HOME</key><string>$TARGET_HOME</string>
     <key>PATH</key><string>$TARGET_HOME/.local/bin:$NODE_DIR:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
-    <key>LAYA_HEADLESS_CLAUDE</key><string>1</string>
-    <key>LAYA_HEADLESS_CODEX</key><string>1</string>
-    <key>LAYA_HEADLESS_ANTIGRAVITY</key><string>1</string>
+    <key>SHED_HEADLESS_CLAUDE</key><string>1</string>
+    <key>SHED_HEADLESS_CODEX</key><string>1</string>
+    <key>SHED_HEADLESS_ANTIGRAVITY</key><string>1</string>
     <key>SHED_TERMINAL_WORKER</key><string>0</string>
   </dict>
   <key>RunAtLoad</key><true/>

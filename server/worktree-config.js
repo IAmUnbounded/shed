@@ -34,7 +34,7 @@ function stripYamlComment(text) {
 
 export function cleanChildEnv(extra = {}) {
   const env = { ...process.env, ...extra };
-  for (const key of ['LAYA_TOKEN', 'JEV_TOKEN', 'SHED_TUNNEL_TOKEN', 'SHED_AGENT_KEY']) delete env[key];
+  for (const key of ['SHED_TOKEN', 'JEV_TOKEN', 'SHED_TUNNEL_TOKEN', 'SHED_AGENT_KEY']) delete env[key];
   return env;
 }
 

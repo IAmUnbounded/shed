@@ -69,7 +69,7 @@ test('sessions are ordered by their last message, and cleared ones stay cleared 
   write(ids[2], [{ type:'user', timestamp:'2026-10-01T09:00:00Z', message:{ content:'Write the release notes for 2.0' } }], '2026-10-01T09:00:00Z');
 
   const port = await freePort(), token = 'cleanup-secret', base = `http://127.0.0.1:${port}`;
-  const child = spawn(process.execPath, ['server/index.js'], { cwd:path.resolve('.'), env:{ ...process.env, HOME:home, PATH:'/usr/bin:/bin', LAYA_DATA_DIR:path.join(dir, 'data'), LAYA_TOKEN:token, LAYA_PRELOAD:'0', SHED_LAN:'1', SHED_TERMINAL_WORKER:'0', HOST:'127.0.0.1', PORT:String(port) }, stdio:'ignore' });
+  const child = spawn(process.execPath, ['server/index.js'], { cwd:path.resolve('.'), env:{ ...process.env, HOME:home, PATH:'/usr/bin:/bin', SHED_DATA_DIR:path.join(dir, 'data'), SHED_TOKEN:token, SHED_LAN:'1', SHED_TERMINAL_WORKER:'0', HOST:'127.0.0.1', PORT:String(port) }, stdio:'ignore' });
   const call = async (url, options = {}) => (await fetch(base + url, { ...options, headers:{ Authorization:`Bearer ${token}`, 'Content-Type':'application/json' } })).json();
   try {
     for (let i = 0; i < 200; i++) { try { if ((await fetch(`${base}/api/auth/status`)).ok) break; } catch {} await new Promise(r => setTimeout(r, 15)); }

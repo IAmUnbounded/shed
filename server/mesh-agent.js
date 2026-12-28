@@ -16,7 +16,7 @@ import { killTree, agyReader, startAgy, startThroughHelper, checkAgy, helperRead
 import { exchangeStore, refusal, depthFor, messagePrompt, describe } from './exchanges.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const dataDir = process.env.LAYA_DATA_DIR || process.env.JEV_DATA_DIR || path.join(root, '.jev-data');
+const dataDir = process.env.SHED_DATA_DIR || process.env.JEV_DATA_DIR || path.join(root, '.jev-data');
 const port = Number(process.env.SHED_PORT || process.env.PORT || 4378);
 const home = os.homedir();
 const win = process.platform === 'win32';

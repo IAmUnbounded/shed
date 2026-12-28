@@ -12,7 +12,7 @@ const site = process.env.SITE_URL || (process.env.VERCEL_PROJECT_PRODUCTION_URL 
 
 const headEnd = page.indexOf('</style>') + '</style>'.length;
 const head = page.slice(0, headEnd), body = page.slice(headEnd);
-const description = 'Shed connects your phone to Claude Code, Codex, Gemini, OpenCode, Pi and Antigravity across your Mac, Windows and Linux machines over Tailscale — with Software Factories, device switching, checkpoints and voice mode. Powered by Laya.';
+const description = 'Shed connects your phone to Claude Code, Codex, Gemini, OpenCode, Pi and Antigravity across your Mac, Windows and Linux machines over Tailscale — with Software Factories, device switching, checkpoints and voice mode.';
 
 const html = `<!doctype html>
 <html lang="en">

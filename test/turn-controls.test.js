@@ -205,7 +205,7 @@ esac
   const port = await freePort(), token = 'turn-secret', base = `http://127.0.0.1:${port}`;
   const child = spawn(process.execPath, ['server/index.js'], {
     cwd: path.resolve('.'),
-    env: { ...process.env, HOME: home, PATH: `${bin}:/usr/bin:/bin`, LAYA_DATA_DIR: path.join(dir, 'data'), LAYA_TOKEN: token, LAYA_PRELOAD: '0', LAYA_HEADLESS_CLAUDE: '1', LAYA_HEADLESS_CODEX: '1', SHED_TERMINAL_WORKER: '0', HOST: '127.0.0.1', PORT: String(port) },
+    env: { ...process.env, HOME: home, PATH: `${bin}:/usr/bin:/bin`, SHED_DATA_DIR: path.join(dir, 'data'), SHED_TOKEN: token, SHED_HEADLESS_CLAUDE: '1', SHED_HEADLESS_CODEX: '1', SHED_TERMINAL_WORKER: '0', HOST: '127.0.0.1', PORT: String(port) },
     stdio: 'ignore',
   });
   const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };

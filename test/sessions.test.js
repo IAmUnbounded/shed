@@ -6,7 +6,7 @@ import path from 'node:path';
 import { sessionMessages, discoverAntigravitySessions, antigravityUserText, antigravityTerminalProgress, findAntigravityTranscript } from '../server/sessions.js';
 
 test('Claude tool output and CLI wrappers are not shown as user prompts', () => {
-  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'laya-sessions-')), 'session.jsonl');
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'shed-sessions-')), 'session.jsonl');
   fs.writeFileSync(file, [
     { type:'user', message:{ role:'user', content:'Build the lunar dashboard please' } },
     { type:'assistant', message:{ role:'assistant', content:[{ type:'text', text:'Listing the files first.' }, { type:'tool_use', id:'t1', name:'Bash', input:{} }] } },
@@ -19,7 +19,7 @@ test('Claude tool output and CLI wrappers are not shown as user prompts', () => 
 
 test('a message typed into a Claude terminal is tracked through its transcript', async () => {
   const { claudeTerminalProgress } = await import('../server/sessions.js');
-  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'laya-terminal-')), 'session.jsonl');
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'shed-terminal-')), 'session.jsonl');
   const createdAt = '2026-10-06T10:00:00.000Z';
   const rows = [
     { type:'user', timestamp:'2026-10-06T09:00:00.000Z', message:{ content:'Reply with just the word PING.' } },
@@ -40,7 +40,7 @@ test('a message typed into a Claude terminal is tracked through its transcript',
 
 test('a short message like "Checking" or "yo" is tracked and shown like any other', async () => {
   const { claudeTerminalProgress, sessionMessages } = await import('../server/sessions.js');
-  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'laya-terminal-')), 'session.jsonl');
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'shed-terminal-')), 'session.jsonl');
   const row = x => JSON.stringify(x) + '\n';
   fs.writeFileSync(file, [
     row({ type:'user', timestamp:'2026-12-02T03:13:01.442Z', message:{ content:'Checking' } }),
@@ -57,7 +57,7 @@ test('a short message like "Checking" or "yo" is tracked and shown like any othe
 
 test('a typed message is still found after megabytes of image data, and the reply is read as it grows', async () => {
   const { claudeTerminalProgress } = await import('../server/sessions.js');
-  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'laya-terminal-')), 'session.jsonl');
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'shed-terminal-')), 'session.jsonl');
   const earlier = JSON.stringify({ type:'assistant', timestamp:'2026-10-06T09:00:00.000Z', message:{ content:[{ type:'text', text:'old reply' }] } }) + '\n';
   fs.writeFileSync(file, earlier);
   const prompt = 'Look at this video\n\nAttached file (saved on this Mac):\n- /tmp/clip.mp4';

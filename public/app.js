@@ -24,7 +24,7 @@ let loadedVersion = document.querySelector('meta[name="shed-version"]')?.content
 // The app's files are kept on the phone by the service worker (sw.js) so it opens without waiting for the tunnel.
 // When the Mac runs a newer Shed, every file is fetched fresh first, all of them, then stored together, then the page
 // reloads, so a reload never mixes old and new files.
-const SHELL_CACHE = 'shed-shell-v7', SHELL_FILES = ['/', '/app.js', '/markdown.js', '/voice.js', '/devices.js', '/factories.js', '/styles.css', '/theme.css', '/logo.svg', '/manifest.webmanifest'];
+const SHELL_CACHE = 'shed-shell-v11', SHELL_FILES = ['/', '/app.js', '/markdown.js', '/voice.js', '/devices.js', '/factories.js', '/ask.js', '/styles.css', '/theme.css', '/logo.svg', '/manifest.webmanifest'];
 async function reloadFresh() {
   try {
     if (window.caches) {
@@ -138,8 +138,6 @@ function renderHarnesses() {
     return `<div class="harness-row" title="${escapeHtml(health.detail + checked)}">${symbol(name)}<span>${names[name]}</span>${!viewOnly && ['needs_auth', 'unknown'].includes(health.state) ? `<button class="health-${escapeHtml(health.state)} sign-in" data-login="${name}" title="${escapeHtml(health.detail)}: opens the sign-in on the Mac">${label}</button>` : `<small class="health-${escapeHtml(viewOnly ? 'unknown' : health.state)}">${label}</small>`}${!viewOnly && health.state === 'ready' ? `<button class="harness-start" data-start="${name}" title="Start a new ${names[name]} session" aria-label="Start a new ${names[name]} session">+</button>` : ''}</div>`;
   }).join('');
   $('#desktop-name').textContent = state.hostname || 'This desktop';
-  const ready = state.laya?.ready, loading = state.laya?.state === 'loading';
-  $('#router-status').innerHTML = `<span>${ready ? '✦ Laya routing ready' : loading ? '◌ Laya loading locally' : '◇ Local fallback active'}</span><button id="configure-laya">Manage ↗</button>`;
   $('#phone-url').textContent = state.phoneUrl || 'Off (set SHED_LAN=1 for plain http on local Wi-Fi)';
   const remote = $('#remote-url');
   remote.textContent = state.remoteUrl || (state.remote?.state === 'off' ? 'Remote access is off' : state.remote?.state === 'connecting' ? 'Connecting secure link…' : 'Secure link unavailable');
@@ -147,9 +145,6 @@ function renderHarnesses() {
   remote.classList.toggle('unavailable', !state.remoteUrl);
   $('#remote-copy')?.classList.toggle('hidden', !state.remoteUrl);
   if (state.remote) renderRemoteSummary(state.remote);
-  $('#laya-status-copy').textContent = ready ? 'The open Laya model is loaded locally. Session, harness, and model routing are ready.' : loading ? 'Downloading or loading the local Laya model. Local matching remains available while it starts.' : `Laya is not loaded${state.laya?.error ? `: ${state.laya.error}` : '.'}`;
-  $('#laya-status-badge').textContent = ready ? 'LOCAL · READY' : loading ? 'LOADING' : 'FALLBACK';
-  $('#laya-status-badge').className = `badge ${ready ? 'completed' : 'running'}`;
   renderHealthDetails();
 }
 // Dropdowns are refreshed every few seconds. Rebuilding their options resets an open list on phones (it jumps
@@ -165,7 +160,7 @@ document.addEventListener('focusout', e => {
   const select = e.target;
   if (select instanceof HTMLSelectElement && select.dataset.pendingOptions) { const html = select.dataset.pendingOptions; delete select.dataset.pendingOptions; setOptions(select, html); }
 });
-function renderHarnessAvailability() { const names = harnessNames; const installed = Object.keys(names).filter(name => state.available[name]); const select = $('#harness-select'); const current = select.value; setOptions(select, '<option value="auto">✦ Laya chooses</option>' + installed.map(name => `<option value="${name}">${names[name]}</option>`).join('')); select.value = installed.includes(current) ? current : 'auto'; const editor = $('#model-editor-harness'); setOptions(editor, installed.map(name => `<option value="${name}">${names[name]}</option>`).join('')); if (!installed.length) setOptions(editor, '<option value="">No installed harnesses</option>'); }
+function renderHarnessAvailability() { const names = harnessNames; const installed = Object.keys(names).filter(name => state.available[name]); const select = $('#harness-select'); const current = select.value; setOptions(select, '<option value="auto">✦ Auto</option>' + installed.map(name => `<option value="${name}">${names[name]}</option>`).join('')); select.value = installed.includes(current) ? current : 'auto'; const editor = $('#model-editor-harness'); setOptions(editor, installed.map(name => `<option value="${name}">${names[name]}</option>`).join('')); if (!installed.length) setOptions(editor, '<option value="">No installed harnesses</option>'); }
 function updateHarnessReadiness() { const labels = { needs_auth:'sign in', offline:'offline', unknown:'check login', checking:'checking' }; const select = $('#harness-select'); for (const option of select.options) { if (option.value === 'auto') continue; const status = state.health[option.value]?.state || 'checking'; const label = `${harnessNames[option.value] || option.value}${status === 'ready' ? '' : ` · ${option.value === 'opencode' && status === 'needs_auth' ? 'connect provider' : labels[status] || 'unavailable'}`}`; if (option.disabled !== (status !== 'ready')) option.disabled = status !== 'ready'; if (option.textContent !== label) option.textContent = label; } if (select.selectedOptions[0]?.disabled) { select.value = 'auto'; renderModelChoices(); } renderComparePicker(); }
 function renderHealthDetails() { const issues = Object.entries(state.health).filter(([name, status]) => (state.available[name] || hasHarnessSessions(name)) && status.state !== 'ready' && status.state !== 'checking'); if (issues.length) $('#harness-list').insertAdjacentHTML('beforeend', `<div class="harness-health-details">${issues.map(([name, status]) => `<div title="${escapeHtml(status.detail)}"><b>${escapeHtml(harnessNames[name] || name)}:</b> ${escapeHtml(status.detail)}</div>`).join('')}</div>`); }
 async function refreshHarnessHealth() { try { const data = await api('/api/harness-health'); state.health = data.harnesses || {}; for (const [name, status] of Object.entries(state.health)) if (status?.checkedAt) state.available[name] = Boolean(status.installed); renderHarnesses(); renderHarnessAvailability(); updateHarnessReadiness(); syncPhoneHarness(); } catch (error) { if (error.message === 'Authentication required.') showAuth(); } }
@@ -187,7 +182,7 @@ function toggleNewWorkspace() { const val = $('#project-select').value; $('#new-
 function modelOptions(harness) { return (modelState.configs[harness]?.models || []).filter(model => model.enabled).map(model => `<option value="${escapeHtml(model.id)}">${escapeHtml(model.label || model.id)}</option>`).join(''); }
 function renderModelChoices() {
   const select = $('#model-select'), current = select.value;
-  setOptions(select, '<option value="">✦ Laya chooses</option>' + ($('#harness-select').value === 'auto' ? '' : modelOptions($('#harness-select').value)));
+  setOptions(select, '<option value="">✦ Auto</option>' + ($('#harness-select').value === 'auto' ? '' : modelOptions($('#harness-select').value)));
   select.value = [...select.options].some(option => option.value === current) ? current : '';
   if (state.selectedSession) {
     const session = state.selectedSession, names = harnessNames;
@@ -199,7 +194,7 @@ function renderModelChoices() {
     const followup = $('#followup-model'), previous = followup.value;
     const openCodex = target === 'codex' && session.harness === 'codex' && session.liveState !== 'history' && !session.tty;
     const keepsModel = ['claude', 'codex', 'antigravity'].includes(target) && target === session.harness && Boolean(session.tty);
-    const current = keepsModel ? `Keep session model${session.currentModel ? ` · ${session.currentModel}` : ''}` : session.currentModel ? `Laya chooses · now ${session.currentModel}` : 'Laya chooses';
+    const current = keepsModel ? `Keep session model${session.currentModel ? ` · ${session.currentModel}` : ''}` : session.currentModel ? `Auto · now ${session.currentModel}` : 'Auto';
     // An open Claude terminal can switch models (Shed types /model first); an open Codex terminal keeps its own.
     const liveTerminal = keepsModel && Boolean(session.tty), switchable = liveTerminal && target === 'claude';
     setOptions(followup, openCodex || liveTerminal ? `<option value="">${liveTerminal ? escapeHtml(current) : 'Current session model'}</option>${switchable ? modelOptions(target).replace(/<option value="([^"]*)">([^<]*)</g, '<option value="$1">Switch to $2<') : ''}` : `<option value="">✦ ${escapeHtml(current)}</option>` + modelOptions(target));
@@ -215,7 +210,7 @@ function renderModelEditor() {
   const draft = modelState.draft;
   if (!draft) return;
   if (draft.defaultModel && !draft.models.some(model => model.id === draft.defaultModel && model.enabled)) draft.defaultModel = '';
-  $('#model-rows').innerHTML = draft.models.length ? '<div class="model-row header"><span>MODEL ID</span><span>LABEL</span><span>WHEN TO USE IT</span><span>ON</span></div>' + draft.models.map((model, index) => `<div class="model-row" data-index="${index}"><input type="text" data-field="id" value="${escapeHtml(model.id)}" placeholder="provider/model"><input type="text" data-field="label" value="${escapeHtml(model.label)}" placeholder="Display name"><input class="model-description" type="text" data-field="description" value="${escapeHtml(model.description)}" placeholder="When should Laya choose it?"><label class="enabled"><input type="checkbox" data-field="enabled" ${model.enabled ? 'checked' : ''}> ON</label><button type="button" data-remove="${index}" title="Remove model">×</button></div>`).join('') : '<div class="model-empty">No models added. Add two or more to let Laya choose between them.</div>';
+  $('#model-rows').innerHTML = draft.models.length ? '<div class="model-row header"><span>MODEL ID</span><span>LABEL</span><span>WHEN TO USE IT</span><span>ON</span></div>' + draft.models.map((model, index) => `<div class="model-row" data-index="${index}"><input type="text" data-field="id" value="${escapeHtml(model.id)}" placeholder="provider/model"><input type="text" data-field="label" value="${escapeHtml(model.label)}" placeholder="Display name"><input class="model-description" type="text" data-field="description" value="${escapeHtml(model.description)}" placeholder="When should this model be used?"><label class="enabled"><input type="checkbox" data-field="enabled" ${model.enabled ? 'checked' : ''}> ON</label><button type="button" data-remove="${index}" title="Remove model">×</button></div>`).join('') : '<div class="model-empty">No models added yet. Add model IDs accepted by this harness’s CLI.</div>';
   setOptions($('#default-model'), '<option value="">Harness default</option>' + draft.models.filter(model => model.id && model.enabled).map(model => `<option value="${escapeHtml(model.id)}">${escapeHtml(model.label || model.id)}</option>`).join(''));
   $('#default-model').value = draft.defaultModel;
 }
@@ -1850,7 +1845,7 @@ function toggleSkipPermissions() {
 $('#harness-select').addEventListener('change', () => { renderModelChoices(); toggleSkipPermissions(); previewRoute(); }); $('#model-select').addEventListener('change', previewRoute); $('#project-select').addEventListener('change', () => { toggleNewWorkspace(); previewRoute(); }); $('#new-workspace').addEventListener('input', previewRoute);
 $('#send-button').addEventListener('click', () => sendTask($('#prompt').value));
 $('#prompt').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); sendTask($('#prompt').value); } });
-// Runs the same local Laya decision a send would, so the drawer can say where a follow-up will go before it is sent.
+// Runs the same local routing decision a send would, so the drawer can say where a follow-up will go before it is sent.
 async function previewFollowup() {
   const box = $('#followup-preview'), session = state.selectedSession, prompt = $('#followup-prompt').value.trim();
   const handoff = session && !['auto', 'stay', session.harness].includes(followupMode());
@@ -2005,8 +2000,8 @@ document.addEventListener('click', e => {
   if (row?.dataset.session && allSessions().some(s => s.id === row.dataset.session)) openSession(row.dataset.session);
 });
 $('#connect-dialog').addEventListener('click', e => { if (e.target === e.currentTarget) e.currentTarget.close(); });
-// On a phone, the command center has a message bar: type and send, and Laya picks the agent.
-// The phone bar's agent picker mirrors the main composer's harness list (same readiness, "Auto" for Laya).
+// On a phone, the command center has a message bar: type and send, and Shed picks the agent.
+// The phone bar's agent picker mirrors the main composer's harness list (same readiness, "Auto" for automatic routing).
 function syncPhoneHarness() {
   const source = $('#harness-select'), picker = $('#phone-harness'), current = picker.value || 'auto';
   setOptions(picker, [...source.options].map(o => `<option value="${escapeHtml(o.value)}"${o.disabled ? ' disabled' : ''}>${o.value === 'auto' ? '✦ Auto' : escapeHtml(o.textContent)}</option>`).join(''));
@@ -2295,8 +2290,6 @@ $('#issue-dialog')?.addEventListener('click', e => {
   $('#prompt').focus();
   previewRoute();
 });
-document.addEventListener('click', e => { if (e.target.id === 'configure-laya') setView('settings'); });
-$('#test-laya').addEventListener('click', async () => { const el = $('#settings-feedback'); el.textContent = 'Testing the local Laya model…'; el.classList.remove('hidden'); try { const result = await api('/api/laya/test', {method:'POST'}); el.textContent = `${result.model} is running locally. Session and model routing are ready.`; const me = await api('/api/me'); Object.assign(state, me); renderHarnesses(); } catch (error) { el.textContent = `Local model test failed: ${error.message}`; } });
 $('#start-new-session').addEventListener('click', () => { if (matchMedia('(max-width: 700px)').matches) { $('#phone-message-input').focus(); return; } $('#new-session').scrollIntoView({behavior:'smooth'}); setTimeout(() => $('#prompt').focus(), 350); });
 $('#model-editor-harness').addEventListener('change', e => setEditorHarness(e.target.value));
 $('#model-rows').addEventListener('input', e => { const row = e.target.closest('[data-index]'); if (!row || !e.target.dataset.field) return; const model = modelState.draft.models[Number(row.dataset.index)]; model[e.target.dataset.field] = e.target.type === 'checkbox' ? e.target.checked : e.target.value; });
@@ -2304,7 +2297,7 @@ $('#model-rows').addEventListener('change', e => { if (['enabled','id','label'].
 $('#model-rows').addEventListener('click', e => { const remove = e.target.closest('[data-remove]'); if (!remove) return; const removed = modelState.draft.models.splice(Number(remove.dataset.remove), 1)[0]; if (modelState.draft.defaultModel === removed.id) modelState.draft.defaultModel = ''; renderModelEditor(); });
 $('#add-model').addEventListener('click', () => { if (modelState.draft.models.length >= 24) return; modelState.draft.models.push({id:'',label:'',description:'',enabled:true}); renderModelEditor(); $('#model-rows .model-row:last-child input[data-field="id"]')?.focus(); });
 $('#default-model').addEventListener('change', e => { modelState.draft.defaultModel = e.target.value; });
-$('#save-models').addEventListener('click', async () => { const el = $('#models-feedback'), harness = $('#model-editor-harness').value; try { const { config } = await api('/api/models', { method:'POST', body:JSON.stringify({ harness, ...modelState.draft }) }); modelState.configs[harness] = config; setEditorHarness(harness); renderModelChoices(); el.textContent = `Saved ${config.models.filter(model => model.enabled).length} enabled models for ${harness}. Laya will choose among them when this harness is routed.`; el.classList.remove('hidden'); } catch (error) { el.textContent = error.message; el.classList.remove('hidden'); } });
+$('#save-models').addEventListener('click', async () => { const el = $('#models-feedback'), harness = $('#model-editor-harness').value; try { const { config } = await api('/api/models', { method:'POST', body:JSON.stringify({ harness, ...modelState.draft }) }); modelState.configs[harness] = config; setEditorHarness(harness); renderModelChoices(); el.textContent = `Saved ${config.models.filter(model => model.enabled).length} enabled models for ${harness}.`; el.classList.remove('hidden'); } catch (error) { el.textContent = error.message; el.classList.remove('hidden'); } });
 function setDrawerExpanded(on) { $('#detail-drawer').classList.toggle('expanded', on); const b = $('#expand-drawer'); b.textContent = on ? '⤡' : '⤢'; b.title = b.ariaLabel = on ? 'Shrink panel' : 'Expand panel'; b.setAttribute('aria-pressed', String(on)); try { localStorage.setItem('drawerExpanded', on ? '1' : ''); } catch {} }
 try { setDrawerExpanded(localStorage.getItem('drawerExpanded') === '1'); } catch {}
 $('#expand-drawer').addEventListener('click', () => setDrawerExpanded(!$('#detail-drawer').classList.contains('expanded')));
@@ -2581,7 +2574,7 @@ function updateVoiceUi() {
     title.textContent = projectName(session.cwd) || topicLine(session.title, 48);
   } else {
     const h = $('#harness-select')?.value || 'auto';
-    kicker.textContent = `NEW SESSION · ${h === 'auto' ? 'LAYA CHOOSES' : (harnessNames[h] || h).toUpperCase()}`;
+    kicker.textContent = `NEW SESSION · ${h === 'auto' ? 'AUTO' : (harnessNames[h] || h).toUpperCase()}`;
     title.textContent = 'Start a new conversation';
   }
 

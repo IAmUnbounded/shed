@@ -1,6 +1,6 @@
 # Secrets and local state: the master token, password hash, devices, push keys, tasks
 .jev-token
-.laya-token
+.shed-token
 .jev-data/
 .shed/
 .env

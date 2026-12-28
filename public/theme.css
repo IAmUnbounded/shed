@@ -93,7 +93,7 @@ img.brand-mark { background: none; image-rendering: pixelated; }
 .harness-row .health-ready { color: var(--green); }
 .harness-row .health-needs_auth, .harness-row .health-offline { color: var(--accent); }
 .harness-row .health-checking, .harness-row .health-unknown { color: var(--quiet); }
-.harness-health-details, .router-status {
+.harness-health-details {
   color: var(--muted);
   border-color: var(--line);
   font: 400 10px/1.5 var(--sans);
@@ -102,8 +102,6 @@ img.brand-mark { background: none; image-rendering: pixelated; }
 /* A long health message (file paths have no spaces) must wrap inside the sidebar, never widen it. */
 .harness-list { grid-template-columns: minmax(0, 1fr); }
 .harness-health-details div { overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; line-clamp: 4; overflow: hidden; }
-.router-status { color: var(--green); }
-.router-status button { color: var(--muted); }
 .sidebar-bottom { border-color: var(--line); }
 .status-dot { width: 7px; height: 7px; background: #609070; box-shadow: 0 0 0 3px #dcebdc; }
 .desktop-status strong { color: var(--ink); font-weight: 600; }

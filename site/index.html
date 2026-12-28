@@ -290,7 +290,7 @@ footer a { color: var(--cream); }
   <div class="wrap">
     <div class="stats">
       <div class="stat"><strong>6</strong><span>coding harnesses, one inbox</span></div>
-      <div class="stat"><strong>0</strong><span>tokens spent on routing: Laya runs on your Mac</span></div>
+      <div class="stat"><strong>0</strong><span>cloud relays or telemetry: everything stays on your machines</span></div>
       <div class="stat"><strong>2s</strong><span>live terminal refresh on your phone</span></div>
       <div class="stat"><strong>1</strong><span>QR scan to connect a phone</span></div>
     </div>
@@ -311,7 +311,7 @@ footer a { color: var(--cream); }
       <div class="section-head"><div class="pixel">How it works</div><h2>Walk away from your desk. Keep shipping.</h2><p class="lede">Shed runs on your Mac and puts a secure link on your phone. Nothing about your agents changes: they keep running in the terminals you already use.</p></div>
       <div class="steps">
         <div class="step"><div class="pixel">Step 1</div><h3>Scan the code</h3><p>Shed shows a QR code on your Mac. Scan it, sign in with your Shed password, and add it to your home screen.</p></div>
-        <div class="step"><div class="pixel">Step 2</div><h3>Just message</h3><p>Type what you need. Pick an agent, or leave it on Auto and let Laya choose the harness and model.</p></div>
+        <div class="step"><div class="pixel">Step 2</div><h3>Just message</h3><p>Type what you need. Pick an agent, or leave it on Auto and let Shed match the right session or start a new one.</p></div>
         <div class="step"><div class="pixel">Step 3</div><h3>It runs in a real terminal</h3><p>The message lands in the Terminal tab that already holds the session, or a new window resumes it. Same model, same context.</p></div>
         <div class="step"><div class="pixel">Step 4</div><h3>Watch and approve</h3><p>See the live terminal on your phone. When an agent asks permission, tap 1, 2 or 3. Tap Stop to interrupt.</p></div>
       </div>
@@ -339,7 +339,7 @@ footer a { color: var(--cream); }
         <div class="feature"><h3>Approve or skip from your phone</h3><p>Tap 1, 2, or 3 to answer prompts, queue follow-ups, steer mid-run, or tick <b>Skip permissions</b> everywhere an agent starts.</p></div>
         <div class="feature"><h3>Review diffs, checkpoints &amp; Ship PR</h3><p>Inspect uncommitted or whole-branch diffs, queue inline review notes, rewind hidden Git checkpoints, run project scripts, and open a PR in one tap.</p></div>
         <div class="feature"><h3>Race agents &amp; Plan first</h3><p>Compare 2–4 harnesses side by side in isolated git worktrees and pick the winner, or run in Plan mode before approving execution.</p></div>
-        <div class="feature"><h3>Local routing with Laya</h3><p>An open-source ONNX decision model on your Mac picks the harness and model for new sessions and the model for follow-ups — zero API keys, zero tokens. Use <b>Hand off to …</b> whenever you want to switch agents.</p></div>
+        <div class="feature"><h3>Local routing &amp; explicit handoffs</h3><p>Shed matches related sessions locally on your Mac with zero API keys or tokens, keeps follow-ups in their native harness, and lets you use <b>Hand off to …</b> whenever you want to switch agents.</p></div>
         <div class="feature"><h3>Voice mode &amp; Share from iPhone</h3><p>Talk hands-free with the voice orb, or share any link or post from iOS straight into a new Shed session with the built-in Shortcut.</p></div>
         <div class="feature"><h3>Yours, on your machines</h3><p>Password plus device approval, Tailscale HTTPS or Cloudflare Tunnel, foreground-process safety checks before typing, and zero telemetry.</p></div>
       </div>
@@ -349,13 +349,11 @@ footer a { color: var(--cream); }
   <section id="architecture">
     <div class="wrap">
       <div class="section-head"><div class="pixel">Under the roof</div><h2>A small server between your phone and your terminals.</h2></div>
-      <div class="arch" role="img" aria-label="Phone connects over an HTTPS tunnel to Shed on the Mac, which uses Laya to route messages into Terminal sessions and Tailscale agents">
+      <div class="arch" role="img" aria-label="Phone connects over an HTTPS tunnel to Shed on the Mac, which routes messages into Terminal sessions and Tailscale agents">
         <div class="arch-row">
           <div class="node"><div class="pixel">Anywhere</div><b>Your phone</b><span>Home-screen web app. Message bar, live agents, terminal view, voice mode.</span></div>
           <div class="wire"><small>HTTPS<br>tunnel</small></div>
-          <div class="node"><div class="pixel">Your Mac</div><b>Shed</b><span>Finds sessions, tracks transcripts, runs factories, mirrors terminals.</span></div>
-          <div class="wire"><small>local<br>ONNX</small></div>
-          <div class="node"><div class="pixel">Routing</div><b>Laya</b><span>Picks harness and model for new work, and model for follow-ups. No API key, no tokens.</span></div>
+          <div class="node"><div class="pixel">Your Mac</div><b>Shed</b><span>Finds sessions, tracks transcripts, matches routes locally, runs factories, mirrors terminals.</span></div>
           <div class="wire"><small>Terminal.app<br>/ Tailscale</small></div>
           <div class="node"><div class="pixel">Agents</div><b>Your harnesses</b><div class="agents-col"><span>Claude Code · Codex</span><span>Gemini · OpenCode · Pi · Antigravity</span></div></div>
         </div>
@@ -389,8 +387,8 @@ footer a { color: var(--cream); }
         <details open><summary>Is Shed an app I install from the App Store?</summary><p>No. It is a web app served by your Mac. Scan the QR code (or enter the 6-digit pairing code), sign in, and add it to your home screen; it opens full screen with the Shed icon.</p></details>
         <details><summary>Does my code leave my Mac?</summary><p>Shed itself keeps everything on your Mac: sessions, transcripts and routing, with zero telemetry. Your agents still send prompts to their own model providers, exactly as they do when you use them at your desk.</p></details>
         <details><summary>What happens when an agent asks for permission?</summary><p>Its pixel agent switches to "Needs your OK" and moves to the front. Open the Terminal tab and tap 1, 2 or 3, the same answer you would type at the Mac.</p></details>
-        <details><summary>Can Shed start new sessions, or only continue old ones?</summary><p>Both. Send a message with no session and Shed opens a new Terminal window for the harness Laya picks, in a project you choose.</p></details>
-        <details><summary>What does Laya do?</summary><p>Laya is an open-source decision model that runs locally. It picks the harness and model for new sessions and picks a model within the current harness for follow-ups. Whenever you want to move a conversation to another harness, pick <b>Hand off to …</b> in the session drawer.</p></details>
+        <details><summary>Can Shed start new sessions, or only continue old ones?</summary><p>Both. Send a message with no session and Shed opens a new Terminal window for the harness you choose (or your default ready harness in Auto mode), in a project you choose.</p></details>
+        <details><summary>How does Auto routing work?</summary><p>Shed matches your message locally against open and recent sessions by topic and project, or starts a fresh session in your enabled ready harnesses. Follow-ups always stay in their native harness; whenever you want to move a conversation to another harness, pick <b>Hand off to …</b> in the session drawer.</p></details>
         <details><summary>How do I get a permanent remote address?</summary><p>Open <b>Settings → Remote access</b> on your Mac. Out of the box Shed starts a temporary Cloudflare Quick Tunnel with zero setup. For a permanent address that survives restarts (so push notifications and Shortcuts keep working), pick <b>Tailscale</b> for private HTTPS over your tailnet, paste your own free <b>Cloudflare Tunnel</b> token for a custom domain, or point Shed at your own reverse proxy. Everything is free and MIT-licensed.</p></details>
         <details><summary>Is it safe to pipe the installer into sh?</summary><p>Read it first: it is about 120 lines and lives in the open repo. It clones Shed into <code>~/.shed/app</code>, installs Node and cloudflared with Homebrew if missing, and adds two launch agents. Uninstall with <code>sh -s -- --uninstall</code>.</p></details>
         <details><summary>Does the Mac have to stay on?</summary><p>Yes. Shed runs on your Mac, so it needs to be awake and online; it starts automatically when you sign in. You can also connect Windows or Linux PCs over Tailscale with the lightweight Shed mesh agent to run sessions and factory workers there.</p></details>
@@ -408,7 +406,7 @@ footer a { color: var(--cream); }
 
 <footer>
   <div class="wrap">
-    <span>Shed · powered by <a href="https://github.com/NandhaKishorM/laya">Laya</a>, the open-source decision model, via <a href="https://github.com/receptron/laya">@receptron/laya</a></span>
+    <span>Shed · open-source task plane for your coding agents</span>
     <span><a href="https://github.com/IAmUnbounded/shed">GitHub</a> · MIT licence · Runs on macOS with Terminal.app · Headless agents on Windows &amp; Linux over Tailscale</span>
   </div>
 </footer>

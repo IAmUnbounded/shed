@@ -75,7 +75,7 @@ const AGENT_STATUS_META = {
 
 const esc = v => h.escapeHtml(v);
 const fmtSize = n => n > 1e6 ? `${(n / 1e6).toFixed(1)} MB` : n > 1e3 ? `${Math.round(n / 1e3)} KB` : `${n || 0} B`;
-const harnessLabel = id => id === 'auto' ? '✦ Laya auto' : (h.harnessNames[id] || id);
+const harnessLabel = id => id === 'auto' ? '✦ Auto' : (h.harnessNames[id] || id);
 const effectiveSpriteHarness = id => (!id || id === 'auto') ? 'gemini' : id;
 
 export function initFactories(helpers) {
@@ -464,7 +464,7 @@ function deviceSelect(attrs, node) {
 }
 function harnessSelect(attrs, node) {
   const current = node.harness || 'auto';
-  return `<select ${attrs}>${option('auto', node.device ? 'Auto' : '✦ Laya picks', current)}${harnessOptions(current, node.device)}</select>`;
+  return `<select ${attrs}>${option('auto', 'Auto', current)}${harnessOptions(current, node.device)}</select>`;
 }
 function modelSelect(attrs, node) {
   if (!node.harness || node.harness === 'auto') return `<select ${attrs} disabled title="Pick a harness to choose its model"><option>Picked automatically</option></select>`;
@@ -500,7 +500,7 @@ function setAllHtml(ctx) {
     <div class="fac-team-who"><strong>Everyone</strong><small>Set all agents at once</small></div>
     <div class="fac-picks">
       <label class="fac-pick"><span>Device</span><select ${at('device')} aria-label="Device for all agents except the lead" title="Applies to everyone except the lead">${mixed(device)}${option('', 'This Mac', device)}${otherDevices().map(d => option(d.name, d.name, device)).join('')}</select></label>
-      <label class="fac-pick"><span>Harness</span><select ${at('harness')} aria-label="Harness for all agents">${mixed(harness)}${option('auto', '✦ Laya picks', harness)}${harnessOptions(harness, '')}</select></label>
+      <label class="fac-pick"><span>Harness</span><select ${at('harness')} aria-label="Harness for all agents">${mixed(harness)}${option('auto', 'Auto', harness)}${harnessOptions(harness, '')}</select></label>
       <label class="fac-pick"><span>Model</span>${harness && harness !== 'auto' ? `<select ${at('model')} aria-label="Model for all agents">${mixed(model)}${option('', 'Default', model)}${h.getModels(harness).map(m => option(m.id, m.label || m.id, model)).join('')}</select>` : '<select disabled aria-label="Model for all agents"><option>Pick one harness first</option></select>'}</label>
       <div class="fac-pick"><span>Permissions</span><label class="fac-skip ${allSkip ? 'is-on' : ''}" title="Starts every agent without approval prompts"><input type="checkbox" ${at('skipPermissions')} aria-label="Skip permissions for all agents" ${allSkip ? 'checked' : ''} ${canSkip.length ? '' : 'disabled'}> Skip all</label></div>
     </div>

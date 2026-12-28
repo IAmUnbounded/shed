@@ -92,7 +92,7 @@ function selectDevice(name) {
   $('#mesh-device-title').textContent = d?.isSelf ? `${name} (this device)` : name;
   $('#mesh-device-badge').textContent = osLabel(d?.os).toUpperCase();
   $('#mesh-new-where').textContent = name.toUpperCase();
-  setOptions($('#mesh-new-harness'), `<option value="auto">✦ Laya chooses</option>${(d?.harnesses || []).map(x => `<option value="${esc(x)}">${esc(h.harnessNames[x] || x)}</option>`).join('')}`);
+  setOptions($('#mesh-new-harness'), `<option value="auto">✦ Auto</option>${(d?.harnesses || []).map(x => `<option value="${esc(x)}">${esc(h.harnessNames[x] || x)}</option>`).join('')}`);
   renderDevices();
   loadSessions();
 }

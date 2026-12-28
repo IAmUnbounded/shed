@@ -41,7 +41,7 @@ function antigravityDescription(id, label) {
   return 'Antigravity model.';
 }
 // `agy models` prints "<slug>  <Label>" lines for the models the user's account can run.
-// Enable up to 6 distinct default tiers (preferring orchestrator and high/medium tiers) so Laya chooses cleanly;
+// Enable up to 6 distinct default tiers (preferring orchestrator and high/medium tiers) so model selection stays clean;
 // remaining effort variants stay listed and can be enabled in Settings.
 export function parseAntigravityModels(output) {
   const text = String(output || '').replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, '');
@@ -87,8 +87,8 @@ function antigravityDefault(home, models) {
 
 // Claude Code keeps the list of models it offers in its own cache, so every model it can run shows up here, new ones
 // included, without Shed shipping a list. The newest version of each family goes by its alias (opus, fable, ...), which
-// always means the latest; older versions go by their full name. Older versions are listed but off, so Laya only
-// chooses among the current ones; turn one on in Settings to pick it.
+// always means the latest; older versions go by their full name. Older versions are listed but off, so only
+// the current ones are enabled by default; turn one on in Settings to pick it.
 const FAMILY_BLURB = { fable:'Toughest problems.', opus:'Complex work.', sonnet:'Everyday coding.', haiku:'Quick, simple tasks.' };
 function claudeCatalog(home) {
   const dir = path.join(home, '.claude', 'cache', 'model-catalog');

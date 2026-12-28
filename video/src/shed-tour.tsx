@@ -186,7 +186,7 @@ const Intro: React.FC = () => {
           <div style={{display: 'grid', gap: 22}}>
             <Rise frame={f} at={58}><div style={{fontFamily: F.display, fontWeight: 800, fontSize: 170, letterSpacing: '-0.04em', lineHeight: 0.9, color: C.cream}}>Shed</div></Rise>
             <Rise frame={f} at={80}><div style={{fontFamily: F.display, fontWeight: 800, fontSize: 56, letterSpacing: '-0.02em', color: C.roof, lineHeight: 1.05}}>Your coding agents,<br />in your pocket.</div></Rise>
-            <Rise frame={f} at={104}><Eyebrow>Powered by Laya</Eyebrow></Rise>
+            <Rise frame={f} at={104}><Eyebrow>Open source · Runs on your Mac</Eyebrow></Rise>
           </div>
         </div>
       </AbsoluteFill>
@@ -314,12 +314,12 @@ const AddAgents: React.FC = () => {
           {headlines.map((h, i) => <div key={h} style={{position: 'absolute', inset: 0, opacity: i === line ? 1 : 0, transform: `translateY(${i === line ? 0 : 14}px)`}}><Headline size={66}>{h}</Headline></div>)}
         </div>
         <div style={{fontFamily: F.body, fontSize: 28, color: C.muted, lineHeight: 1.45, maxWidth: 860, minHeight: 84}}>
-          {line < 2 ? 'Leave it on Auto and Laya, running on your Mac, picks the harness and the model.' : 'Tap the picker to choose Claude Code, Codex, Gemini, OpenCode or Pi.'}
+          {line < 2 ? 'Leave it on Auto and Shed matches the right session or starts a new one on your Mac.' : 'Tap the picker to choose Claude Code, Codex, Gemini, OpenCode or Pi.'}
         </div>
         {firstSent && f < 236 && (
           <Rise frame={f} at={110}>
             <div style={{border: `2px solid ${C.line}`, borderRadius: 18, background: C.raised, padding: '20px 26px', display: 'grid', gap: 14}}>
-              <div style={{display: 'flex', justifyContent: 'space-between', fontFamily: F.mono, fontSize: 21, color: C.mint}}><span>✦ Laya · choosing for “{first}”</span></div>
+              <div style={{display: 'flex', justifyContent: 'space-between', fontFamily: F.mono, fontSize: 21, color: C.mint}}><span>✦ Auto · routing for “{first}”</span></div>
               {ADD_OPTIONS.map(([label, score, pick], i) => {
                 const w = ease(f, 122 + i * 6, 180 + i * 6, 0, score);
                 return (
@@ -458,7 +458,7 @@ const Chat: React.FC = () => {
   );
 };
 
-const LAYA_OPTIONS = [['Claude Code · Opus', 0.82, true], ['Codex · gpt-6-astra', 0.12, false], ['Gemini · 2.5 Pro', 0.06, false]] as const;
+const ROUTE_OPTIONS = [['Claude Code · Opus', 0.82, true], ['Codex · gpt-6-astra', 0.12, false], ['Gemini · 2.5 Pro', 0.06, false]] as const;
 const PhoneScene: React.FC = () => {
   const f = useCurrentFrame();
   const message = 'Fix the flaky login test';
@@ -484,12 +484,12 @@ const PhoneScene: React.FC = () => {
       <div style={{position: 'absolute', left: 860, top: 150, width: 880, display: 'grid', gap: 22}}>
         <Rise frame={f} at={10}><Eyebrow>From anywhere</Eyebrow></Rise>
         <Rise frame={f} at={14}><Headline>Just message.</Headline></Rise>
-        <Rise frame={f} at={24}><div style={{fontFamily: F.body, fontSize: 32, color: C.muted, lineHeight: 1.45, maxWidth: 780}}>Type what you need. Leave it on Auto, and Laya picks the agent and model on your Mac.</div></Rise>
+        <Rise frame={f} at={24}><div style={{fontFamily: F.body, fontSize: 32, color: C.muted, lineHeight: 1.45, maxWidth: 780}}>Type what you need. Leave it on Auto, and Shed routes it locally on your Mac.</div></Rise>
         {sent && (
           <Rise frame={f} at={158} style={{marginTop: 26}}>
             <div style={{border: `2px solid ${C.line}`, borderRadius: 20, background: C.raised, padding: '26px 30px', display: 'grid', gap: 18}}>
-              <div style={{display: 'flex', justifyContent: 'space-between', fontFamily: F.mono, fontSize: 22, color: C.mint}}><span>✦ Laya · local decision model</span><span style={{color: C.muted}}>0 tokens</span></div>
-              {LAYA_OPTIONS.map(([label, score, pick], i) => {
+              <div style={{display: 'flex', justifyContent: 'space-between', fontFamily: F.mono, fontSize: 22, color: C.mint}}><span>✦ Auto · local routing</span><span style={{color: C.muted}}>0 tokens</span></div>
+              {ROUTE_OPTIONS.map(([label, score, pick], i) => {
                 const w = ease(f, 175 + i * 6, 235 + i * 6, 0, score);
                 return (
                   <div key={label} style={{display: 'grid', gridTemplateColumns: '330px 1fr 80px', alignItems: 'center', gap: 18, fontFamily: F.mono, fontSize: 22, color: pick && f > 250 ? C.cream : C.muted}}>
@@ -568,7 +568,7 @@ const Handoff: React.FC = () => {
 
 const FEATURES = [
   {title: 'The same terminal, not a copy', body: 'Messages are typed into the Terminal tab that holds the session. Walk back to your Mac and it’s all there.', art: 'terminal'},
-  {title: 'Routed on your Mac by Laya', body: 'An open-source decision model picks the harness and model. No API key, no tokens.', art: 'laya'},
+  {title: 'Routed locally on your Mac', body: 'Matches related sessions or starts a fresh one locally. No API key, no tokens.', art: 'route'},
   {title: 'Live status and notifications', body: 'See who is typing, who is waiting and who needs your OK, and get a ping the moment it changes.', art: 'restart'},
   {title: 'Bring every agent you use', body: 'Claude Code, Codex, Gemini, OpenCode and Pi, in one place.', art: 'agents'},
 ] as const;
@@ -587,7 +587,7 @@ const Highlights: React.FC = () => {
             <div style={{border: `2px solid ${C.line}`, borderRadius: 22, background: C.raised, height: 560, overflow: 'hidden', display: 'grid', gridTemplateRows: '260px 1fr'}}>
               <div style={{display: 'grid', placeItems: 'center', background: 'linear-gradient(#1d2923, #17201b)', borderBottom: `2px dashed ${C.line}`}}>
                 {item.art === 'terminal' && <div style={{fontFamily: F.mono, fontSize: 26, color: C.mint, background: C.term, border: `2px solid ${C.line}`, borderRadius: 12, padding: '18px 22px'}}>❯ Fix the flaky<br />&nbsp;&nbsp;login test<Caret frame={f} /></div>}
-                {item.art === 'laya' && <div style={{fontFamily: F.pixel, fontSize: 30, color: C.mint, textAlign: 'center', lineHeight: 1.5}}>✦ Laya<br /><span style={{fontFamily: F.mono, fontSize: 24, color: C.muted}}>stay · switch · model</span></div>}
+                {item.art === 'route' && <div style={{fontFamily: F.pixel, fontSize: 30, color: C.mint, textAlign: 'center', lineHeight: 1.5}}>✦ Auto<br /><span style={{fontFamily: F.mono, fontSize: 24, color: C.muted}}>match · handoff · model</span></div>}
                 {item.art === 'restart' && <Agent name="codex" mood={Math.floor(f / 60) % 2 ? 'open' : 'working'} size={200} frame={f} seed={3} />}
                 {item.art === 'agents' && <div style={{display: 'flex', gap: 2}}>{['claude', 'codex', 'gemini', 'opencode', 'pi'].map((name, k) => <Agent key={name} name={name} mood="open" size={84} frame={f} seed={k} />)}</div>}
               </div>
@@ -647,7 +647,7 @@ const Connect: React.FC = () => {
           <ShedLogo size={260} frame={f} />
           <div style={{fontFamily: F.display, fontWeight: 800, fontSize: 132, letterSpacing: '-0.04em', color: C.cream, lineHeight: 0.9}}>Shed</div>
           <div style={{fontFamily: F.display, fontWeight: 800, fontSize: 54, color: C.roof}}>Your desk, in your pocket.</div>
-          <Eyebrow>Powered by Laya · Runs on your Mac</Eyebrow>
+          <Eyebrow>Open source · Runs on your Mac</Eyebrow>
         </div>
       </AbsoluteFill>
     </AbsoluteFill>

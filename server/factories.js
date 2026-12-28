@@ -17,7 +17,7 @@ const MAX_TEXT_READ = 256 * 1024;
 const MAX_TEXT_WRITE = 2 * 1024 * 1024;
 
 export const LABEL = {
-  auto: 'Laya auto',
+  auto: 'Auto',
   claude: 'Claude Code',
   codex: 'Codex',
   gemini: 'Gemini',

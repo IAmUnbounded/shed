@@ -22,7 +22,7 @@ async function waitFor(url) {
 }
 
 test('discovers a desktop session and resumes it through the task API', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'laya-integration-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shed-integration-'));
   const home = path.join(dir, 'home'), bin = path.join(dir, 'bin'), project = path.join(dir, 'project');
   fs.mkdirSync(path.join(home, '.codex', 'sessions', '2026', '09', '23'), { recursive: true });
   fs.mkdirSync(bin); fs.mkdirSync(project);
@@ -63,7 +63,7 @@ test('discovers a desktop session and resumes it through the task API', async ()
   fs.writeFileSync(agy, `#!/bin/sh\nif [ "$1" = "--version" ]; then echo 'agy 1.5.7 fixture'; exit 0; fi\nif [ "$1" = "models" ]; then printf 'gemini-4-neon-high Gemini 4 Neon (High)\\ngemini-3.8-flash-medium Gemini 3.8 Flash (Medium)\\n'; exit 0; fi\nprintf '%s\\n' "$@" > "$JEV_FAKE_AGY_ARGS"\ncid="33333333-4444-4555-8666-777777777777"\nprev=""\nfor arg in "$@"; do if [ "$prev" = "--conversation" ]; then cid="$arg"; fi; prev="$arg"; done\necho '{"event":"init","conversation_id":"'"$cid"'","init":{"cwd":"'"$PWD"'","permission_mode":"request-review"}}'\necho '{"event":"step_update","step_update":{"conversation_id":"'"$cid"'","step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"Antigravity "}}'\necho '{"event":"step_update","step_update":{"conversation_id":"'"$cid"'","step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"fixture complete"}}'\necho '{"event":"result","result":{"conversation_id":"'"$cid"'","status":"SUCCESS","response":"Antigravity fixture complete"}}'\n`);
   fs.chmodSync(agy, 0o755);
   const port = await freePort(), token = 'integration-secret';
-  const child = spawn(process.execPath, ['server/index.js'], { cwd:path.resolve('.'), env:{ ...process.env, HOME:home, PATH:`${bin}:/usr/bin:/bin`, LAYA_DATA_DIR:path.join(dir, 'data'), JEV_FAKE_ARGS:path.join(dir, 'args'), JEV_FAKE_AGY_ARGS:path.join(dir, 'agy-args'), JEV_FAKE_QUEUE_ARGS:path.join(dir, 'queue-args'), JEV_FAKE_CONFLICT:path.join(dir, 'conflict'), LAYA_TOKEN:token, LAYA_PRELOAD:'0', LAYA_HEADLESS_CLAUDE:'1', LAYA_HEADLESS_CODEX:'1', LAYA_HEADLESS_ANTIGRAVITY:'1', SHED_LAN:'1', HOST:'127.0.0.1', PORT:String(port) }, stdio:'ignore' });
+  const child = spawn(process.execPath, ['server/index.js'], { cwd:path.resolve('.'), env:{ ...process.env, HOME:home, PATH:`${bin}:/usr/bin:/bin`, SHED_DATA_DIR:path.join(dir, 'data'), JEV_FAKE_ARGS:path.join(dir, 'args'), JEV_FAKE_AGY_ARGS:path.join(dir, 'agy-args'), JEV_FAKE_QUEUE_ARGS:path.join(dir, 'queue-args'), JEV_FAKE_CONFLICT:path.join(dir, 'conflict'), SHED_TOKEN:token, SHED_HEADLESS_CLAUDE:'1', SHED_HEADLESS_CODEX:'1', SHED_HEADLESS_ANTIGRAVITY:'1', SHED_LAN:'1', HOST:'127.0.0.1', PORT:String(port) }, stdio:'ignore' });
   try {
     const base = `http://127.0.0.1:${port}`;
     await waitFor(`${base}/api/me`);
@@ -191,8 +191,7 @@ test('discovers a desktop session and resumes it through the task API', async ()
     assert.equal(task.model, 'fixture-deep');
     assert.equal(task.modelSource, 'selected');
     assert.match(fs.readFileSync(path.join(dir, 'args'), 'utf8'), /--model\nfixture-deep/);
-    // A resumed session now uses model routing too. One enabled model keeps this
-    // integration test deterministic and avoids loading the production Laya model.
+    // A resumed session uses the enabled model roster deterministically.
     assert.equal((await fetch(`${base}/api/models`, { method:'POST', headers, body:JSON.stringify({ harness:'codex', models:[{id:'fixture-fast',label:'Fast',enabled:true}], defaultModel:'fixture-fast' }) })).status, 200);
     const sameSessionPreview = (await (await fetch(`${base}/api/followup-preview`, { method:'POST', headers, body:JSON.stringify({ prompt:'Keep improving the lunar dashboard', sessionId:`codex:${sessionId}` }) })).json()).route;
     assert.equal(sameSessionPreview.harness, 'codex');

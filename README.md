@@ -1,6 +1,6 @@
 # Shed
 
-*Powered by Laya.* MIT licensed.
+MIT licensed.
 
 **Website:** https://shed-sigma.vercel.app
 
@@ -47,19 +47,19 @@ npm start
 npm run tunnel
 ```
 
-## Local Laya routing
+## Local routing
 
-Routing uses the open-source [Laya decision model](https://github.com/NandhaKishorM/laya) through the [`@receptron/laya`](https://github.com/receptron/laya) ONNX runtime. It runs on this Mac and requires no TypeSafe account or API key. The first launch downloads about 1.7 GB of model files to `~/.cache/receptron-laya`; later launches reuse the cache.
+Shed routes prompts locally on your Mac with deterministic session matching and requires no external routing API key or model download.
 
-For a new prompt, Laya chooses a healthy installed harness and then a model from that harness's enabled roster.
+For a new prompt in **Auto** mode, Shed matches related open or recent sessions by topic and project, or starts a new session in your enabled ready harnesses using that harness's configured default model.
 
-Follow-ups always stay in the existing session's harness. Laya chooses only a model from that harness's enabled roster, preferring the current model and keeping it as the fallback when unsure. Open Terminal sessions and queued Codex sessions keep their current model because those delivery paths cannot apply a per-message model choice. If the current harness is unavailable, Shed reports the problem instead of automatically switching. You can still explicitly choose **Hand off to …** to start a new session in another harness with the recent transcript (up to 16 messages, about 12k characters); this does not carry native context. The drawer previews the selected route and model without starting a task.
+Follow-ups always stay in the existing session's harness and keep the session's current model unless you pick another model explicitly. Open Terminal sessions and queued Codex sessions keep their current model unless switched explicitly. If the current harness is unavailable, Shed reports the problem instead of automatically switching. You can still explicitly choose **Hand off to …** to start a new session in another harness with the recent transcript (up to 16 messages, about 12k characters); this does not carry native context. The drawer previews the selected route and model without starting a task.
 
 When an agent asks something (to approve a command or an edit, to choose between options, to accept a plan), its question appears in the chat with what it is about and its own options to tap. You can tick several, type your own answer, or say no and what to do instead. There is no need to open the Terminal tab.
 
 To move a conversation yourself, pick **Hand off to …** in the session drawer. The new harness starts a session in the same project with the topic, the last 16 messages (about 12,000 characters), the path to the complete earlier transcript so it can read anything else it needs, and the project's uncommitted git changes. If the new window never takes the message, Shed sends it back to the original session and tells you. A new window that stops at a startup question (trust this folder, install an update) is reported as waiting, and its task drawer has a Terminal tab for answering it.
 
-Harness health is checked about once a minute by starting each CLI and inspecting its login or provider configuration. A harness that needs sign-in stays visible with its reason, but is excluded from automatic routing for new sessions. These checks do not send a model prompt or consume tokens. If Laya is still loading or its confidence is low, deterministic local matching and the configured fallback model keep the task plane usable.
+Harness health is checked about once a minute by starting each CLI and inspecting its login or provider configuration. A harness that needs sign-in stays visible with its reason, but is excluded from automatic routing for new sessions. These checks do not send a model prompt or consume tokens.
 
 Configure harness model IDs, descriptions, enabled state, and fallback models in **Settings → Models by harness**.
 
@@ -68,7 +68,7 @@ Configure harness model IDs, descriptions, enabled state, and fallback models in
 The command center's **New session** composer does not require an existing agent session. From a phone you can:
 
 1. Enter a prompt.
-2. Choose a harness or let Laya choose.
+2. Choose a harness or leave it on **Auto**.
 3. Choose an existing project, use the task plane workspace, or create a new named workspace under `~/Shed Workspaces`.
 4. Start the session and watch its output in Activity and Live sessions.
 
@@ -89,7 +89,7 @@ Claude Code, Codex, and Antigravity (`agy`) tasks run in a visible Terminal wind
 - **Antigravity (`agy`):** resumes in a Terminal window via `agy --conversation … -i`. Shed detects interactive prompts from screen layout (`↑/↓ Navigate`) instead of keywords on screen so ordinary replies never trigger false "waiting for answer" states.
 - **Safety:** Shed only types into a window while the agent is that window's foreground program, and checks again before pressing Return. If the agent has exited, the half-typed line is cleared instead of being run by the shell, and the follow-up resumes in a new window.
 
-Tasks follow the session transcript and finish when Claude goes idle or Codex records the turn as complete. The first time the background service controls Terminal, macOS asks on the Mac for permission (System Settings → Privacy & Security → Automation). Set `LAYA_HEADLESS_CLAUDE=1` or `LAYA_HEADLESS_CODEX=1` to go back to headless `claude -p` or `codex exec` runs.
+Tasks follow the session transcript and finish when Claude goes idle or Codex records the turn as complete. The first time the background service controls Terminal, macOS asks on the Mac for permission (System Settings → Privacy & Security → Automation). Set `SHED_HEADLESS_CLAUDE=1`, `SHED_HEADLESS_CODEX=1`, or `SHED_HEADLESS_ANTIGRAVITY=1` to run headless instead of opening Terminal windows.
 
 ## Factories
 
@@ -125,7 +125,7 @@ Anyone who can reach your agents can run code on your Mac, so Shed needs both yo
 - **Terminals only receive what they should.** Session controls accept only Stop, Mode, 1, 2, 3 and Enter, and only while the agent is running. Sign-in windows accept typing only while the login program runs. Messages are typed only while the agent is the window's foreground program.
 - **The page cannot be framed** (`X-Frame-Options: DENY`, `frame-ancestors 'none'`), scripts only load from Shed itself, and no referrer is sent.
 
-The master token in `.laya-token` only works for requests made directly on the Mac, never through the tunnel. For a permanent address and an extra login in front of Shed, use a named Cloudflare Tunnel with Cloudflare Access.
+The master token in `.shed-token` only works for requests made directly on the Mac, never through the tunnel. For a permanent address and an extra login in front of Shed, use a named Cloudflare Tunnel with Cloudflare Access.
 
 ## Notifications
 
@@ -210,4 +210,4 @@ What keeps it fast:
 - Large JSON answers are compressed on the Mac (a home connection's upload speed limits the tunnel), and polled lists answer "same" when nothing changed.
 - Git commands for a session run in parallel; a diff reuses the file list it was picked from.
 
-The integration test uses an isolated home directory and a fake Codex CLI. Unit tests cover Laya choice validation, model routing, live-process matching, and model-roster validation without loading the production model.
+The integration test uses an isolated home directory and a fake Codex CLI. Unit tests cover local session and model routing, live-process matching, and model-roster validation.

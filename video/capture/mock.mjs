@@ -1,23 +1,19 @@
-// Shared by the capture scripts: demo data instead of the real API, and no Laya anywhere on the page.
+// Shared by the capture scripts: demo data instead of the real API.
 import { demo } from './demo-data.mjs';
 
-// Laya stays out of this video: its name is hidden or reworded on every page as it renders.
-export const NO_LAYA = () => {
+export const DEMO_INIT = () => {
   try { localStorage.setItem('shed-notify-dismissed', '1'); } catch {}
   const clean = () => {
     if (!document.body) return;
-    document.querySelectorAll('.brand small, #router-status, .settings-card').forEach(el => { el.style.display = 'none'; });
-    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-    for (let node; (node = walker.nextNode());) if (/laya/i.test(node.nodeValue)) node.nodeValue = node.nodeValue.replace(/✦ Laya chooses/g, '✦ Auto').replace(/Laya chooses/g, 'Shed chooses').replace(/local Laya/g, 'Shed').replace(/Laya/g, 'Shed');
-    document.querySelectorAll('option').forEach(o => { if (/laya/i.test(o.textContent)) o.textContent = o.textContent.replace(/Laya chooses/g, 'Auto'); });
+    document.querySelectorAll('.brand small').forEach(el => { el.style.display = 'none'; });
   };
   let queued = false;
   const schedule = () => { if (queued || !document.body) return; queued = true; setTimeout(() => { queued = false; clean(); }, 0); };
-  new MutationObserver(schedule).observe(document, { childList:true, subtree:true, characterData:true });
+  new MutationObserver(schedule).observe(document, { childList:true, subtree:true });
   document.addEventListener('DOMContentLoaded', schedule);
 };
 export async function mock(page, state, landingPng) {
-  await page.addInitScript(NO_LAYA);
+  await page.addInitScript(DEMO_INIT);
   await page.route('**/api/**', async route => {
     const req = route.request();
     const url = new URL(req.url());

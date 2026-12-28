@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { serveHelper } from './agy.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const dataDir = process.env.LAYA_DATA_DIR || path.join(root, '.jev-data');
+const dataDir = process.env.SHED_DATA_DIR || process.env.JEV_DATA_DIR || path.join(root, '.jev-data');
 const found = spawnSync(process.platform === 'win32' ? 'where.exe' : 'which', ['agy'], { encoding:'utf8', timeout:4000 });
 const candidates = (found.stdout || '').split(/\r?\n/).map(x => x.trim()).filter(Boolean);
 const command = process.platform === 'win32'

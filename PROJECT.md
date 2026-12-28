@@ -5,7 +5,7 @@
 Shows and continues agent sessions on this Mac and on other devices of the tailnet, starts new ones, and runs "factories" (reusable teams of agents). Public repo: github.com/IAmUnbounded/shed. Website: shed-sigma.vercel.app.
 
 ## Stack & layout
-Plain Node (ES modules, no build step, no framework). Three dependencies.
+Plain Node (ES modules, no build step, no framework). Two dependencies (`qrcode`, `web-push`).
 - `server/index.js`: HTTP API, task planning and starting, factory runs
 - `server/factories.js`: factory blueprints, storage, prompts. `server/factory-remote.js`: factory agents on another device
 - `server/mesh.js`, `mesh-api.js`: devices over Tailscale (port 4380). `mesh-agent.js`: headless agent for Windows/Linux. `agy.js`, `agy-helper.js`: Antigravity there
@@ -17,7 +17,7 @@ Plain Node (ES modules, no build step, no framework). Three dependencies.
 ## How to run
 - `npm install`, `npm start` (port 4378), `npm test`
 - The live server is the launch agent `com.local.jev-task-plane`, which runs from `~/harness-router-web`. Restart: `launchctl kickstart -k gui/$(id -u)/com.local.jev-task-plane`. Terminal sessions keep going.
-- Try changes beside it with another `PORT`, plus `LAYA_DATA_DIR`, `SHED_FACTORIES_DIR`, `LAYA_TOKEN` and `SHED_MESH=0`.
+- Try changes beside it with another `PORT`, plus `SHED_DATA_DIR`, `SHED_FACTORIES_DIR`, `SHED_TOKEN` and `SHED_MESH=0`.
 
 ## Current state
 - Factories: Team tab with device, harness, model and skip permissions per agent; same controls in the Run dialog and on live agents.
@@ -28,6 +28,7 @@ Plain Node (ES modules, no build step, no framework). Three dependencies.
 - Session-to-session talk (`↔ Talk to a session`, `shed sessions`, `shed ask`) supports open Claude, Codex, and Antigravity (`agy`) CLI sessions.
 - Branch `shed/see-multiple-harness-router-folders-in` merged to `main`: security & bug audit complete across server, mesh, CLI, installers, frontend, phone layout, and service worker (all 164 tests passing incl. `test/security.test.js`; PII scrubbed).
 - Launch video (`ShedLaunch`, 16 features, ~65.4 s) merged to `main` under `video/`, rendered to `video/out/shed-launch-teaser/shed-launch.mp4` (ignored by git) and encoded for web at `site/shed-launch.mp4` + `site/launch-poster.jpg`; website (`site/index.html`, `site/build.mjs`) and `README.md` updated.
+- Routing is purely local and deterministic (`server/router.js`); master token file is `.shed-token` (env vars: `SHED_DATA_DIR`, `SHED_TOKEN`, `SHED_HEADLESS_*`).
 - Not tried yet: Gemini `--yolo` and OpenCode `--auto` from Shed (neither was signed in on 2026-12-26).
 
 ## Next steps

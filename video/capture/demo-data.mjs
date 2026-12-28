@@ -242,11 +242,11 @@ export const demo = {
     if (p === '/api/comparisons') return ok({ comparisons:state.comparisons, v:'demo' });
     if (p.startsWith('/api/comparisons/')) return ok({ comparison:state.comparisons.find(c => c.id === decodeURIComponent(p.split('/')[3])) || state.comparisons[0] });
     if (p === '/api/remote') return ok({ config:{ mode:'auto' }, status:{ mode:'tailscale', state:'connected', url:'https://mac.tail1.ts.net', permanent:true, detail:'' }, capabilities:{ cloudflared:true, tailscale:{ running:true, url:'https://mac.tail1.ts.net', installed:true } }, lanUrl:'', canChange:true });
-    if (p === '/api/me') return ok({ ok:true, local:false, device:'mac', lanEnabled:false, pendingDevices:[], phoneConnectedAt:state.ago(60 * 24 * 10), available:{ codex:true, claude:true, gemini:true, pi:true, opencode:true, antigravity:true }, laya:{ ready:true, state:'ready', model:'laya', error:'' }, hostname:'Mayas-MacBook-Pro', phoneUrl:'', remoteUrl:'https://mac.tail1.ts.net' });
+    if (p === '/api/me') return ok({ ok:true, local:false, device:'mac', lanEnabled:false, pendingDevices:[], phoneConnectedAt:state.ago(60 * 24 * 10), available:{ codex:true, claude:true, gemini:true, pi:true, opencode:true, antigravity:true }, hostname:'Mayas-MacBook-Pro', phoneUrl:'', remoteUrl:'https://mac.tail1.ts.net' });
     if (p === '/api/auth/status') return ok({ passwordConfigured:true, canSetup:false });
     if (p === '/api/harness-health') return ok({ harnesses:Object.fromEntries(['codex', 'claude', 'gemini', 'pi', 'opencode', 'antigravity'].map(h => [h, { installed:true, state:'ready', detail:'Ready', checkedAt:new Date().toISOString() }])) });
     if (p === '/api/models') return ok(models);
-    if (p === '/api/settings') return ok({ laya:{ ready:true, state:'ready', model:'laya', error:'' }, local:false });
+    if (p === '/api/settings') return ok({ local:false });
     if (p === '/api/connect') return ok({ url:'https://quiet-river-tunnel.trycloudflare.com', link:'https://quiet-river-tunnel.trycloudflare.com', secure:true, qr:'', phoneConnectedAt:state.ago(60 * 24 * 10) });
     if (p === '/api/devices') return ok({ devices:[{ id:'d1', name:'iPhone · Safari', status:'approved', createdAt:state.ago(14400), lastSeenAt:state.ago(0), lastIp:'—', local:false, current:true }, { id:'d2', name:'This Mac · Chrome', status:'approved', createdAt:state.ago(20000), lastSeenAt:state.ago(30), lastIp:'—', local:true, current:false }] });
     if (p === '/api/pro') return ok({ active:false, domain:'shed.link', canChange:false });

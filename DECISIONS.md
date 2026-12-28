@@ -1,3 +1,6 @@
+## 2026-12-28 — Deterministic local routing only (no local ONNX routing model)
+Why: eliminates the 1.7 GB ONNX model dependency, preload overhead, and extra UI/API surface; Shed uses deterministic local topic/project matching (`server/router.js`), configured default models, and explicit handoffs.  Instead of: running a local ONNX decision model.
+
 ## 2026-12-27 — An agent's question replaces the message box in the chat, and is read from its Terminal screen
 Why: a message can't be delivered while a question is open, and people should not need the Terminal tab. The screen is the one source all three harnesses share, and the answer has to be typed there anyway. An answer is typed only if the same question is still showing.  Instead of: buttons only in the Terminal tab, or reading each harness's transcript (used only for Codex questions that don't stop it).
 

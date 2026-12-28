@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const base = process.argv[2] || 'http://127.0.0.1:4378';
 const rounds = Number(process.argv[3] || 20);
-const token = process.env.LAYA_TOKEN || fs.readFileSync(path.join(root, '.laya-token'), 'utf8').trim();
+const token = process.env.SHED_TOKEN || fs.readFileSync(path.join(root, '.shed-token'), 'utf8').trim();
 const headers = { Authorization:`Bearer ${token}` };
 
 async function time(url, init = {}) {

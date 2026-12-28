@@ -89,7 +89,7 @@ const HookShed: React.FC = () => {
 };
 
 // ---------- 2. message from the phone ----------
-const LAYA = [['Claude Code · Opus', 0.84, true], ['Codex · gpt-6', 0.11, false], ['Gemini · 2.5 Pro', 0.05, false]] as const;
+const ROUTE_PICKS = [['Claude Code · Opus', 0.84, true], ['Codex · gpt-6', 0.11, false], ['Gemini · 2.5 Pro', 0.05, false]] as const;
 const Message: React.FC = () => {
   const f = useF();
   const msg = 'Fix the flaky login test';
@@ -111,8 +111,8 @@ const Message: React.FC = () => {
         {sent && (
           <Slide at={32} style={{marginTop: 50}}>
             <div style={{border: `2px solid ${C.line}`, borderRadius: 20, background: C.raised, padding: '26px 30px', display: 'grid', gap: 18}}>
-              <div style={{fontFamily: F.mono, fontSize: 24, color: C.mint}}>✦ Laya picks the agent · on your Mac</div>
-              {LAYA.map(([label, score, pick], i) => {
+              <div style={{fontFamily: F.mono, fontSize: 24, color: C.mint}}>✦ Shed matches the session · on your Mac</div>
+              {ROUTE_PICKS.map(([label, score, pick], i) => {
                 const w = ease(f, 34 + i * 2, 50 + i * 2, 0, score);
                 return (
                   <div key={label} style={{display: 'grid', gridTemplateColumns: '330px 1fr 80px', alignItems: 'center', gap: 18, fontFamily: F.mono, fontSize: 24, color: pick && f > 50 ? C.cream : C.muted}}>
@@ -407,7 +407,7 @@ const Outro: React.FC = () => {
           <Pop at={0} from={1.3}><ShedLogo size={250} frame={f} rowsShown={Math.floor(ease(f, 0, 18, 0, 15))} /></Pop>
           <Slide at={10}><div style={{fontFamily: F.display, fontWeight: 800, fontSize: 150, letterSpacing: '-0.04em', color: C.cream, lineHeight: 0.9}}>Shed</div></Slide>
           <Slide at={16}><div style={{fontFamily: F.display, fontWeight: 800, fontSize: 60, color: C.roof}}>Your desk, in your pocket.</div></Slide>
-          <Slide at={24}><Eyebrow>Open source · Runs on your Mac · Powered by Laya</Eyebrow></Slide>
+          <Slide at={24}><Eyebrow>Open source · Runs on your Mac</Eyebrow></Slide>
         </div>
       </AbsoluteFill>
     </Scene>

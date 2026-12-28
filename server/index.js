@@ -12,8 +12,7 @@ import { codexWorkState, terminalIsAsking, terminalState, parseTerminalScreen, c
 import { claudeLiveSessions, typeIntoTerminal, readTerminal, openTerminal, pidOnTty, agentInForeground, typeIntoTerminalAsync, readTerminalAsync, openTerminalAsync, stopAgent, closeTerminalTab, ttyOf, processStartMs, runInTab, canSkipPermissions, cliPermissionMode } from './terminal.js';
 import { autoClosePrefs, idleSessions } from './idle.js';
 import { exchangeStore, exchangeSummary, refusal, depthFor, messagePrompt, introductionPrompt, describe } from './exchanges.js';
-import { rankSessions, autoRoutePrefs, routableHarnesses } from './router.js';
-import { decideRoute, decideFollowup, decideModel, probeLaya, getLaya, layaStatus } from './laya.js';
+import { rankSessions, autoRoutePrefs, routableHarnesses, decideRoute, decideFollowup, decideModel } from './router.js';
 import { harnesses, cliCommand, cliProcessNames, modelConfig, validateModelConfig, offeredModels } from './models.js';
 import { harnessHealth, refreshHarnessHealth } from './health.js';
 import { initPush, pushPublicKey, subscribe, unsubscribe, notify, isSubscribed, pushCount } from './notify.js';
@@ -41,10 +40,10 @@ import { factoryStore, factorySummary, runSummary, findFactoryAgent, applyAgentS
 process.on('unhandledRejection', err => console.error('Unhandled rejection:', err));
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const publicDir = path.join(root, 'public');
-const dataDir = process.env.LAYA_DATA_DIR || process.env.JEV_DATA_DIR || path.join(root, '.jev-data');
+const dataDir = process.env.SHED_DATA_DIR || process.env.JEV_DATA_DIR || path.join(root, '.jev-data');
 const taskFile = path.join(dataDir, 'tasks.json');
 const settingsFile = path.join(dataDir, 'settings.json');
-const tokenFile = path.join(root, '.laya-token');
+const tokenFile = path.join(root, '.shed-token');
 const legacyTokenFile = path.join(root, '.jev-token');
 const port = Number(process.env.PORT || 4378);
 // Only the Mac itself (and the https tunnel, which connects locally) can reach Shed unless Wi-Fi access is turned on.
@@ -53,7 +52,7 @@ const lanEnabled = process.env.SHED_LAN === '1';
 const host = process.env.HOST || (lanEnabled ? '0.0.0.0' : '127.0.0.1');
 fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
 fs.chmodSync(dataDir, 0o700);
-const token = process.env.LAYA_TOKEN || process.env.JEV_TOKEN || getToken();
+const token = process.env.SHED_TOKEN || process.env.JEV_TOKEN || getToken();
 const available = Object.fromEntries(harnesses.map(name => [name, commandExists(cliCommand(name))]));
 const active = new Map();
 let cached = { at: 0, sessions: [] };
@@ -596,14 +595,14 @@ async function routeInput(input, preview = false) {
   if (!requestedCwd && !input.sessionId && input.newSession) requestedCwd = autoWorkspace(input.prompt, preview);
   const candidates = input.newSession ? [] : all.filter(s => s.liveState !== 'working' && !s.hidden && (!requestedCwd || s.cwd === requestedCwd) && (s.harness !== 'gemini' || Boolean(s.cwd)) && (chosen ? s.harness === input.harness : pickable.includes(s.harness)));
   const fallback = chosen ? input.harness : pickable[0];
-  if (!fallback && !input.sessionId) throw new Error(healthyHarnesses.length ? 'Every ready harness is switched off for Laya. Pick one, or turn one back on in Settings.' : 'No coding harness is ready. Check the harness status in the sidebar.');
+  if (!fallback && !input.sessionId) throw new Error(healthyHarnesses.length ? 'Every ready harness is switched off for Auto routing. Pick one, or turn one back on in Settings.' : 'No coding harness is ready. Check the harness status in the sidebar.');
   // The task planner checks follow-up health and permits only explicit handoffs.
   if (input.sessionId && preview) {
     const selected = all.find(s => s.id === input.sessionId);
     if (selected && !healthyHarnesses.includes(selected.harness)) throw new Error(health[selected.harness]?.detail || `${selected.harness} is not ready.`);
   }
   const route = await decideRoute(input.prompt, input.sessionId ? all : candidates, input.harness || 'auto', input.sessionId || null, { preview, availableHarnesses:pickable });
-  if (!route.session && route.source !== 'laya') route.harness = fallback;
+  if (!route.session && !pickable.includes(route.harness)) route.harness = fallback;
   return { route, cwd: requestedCwd, healthyHarnesses, health };
 }
 // The version of the web app being served (a hash of public/). Every response carries it, so an open page, such as
@@ -746,7 +745,7 @@ function deviceFor(req) {
 }
 function isAuthorized(req) {
   // The master token (and the old shared cookie that carried it) only works typed on this Mac, never through the tunnel.
-  const legacy = cookies(req).laya_auth || cookies(req).jev_auth || (req.headers.authorization || '').replace(/^Bearer /i, '');
+  const legacy = cookies(req).jev_auth || (req.headers.authorization || '').replace(/^Bearer /i, '');
   if (legacy && isDirectLocal(req) && safeEqual(legacy, token)) return true;
   const device = deviceFor(req);
   if (!device || device.status !== 'approved') return false;
@@ -1383,7 +1382,7 @@ async function drainQueue(targetSessionId = '') {
     if (drainingSessions.has(sid)) continue;
     const session = list.find(s => s.id === sid);
     if (!session) continue;
-    const busyProcess = [...active.values()].some(child => child.layaSessionId === sid);
+    const busyProcess = [...active.values()].some(child => child.shedSessionId === sid);
     const busyTask = tasks.some(t => t.sessionId === sid && ['running', 'queued', 'cancelling'].includes(t.status));
     if (busyProcess || busyTask || session.liveState === 'working' || session.liveState === 'asking') continue;
     const next = queue.takeNext(sid);
@@ -1401,7 +1400,7 @@ async function drainQueue(targetSessionId = '') {
         if (cp) checkpoints.add(cp);
       }
       const task = startTask({ ...planned, mode:next.mode }, route, model, cwd);
-      if (active.has(task.id)) active.get(task.id).layaSessionId = sid;
+      if (active.has(task.id)) active.get(task.id).shedSessionId = sid;
       broadcast('queue', { sessionId:sid });
       broadcast('sessions', {});
     } catch (error) {
@@ -1764,7 +1763,7 @@ function startTask(input, route, modelDecision, requestedCwd = '') {
     queueCodexTask(task, route.session);
     return task;
   }
-  if ((harness === 'claude' && process.env.LAYA_HEADLESS_CLAUDE !== '1') || (harness === 'codex' && process.env.LAYA_HEADLESS_CODEX !== '1') || (harness === 'antigravity' && process.env.LAYA_HEADLESS_ANTIGRAVITY !== '1')) {
+  if ((harness === 'claude' && process.env.SHED_HEADLESS_CLAUDE !== '1') || (harness === 'codex' && process.env.SHED_HEADLESS_CODEX !== '1') || (harness === 'antigravity' && process.env.SHED_HEADLESS_ANTIGRAVITY !== '1')) {
     startTerminalTask(task, route, modelDecision, cwd, agentPrompt, skip);
     return task;
   }
@@ -1909,7 +1908,7 @@ async function createTask(input) {
     }
     return { status:409, value:{ error: 'This desktop session is still working. Wait for it to finish before sending a follow-up.' } };
   }
-  if (route.session && [...active.values()].some(child => child.layaSessionId === route.session.id)) {
+  if (route.session && [...active.values()].some(child => child.shedSessionId === route.session.id)) {
     if (input.queueIfBusy) {
       const item = queue.enqueue({ sessionId:route.session.id, prompt:input.prompt, mode:input.mode, model:input.model, followup:input.followup, attachments:attachmentIds, ...(input.skipPermissions !== undefined ? { skipPermissions:Boolean(input.skipPermissions) } : {}) });
       broadcast('queue', { sessionId:route.session.id });
@@ -1926,12 +1925,12 @@ async function createTask(input) {
   const task = startTask(input, route, model, cwd);
   if (preCheckpoint) { preCheckpoint.taskId = task.id; checkpoints.add(preCheckpoint); task.preCheckpointId = preCheckpoint.id; saveTasks(); }
   if (ownBranch) { Object.assign(task, { branch:ownBranch.branch, project:ownBranch.project }); saveTasks(); }
-  if (route.session && active.has(task.id)) active.get(task.id).layaSessionId = route.session.id;
+  if (route.session && active.has(task.id)) active.get(task.id).shedSessionId = route.session.id;
   return { status:201, value:{ task } };
 }
 function meInfo(req) {
   const status = remoteStatus();
-  return { ok:true, local:isLocalRequest(req), lanEnabled, pendingDevices:isLocalRequest(req) ? devices().filter(d => d.status === 'pending' && Date.now() - Date.parse(d.createdAt) < 86400000).map(d => publicDevice(d)) : [], phoneConnectedAt:settings.phoneConnectedAt || null, available, laya:layaStatus(), hostname:os.hostname(), phoneUrl:lanEnabled ? `http://${lanAddress()}:${port}` : '', remoteUrl:status.url, remote:status, defaultSkip:defaultSkipPrefs(settings.defaultSkip) };
+  return { ok:true, local:isLocalRequest(req), lanEnabled, pendingDevices:isLocalRequest(req) ? devices().filter(d => d.status === 'pending' && Date.now() - Date.parse(d.createdAt) < 86400000).map(d => publicDevice(d)) : [], phoneConnectedAt:settings.phoneConnectedAt || null, available, hostname:os.hostname(), phoneUrl:lanEnabled ? `http://${lanAddress()}:${port}` : '', remoteUrl:status.url, remote:status, defaultSkip:defaultSkipPrefs(settings.defaultSkip) };
 }
 // Static files are kept in memory with an ETag and ready-compressed copies (rebuilt when a file changes on disk), so a
 // phone that already has the app gets a 304 with no body, and one that doesn't gets a small download.
@@ -2247,8 +2246,7 @@ const server = http.createServer(async (req, res) => {
       });
     }
     if (pathname === '/api/harness-health' && req.method === 'GET') return send(res, 200, { harnesses:await checkHealth(new URL(req.url, 'http://x').searchParams.get('force') === '1') });
-    if (pathname === '/api/settings' && req.method === 'GET') return send(res, 200, { laya:layaStatus(), local:true });
-    if (pathname === '/api/laya/test' && req.method === 'POST') return send(res, 200, await probeLaya());
+    if (pathname === '/api/settings' && req.method === 'GET') return send(res, 200, { local:true });
     if (pathname === '/api/models' && req.method === 'GET') return send(res, 200, { configs:Object.fromEntries(harnesses.map(harness => [harness, modelConfig(harness, settings.modelRouting)])) });
     if (pathname === '/api/models' && req.method === 'POST') {
       const input = await body(req);
@@ -2261,7 +2259,7 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/api/logout' && req.method === 'POST') {
       const current = deviceFor(req);
       if (current) { settings = { ...settings, devices:devices().filter(d => d.id !== current.id) }; saveSettings(); }
-      return send(res, 200, { ok:true }, { 'Set-Cookie':[sessionCookie(req, '', 0), 'laya_auth=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0', 'jev_auth=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0'] });
+      return send(res, 200, { ok:true }, { 'Set-Cookie':[sessionCookie(req, '', 0), 'jev_auth=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0'] });
     }
     if (pathname === '/api/devices' && req.method === 'GET') {
       const current = deviceFor(req);
@@ -2865,7 +2863,7 @@ const server = http.createServer(async (req, res) => {
           if (cp) checkpoints.add(cp);
         }
         const task = startTask({ ...planned, mode }, route, model, cwd);
-        if (active.has(task.id)) active.get(task.id).layaSessionId = sid;
+        if (active.has(task.id)) active.get(task.id).shedSessionId = sid;
         return send(res, 201, { task:publicTask(task) });
       }
       return send(res, 405, { error:'Not allowed.' });
@@ -3108,7 +3106,6 @@ server.listen(port, host, () => {
   else console.log('Wi-Fi access is off: phones connect through the secure link. Set SHED_LAN=1 to allow plain http on this network.');
   console.log('Sign in with the password set from the Mac browser.\n');
   console.log(`Harnesses: ${Object.entries(available).map(([name, yes]) => `${name} ${yes ? 'ready' : 'view only'}`).join(' · ')}`);
-  if (process.env.LAYA_PRELOAD !== '0') getLaya().then(() => console.log('\nLaya local decision model is ready.')).catch(error => console.error(`\nLaya preload failed: ${error.message}`));
   checkHealth().catch(error => console.error(`Harness health check failed: ${error.message}`));
   // Warm-up, so no phone request pays a first-time cost: the app's files compressed, the Terminal helper running,
   // and the git root of every open session's folder known.

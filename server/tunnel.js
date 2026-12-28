@@ -13,7 +13,7 @@ import { remoteStore, probeTailscale, findCloudflared, findTailscale, effectiveM
 //   - off:        local Mac only
 // Watches .jev-data/remote.json so switching modes or clicking Reconnect takes effect immediately.
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const dataDir = process.env.LAYA_DATA_DIR || process.env.JEV_DATA_DIR || path.join(root, '.jev-data');
+const dataDir = process.env.SHED_DATA_DIR || process.env.JEV_DATA_DIR || path.join(root, '.jev-data');
 const port = Number(process.env.PORT || 4378);
 fs.mkdirSync(dataDir, { recursive:true, mode:0o700 });
 
