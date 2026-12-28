@@ -572,6 +572,21 @@ img.brand-mark { background: none; image-rendering: pixelated; }
 .file-preview { grid-column: 1 / -1; }
 .file-preview video, .file-preview img { display: block; width: 100%; max-height: 60vh; border-radius: 10px; background: #000; object-fit: contain; }
 .file-preview audio { width: 100%; }
+.file-preview-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 6px 0 2px; }
+.file-text-preview { margin: 6px 0 0; padding: 12px; max-height: 46vh; overflow: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); font: 12px/1.5 var(--mono); white-space: pre-wrap; word-break: break-word; }
+.fac-file-preview { margin: 8px 0 12px; }
+.fac-file-preview video, .fac-file-preview img { display: block; width: 100%; max-height: 50vh; border-radius: 10px; background: #000; object-fit: contain; }
+.fac-file-preview audio { width: 100%; }
+.file-viewer { position: fixed; inset: 0; z-index: 120; display: flex; flex-direction: column; background: var(--bg); }
+.file-viewer.hidden { display: none; }
+.file-viewer-head { flex: none; display: flex; align-items: center; gap: 10px; padding: max(10px, env(safe-area-inset-top)) 14px 10px; border-bottom: 1px solid var(--line); background: var(--surface); }
+.file-viewer-back { flex: none; min-height: 40px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--ink); font: 600 14px var(--sans); cursor: pointer; }
+.file-viewer-title { flex: 1; min-width: 0; font: 600 14px var(--sans); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.file-viewer-body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: auto; }
+.file-viewer-frame { flex: 1; width: 100%; height: 100%; border: 0; background: #fff; }
+.file-viewer-sheet { margin: auto; width: min(440px, calc(100vw - 32px)); padding: 24px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); display: grid; gap: 14px; text-align: center; }
+.file-viewer-sheet p { margin: 0; color: var(--muted); font-size: 14px; line-height: 1.5; }
+.file-viewer-sheet-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; }
 .file-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .file-chip { display: inline-flex; align-items: center; gap: 7px; max-width: 100%; padding: 7px 11px; border: 1px solid #e3d3c6; border-radius: 999px; background: var(--surface); color: var(--ink); text-decoration: none; font: 500 13px var(--sans); }
 .file-chip span { color: var(--accent); }

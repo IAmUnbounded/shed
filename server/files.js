@@ -49,18 +49,31 @@ export function resolveInside(root, requested) {
   return real;
 }
 
+// RFC 5987 Content-Disposition header so filenames with spaces or unicode save cleanly without breaking headers.
+export function contentDisposition(disposition, rawName) {
+  const base = path.basename(String(rawName || 'download'));
+  const ascii = base.replace(/[^\w.\- ]/g, '_') || 'download';
+  const utf8 = encodeURIComponent(base).replace(/['()*]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+  return `${disposition}; filename="${ascii}"; filename*=UTF-8''${utf8}`;
+}
+
 // Streams a file with byte-range support, so phones can seek in videos.
+// Explicit downloads always use application/octet-stream + attachment so mobile Safari and PWAs never hijack the tab into a viewer with no Back button.
 export function sendFile(req, res, file, download) {
   const stat = fs.statSync(file);
   const type = TYPES[path.extname(file).toLowerCase()] || 'application/octet-stream';
-  const name = path.basename(file).replace(/[^\w.\- ]/g, '_');
   const headers = {
-    'Content-Type':type, 'Accept-Ranges':'bytes', 'Cache-Control':'private, no-store', 'X-Content-Type-Options':'nosniff',
-    'Content-Disposition':`${download ? 'attachment' : 'inline'}; filename="${name}"`,
-    // An SVG is shown as an image, never run as a page.
-    ...(type === 'image/svg+xml' ? { 'Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; sandbox" } : {}),
+    'Content-Type':download ? 'application/octet-stream' : type,
+    'Accept-Ranges':'bytes',
+    'Cache-Control':'private, no-store',
+    'X-Content-Type-Options':'nosniff',
+    'X-Frame-Options':download ? 'DENY' : 'SAMEORIGIN',
+    'Content-Disposition':contentDisposition(download ? 'attachment' : 'inline', path.basename(file)),
+    // Inline previews may only be framed by Shed's own in-app viewer; SVGs stay sandboxed.
+    ...(download ? {} : { 'Content-Security-Policy':type === 'image/svg+xml' ? "default-src 'none'; style-src 'unsafe-inline'; sandbox; frame-ancestors 'self'" : "frame-ancestors 'self'" }),
   };
   const pipeStream = opts => {
+    if (req.method === 'HEAD') return res.end();
     const stream = fs.createReadStream(file, opts);
     stream.on('error', () => { if (!res.headersSent) res.writeHead(404); res.destroy(); });
     res.on('close', () => stream.destroy());

@@ -24,7 +24,7 @@ let loadedVersion = document.querySelector('meta[name="shed-version"]')?.content
 // The app's files are kept on the phone by the service worker (sw.js) so it opens without waiting for the tunnel.
 // When the Mac runs a newer Shed, every file is fetched fresh first, all of them, then stored together, then the page
 // reloads, so a reload never mixes old and new files.
-const SHELL_CACHE = 'shed-shell-v11', SHELL_FILES = ['/', '/app.js', '/markdown.js', '/voice.js', '/devices.js', '/factories.js', '/ask.js', '/styles.css', '/theme.css', '/logo.svg', '/manifest.webmanifest'];
+const SHELL_CACHE = 'shed-shell-v12', SHELL_FILES = ['/', '/app.js', '/markdown.js', '/voice.js', '/devices.js', '/factories.js', '/ask.js', '/styles.css', '/theme.css', '/logo.svg', '/manifest.webmanifest'];
 async function reloadFresh() {
   try {
     if (window.caches) {
@@ -1131,12 +1131,131 @@ async function fetchFiles(base) {
   return state.files;
 }
 const fileUrl = (base, file, download) => `${base}/file?path=${encodeURIComponent(file)}${download ? '&download=1' : ''}`;
+const fileBaseName = filePath => String(filePath || 'download').split('/').pop() || 'download';
+const isStandaloneIOS = () => (
+  Boolean(window.navigator.standalone)
+  || (Boolean(window.matchMedia?.('(display-mode: standalone)').matches) && /iPhone|iPad|iPod/i.test(navigator.userAgent))
+);
+const SHARE_MIME = {
+  mp4:'video/mp4', mov:'video/quicktime', webm:'video/webm', m4v:'video/mp4', gif:'image/gif',
+  png:'image/png', jpg:'image/jpeg', jpeg:'image/jpeg', webp:'image/webp', svg:'image/svg+xml',
+  mp3:'audio/mpeg', wav:'audio/wav', m4a:'audio/mp4', pdf:'application/pdf', zip:'application/zip',
+  csv:'text/csv', srt:'text/plain', txt:'text/plain', md:'text/markdown', json:'application/json',
+};
+const mimeFromName = name => SHARE_MIME[(String(name).split('.').pop() || '').toLowerCase()] || 'application/octet-stream';
+let viewerPendingFile = null;
+function closeFileViewer() {
+  const modal = $('#file-viewer');
+  if (!modal) return;
+  modal.classList.add('hidden');
+  $('#file-viewer-body').innerHTML = '';
+  viewerPendingFile = null;
+}
+function openFileViewer({ title, previewUrl, downloadUrl, size = 0 }) {
+  const modal = $('#file-viewer'), bodyEl = $('#file-viewer-body'), dlEl = $('#file-viewer-download');
+  if (!modal || !bodyEl) return;
+  viewerPendingFile = null;
+  $('#file-viewer-title').textContent = title || 'File';
+  if (dlEl) {
+    dlEl.href = downloadUrl || previewUrl;
+    dlEl.setAttribute('download', title || 'download');
+    dlEl.dataset.filename = title || 'download';
+    dlEl.dataset.size = String(size || 0);
+    dlEl.classList.toggle('hidden', !downloadUrl);
+  }
+  bodyEl.innerHTML = `<iframe class="file-viewer-frame" src="${escapeHtml(previewUrl)}" title="${escapeHtml(title || 'File preview')}"></iframe>`;
+  modal.classList.remove('hidden');
+}
+function openStandaloneSaveSheet({ filename, fileObj = null, ticketUrl = '' }) {
+  const modal = $('#file-viewer'), bodyEl = $('#file-viewer-body'), dlEl = $('#file-viewer-download');
+  if (!modal || !bodyEl) return;
+  viewerPendingFile = fileObj;
+  $('#file-viewer-title').textContent = filename || 'Download';
+  dlEl?.classList.add('hidden');
+  bodyEl.innerHTML = `<div class="file-viewer-sheet">
+    <strong>${escapeHtml(filename || 'File ready')}</strong>
+    <p>${fileObj ? 'Tap below to save to Files, Photos, or share — then tap ← Back to stay in Shed.' : 'Tap below to open Safari’s download sheet. Tap Done at the top-left when finished to return to Shed.'}</p>
+    <div class="file-viewer-sheet-actions">
+      ${fileObj ? '<button class="send-button" type="button" id="file-viewer-share">Save / Share</button>' : ''}
+      ${ticketUrl ? `<a class="${fileObj ? 'pill' : 'send-button'}" href="${escapeHtml(ticketUrl)}" target="_blank" rel="noopener">Download in Safari</a>` : ''}
+      <button class="pill" type="button" data-close-file-viewer>← Back to Shed</button>
+    </div>
+  </div>`;
+  modal.classList.remove('hidden');
+}
+async function standaloneDownload(url, filename, size = 0) {
+  const name = filename || 'download';
+  const canShareFiles = typeof navigator.share === 'function' && typeof File === 'function';
+  const SMALL_LIMIT = 50 * 1024 * 1024;
+  showFeedback(`Preparing ${name}…`);
+  if (canShareFiles && (!size || size <= SMALL_LIMIT)) {
+    try {
+      const res = await fetch(url, { credentials:'same-origin' });
+      if (!res.ok) throw new Error('Could not download that file.');
+      const blob = await res.blob();
+      const fileObj = new File([blob], name, { type: mimeFromName(name) });
+      if (!navigator.canShare || navigator.canShare({ files:[fileObj] })) {
+        try {
+          await navigator.share({ files:[fileObj], title:name });
+          return;
+        } catch (err) {
+          if (err?.name === 'AbortError') return;
+          // User gesture expired during fetch or share needs a fresh tap: show in-app save sheet with ← Back.
+          let ticketUrl = '';
+          try { ({ url:ticketUrl } = await api('/api/download-ticket', { method:'POST', body:JSON.stringify({ url }) })); } catch {}
+          openStandaloneSaveSheet({ filename:name, fileObj, ticketUrl });
+          return;
+        }
+      }
+    } catch (err) {
+      if (err?.name === 'AbortError') return;
+    }
+  }
+  try {
+    const { url:ticketUrl } = await api('/api/download-ticket', { method:'POST', body:JSON.stringify({ url }) });
+    openStandaloneSaveSheet({ filename:name, ticketUrl });
+  } catch (err) {
+    showFeedback(err?.message || 'Could not prepare download.');
+  }
+}
+$('#file-viewer-back')?.addEventListener('click', closeFileViewer);
+$('#file-viewer')?.addEventListener('click', async e => {
+  if (e.target.closest('[data-close-file-viewer]')) return closeFileViewer();
+  if (e.target.closest('#file-viewer-share') && viewerPendingFile) {
+    try { await navigator.share({ files:[viewerPendingFile], title:viewerPendingFile.name }); }
+    catch (err) { if (err?.name !== 'AbortError') showFeedback('Could not open the Share sheet.'); }
+  }
+});
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && !$('#file-viewer')?.classList.contains('hidden')) closeFileViewer();
+});
+document.addEventListener('click', e => {
+  const viewerBtn = e.target.closest('[data-open-file-viewer]');
+  if (viewerBtn) {
+    e.preventDefault();
+    openFileViewer({
+      title: viewerBtn.dataset.filename || 'File',
+      previewUrl: viewerBtn.dataset.openFileViewer,
+      downloadUrl: viewerBtn.dataset.downloadUrl || '',
+      size: Number(viewerBtn.dataset.size) || 0,
+    });
+    return;
+  }
+  const link = e.target.closest('a[data-download]');
+  if (!link) return;
+  if (isStandaloneIOS()) {
+    e.preventDefault();
+    const rawHref = link.getAttribute('href') || '';
+    const relUrl = rawHref.startsWith('/') ? rawHref : new URL(link.href).pathname + new URL(link.href).search;
+    standaloneDownload(relUrl, link.dataset.filename || link.getAttribute('download') || 'download', Number(link.dataset.size) || 0);
+  }
+});
 function fileChips(text) {
   const { key, list } = state.files || {};
   if (!key || !list?.length || !text) return '';
   const mentioned = new Set((String(text).match(/[\w.~\-/]+\.(?:mp4|mov|webm|m4v|gif|png|jpe?g|webp|svg|mp3|wav|m4a|pdf|zip|csv|srt|pptx|docx|xlsx)\b/gi) || []).map(m => m.split('/').pop().toLowerCase()));
   const hits = list.filter(f => mentioned.has(f.path.split('/').pop().toLowerCase())).slice(0, 6);
-  return hits.length ? `<div class="file-chips">${hits.map(f => `<a class="file-chip" href="${fileUrl(key, f.path, true)}" download title="Download ${escapeHtml(f.path)}"><span>${fileIcon(f.kind)}</span>${escapeHtml(f.path.split('/').pop())}<small>${fileSize(f.size)}</small></a>`).join('')}</div>` : '';
+  return hits.length ? `<div class="file-chips">${hits.map(f => { const name = fileBaseName(f.path); return `<a class="file-chip" href="${fileUrl(key, f.path, true)}" download="${escapeHtml(name)}" data-download data-filename="${escapeHtml(name)}" data-size="${f.size}" title="Download ${escapeHtml(f.path)}"><span>${fileIcon(f.kind)}</span>${escapeHtml(name)}<small>${fileSize(f.size)}</small></a>`; }).join('')}</div>` : '';
 }
 const FILES_SHOWN = 60;
 async function loadFiles() {
@@ -1156,21 +1275,41 @@ function renderFileRows() {
   const { key:base, list } = state.files, { all, query } = state.filesView, q = query.trim().toLowerCase();
   const matches = list.map((f, i) => [f, i]).filter(([f]) => !q || f.path.toLowerCase().includes(q));
   const shown = all || q ? matches : matches.slice(0, FILES_SHOWN);
-  $('#files-list').innerHTML = (shown.length ? shown.map(([f, i]) => `<div class="file-row" data-file-index="${i}"><button class="file-main" type="button" data-preview="${i}"><span class="file-icon ${escapeHtml(f.kind)}">${fileIcon(f.kind)}</span><span class="file-name"><b>${escapeHtml(f.path.split('/').pop())}</b><small>${escapeHtml(f.path.includes('/') ? f.path.slice(0, f.path.lastIndexOf('/')) + ' · ' : '')}${fileSize(f.size)} · ${relative(f.modifiedAt)}</small></span></button><a class="file-download" href="${fileUrl(base, f.path, true)}" download aria-label="Download ${escapeHtml(f.path)}">Download</a><div class="file-preview hidden"></div></div>`).join('') : '<div class="files-empty">No file matches that.</div>')
+  $('#files-list').innerHTML = (shown.length ? shown.map(([f, i]) => { const name = fileBaseName(f.path); return `<div class="file-row" data-file-index="${i}"><button class="file-main" type="button" data-preview="${i}"><span class="file-icon ${escapeHtml(f.kind)}">${fileIcon(f.kind)}</span><span class="file-name"><b>${escapeHtml(name)}</b><small>${escapeHtml(f.path.includes('/') ? f.path.slice(0, f.path.lastIndexOf('/')) + ' · ' : '')}${fileSize(f.size)} · ${relative(f.modifiedAt)}</small></span></button><a class="file-download" href="${fileUrl(base, f.path, true)}" download="${escapeHtml(name)}" data-download data-filename="${escapeHtml(name)}" data-size="${f.size}" aria-label="Download ${escapeHtml(f.path)}">Download</a><div class="file-preview hidden"></div></div>`; }).join('') : '<div class="files-empty">No file matches that.</div>')
     + (shown.length < matches.length ? `<button class="pill files-more" type="button" id="files-show-all">Show all ${matches.length} files</button>` : '');
 }
 $('#drawer-files').addEventListener('input', e => { if (e.target.id === 'files-filter') { state.filesView.query = e.target.value; renderFileRows(); } });
-$('#drawer-files').addEventListener('click', e => {
+$('#drawer-files').addEventListener('click', async e => {
   if (e.target.closest('#files-show-all')) { state.filesView.all = true; return renderFileRows(); }
   const button = e.target.closest('[data-preview]');
   if (!button) return;
   const f = state.files.list[Number(button.dataset.preview)], row = button.closest('.file-row'), preview = row.querySelector('.file-preview');
   if (!preview.classList.contains('hidden')) { preview.classList.add('hidden'); preview.innerHTML = ''; return; }
-  const src = fileUrl(state.files.key, f.path, false);
-  preview.innerHTML = f.kind === 'video' ? `<video src="${src}" controls playsinline preload="metadata"></video>`
-    : f.kind === 'image' ? `<img src="${src}" alt="${escapeHtml(f.path)}">`
-    : f.kind === 'audio' ? `<audio src="${src}" controls></audio>`
-    : `<a class="text-action" href="${src}" target="_blank" rel="noopener">Open ${escapeHtml(f.path.split('/').pop())} ↗</a>`;
+  const src = fileUrl(state.files.key, f.path, false), dlSrc = fileUrl(state.files.key, f.path, true), name = fileBaseName(f.path);
+  const isPdf = /\.pdf$/i.test(f.path);
+  if (f.kind === 'video') {
+    preview.innerHTML = `<video src="${src}" controls playsinline preload="metadata"></video>`;
+  } else if (f.kind === 'image') {
+    preview.innerHTML = `<img src="${src}" alt="${escapeHtml(f.path)}">`;
+  } else if (f.kind === 'audio') {
+    preview.innerHTML = `<audio src="${src}" controls></audio>`;
+  } else if (f.kind === 'text') {
+    preview.innerHTML = '<div class="files-empty">Loading preview…</div>';
+    preview.classList.remove('hidden');
+    try {
+      const res = await fetch(src, { credentials:'same-origin', headers:{ Range:'bytes=0-131071' } });
+      const text = res.ok ? await res.text() : '';
+      const truncated = f.size > 131072 ? `<div class="files-head">Showing first 128 KB — tap Download for the full file.</div>` : '';
+      preview.innerHTML = `${truncated}<pre class="file-text-preview">${escapeHtml(text)}</pre>`;
+    } catch {
+      preview.innerHTML = `<div class="file-preview-actions"><a class="text-action" href="${dlSrc}" download="${escapeHtml(name)}" data-download data-filename="${escapeHtml(name)}" data-size="${f.size}">Download ${escapeHtml(name)}</a></div>`;
+    }
+    return;
+  } else if (isPdf) {
+    preview.innerHTML = `<div class="file-preview-actions"><button class="pill" type="button" data-open-file-viewer="${escapeHtml(src)}" data-download-url="${escapeHtml(dlSrc)}" data-filename="${escapeHtml(name)}" data-size="${f.size}">Preview PDF</button><a class="text-action" href="${dlSrc}" download="${escapeHtml(name)}" data-download data-filename="${escapeHtml(name)}" data-size="${f.size}">Download ${escapeHtml(name)}</a></div>`;
+  } else {
+    preview.innerHTML = `<div class="file-preview-actions"><a class="text-action" href="${dlSrc}" download="${escapeHtml(name)}" data-download data-filename="${escapeHtml(name)}" data-size="${f.size}">Download ${escapeHtml(name)}</a></div>`;
+  }
   preview.classList.remove('hidden');
 });
 // Changes: what the session's agent changed in its project, as git sees it. Supports Uncommitted vs Whole branch diffs,

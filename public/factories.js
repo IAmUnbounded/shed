@@ -911,14 +911,25 @@ function renderStoragePanelHtml({ factoryId, runId, dir, files, openFile, contex
             ? `<textarea id="fac-file-content-${context}" class="fac-file-textarea" rows="10" placeholder="Write markdown, specs, or shared notes…">${esc(openFile.content || '')}</textarea>
                <div class="fac-file-ed-actions">
                  <button class="send-button" type="button" data-act="storage-save-file" data-ctx="${context}">Save to storage</button>
-                 ${!openFile.isNew ? `<a class="pill" href="/api/factories/${enc(factoryId)}/storage/file?path=${enc(openFile.path)}${runId ? `&runId=${enc(runId)}` : ''}&download=1" target="_blank" rel="noopener">Download</a>` : ''}
+                 ${!openFile.isNew ? `<a class="pill" href="/api/factories/${enc(factoryId)}/storage/file?path=${enc(openFile.path)}${runId ? `&runId=${enc(runId)}` : ''}&download=1" download="${esc(openFile.path.split('/').pop())}" data-download data-filename="${esc(openFile.path.split('/').pop())}" data-size="${Number(openFile.size) || 0}">Download</a>` : ''}
                  ${!openFile.isNew ? `<button class="pill danger" type="button" data-act="storage-del-file" data-ctx="${context}" data-path="${esc(openFile.path)}">Delete</button>` : ''}
                </div>`
-            : `<p class="settings-note">Binary file (${fmtSize(openFile.size)}). Download or open in a new tab.</p>
-               <div class="fac-file-ed-actions">
-                 <a class="send-button" href="/api/factories/${enc(factoryId)}/storage/file?path=${enc(openFile.path)}${runId ? `&runId=${enc(runId)}` : ''}&download=1" target="_blank" rel="noopener">Download ↗</a>
-                 <button class="pill danger" type="button" data-act="storage-del-file" data-ctx="${context}" data-path="${esc(openFile.path)}">Delete</button>
-               </div>`}
+            : `${(() => {
+                 const fname = openFile.path.split('/').pop();
+                 const rawUrl = `/api/factories/${enc(factoryId)}/storage/file?path=${enc(openFile.path)}${runId ? `&runId=${enc(runId)}` : ''}&raw=1`;
+                 const dlUrl = `/api/factories/${enc(factoryId)}/storage/file?path=${enc(openFile.path)}${runId ? `&runId=${enc(runId)}` : ''}&download=1`;
+                 const mime = String(openFile.mime || '');
+                 const preview = mime.startsWith('image/') ? `<div class="fac-file-preview"><img src="${rawUrl}" alt="${esc(fname)}"></div>`
+                   : mime.startsWith('video/') ? `<div class="fac-file-preview"><video src="${rawUrl}" controls playsinline preload="metadata"></video></div>`
+                   : mime.startsWith('audio/') ? `<div class="fac-file-preview"><audio src="${rawUrl}" controls></audio></div>`
+                   : '';
+                 return `${preview}<p class="settings-note">Binary file (${fmtSize(openFile.size)}).</p>
+                   <div class="fac-file-ed-actions">
+                     ${mime === 'application/pdf' ? `<button class="pill" type="button" data-open-file-viewer="${esc(rawUrl)}" data-download-url="${esc(dlUrl)}" data-filename="${esc(fname)}" data-size="${Number(openFile.size) || 0}">Preview PDF</button>` : ''}
+                     <a class="send-button" href="${dlUrl}" download="${esc(fname)}" data-download data-filename="${esc(fname)}" data-size="${Number(openFile.size) || 0}">Download</a>
+                     <button class="pill danger" type="button" data-act="storage-del-file" data-ctx="${context}" data-path="${esc(openFile.path)}">Delete</button>
+                   </div>`;
+               })()}`}
         </div>
       ` : ''}
       <div class="fac-file-list">

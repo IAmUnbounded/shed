@@ -318,6 +318,14 @@ test('end-to-end: create factory, manage common storage, run multi-agent delegat
     assert.ok(listing.json.files.some(f => f.path === 'CONVENTIONS.md'));
     assert.ok(listing.json.files.some(f => f.path === 'spec.txt'));
 
+    const dlFac = await fetch(`http://127.0.0.1:${port}/api/factories/${facId}/storage/file?path=spec.txt&download=1`, {
+      headers: { Authorization: 'Bearer test-token-123' },
+    });
+    assert.equal(dlFac.status, 200);
+    assert.equal(dlFac.headers.get('content-type'), 'application/octet-stream');
+    assert.match(dlFac.headers.get('content-disposition') || '', /^attachment; filename="spec\.txt"; filename\*=UTF-8''spec\.txt$/);
+    assert.equal(await dlFac.text(), 'Uploaded specification body');
+
     // 3. Launch the factory on Task #1
     const launched = await req(`/api/factories/${facId}/run`, {
       method: 'POST',

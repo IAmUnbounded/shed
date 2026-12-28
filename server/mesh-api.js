@@ -491,10 +491,26 @@ export function createMesh(ctx) {
     const route = `/mesh/v1/s/${encodeURIComponent(id)}/${kind}${search || ''}`;
     const r = await peerRequest(target, route, { method:req.method, raw:true, json:req.method === 'POST' ? {} : undefined, headers:req.headers.range ? { Range:req.headers.range } : {}, timeout:60000 });
     if (!r.stream) { res.writeHead(200, { 'Content-Type':'application/json; charset=utf-8', 'Cache-Control':'no-store' }); return res.end(JSON.stringify(r)); }
-    const pass = ['content-type', 'content-length', 'content-range', 'accept-ranges', 'content-disposition', 'content-security-policy', 'x-content-type-options'];
-    res.writeHead(r.status, Object.fromEntries(pass.filter(h => r.headers[h]).map(h => [h, r.headers[h]])));
+    const pass = ['content-type', 'content-length', 'content-range', 'accept-ranges', 'content-disposition', 'content-security-policy', 'x-content-type-options', 'x-frame-options'];
+    const out = Object.fromEntries(pass.filter(h => r.headers[h]).map(h => [h, r.headers[h]]));
+    if (kind === 'file' && r.status >= 200 && r.status < 300) {
+      const isDownload = new URLSearchParams(String(search || '').replace(/^\?/, '')).get('download') === '1';
+      out['cache-control'] = 'private, no-store';
+      out['x-content-type-options'] = 'nosniff';
+      if (isDownload) {
+        out['content-type'] = 'application/octet-stream';
+        out['x-frame-options'] = 'DENY';
+        if (!out['content-disposition']) out['content-disposition'] = 'attachment';
+        else if (!/^attachment\b/i.test(out['content-disposition'])) out['content-disposition'] = out['content-disposition'].replace(/^inline\b/i, 'attachment');
+      } else {
+        out['x-frame-options'] = 'SAMEORIGIN';
+        if (!out['content-security-policy']) out['content-security-policy'] = "frame-ancestors 'self'";
+      }
+    }
+    res.writeHead(r.status, out);
     r.stream.on('error', () => res.destroy());
     res.on('close', () => r.stream.destroy());
+    if (req.method === 'HEAD') { r.stream.destroy(); return res.end(); }
     r.stream.pipe(res);
   }
   async function onDevice(name, local, remote) {

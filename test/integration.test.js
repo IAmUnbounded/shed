@@ -146,7 +146,31 @@ test('discovers a desktop session and resumes it through the task API', async ()
     const fileBase = `${base}/api/sessions/${encodeURIComponent(`codex:${sessionId}`)}/file?path=`;
     const ranged = await fetch(`${fileBase}${encodeURIComponent('out/demo.mp4')}`, { headers:{ ...headers, Range:'bytes=2-5' } });
     assert.equal(ranged.status, 206);
+    assert.equal(ranged.headers.get('content-type'), 'video/mp4');
+    assert.match(ranged.headers.get('content-disposition') || '', /^inline;/);
     assert.equal(await ranged.text(), '2345');
+    // Explicit download uses application/octet-stream + attachment so mobile Safari/PWA never navigates into a viewer with no Back button.
+    const dl = await fetch(`${fileBase}${encodeURIComponent('out/demo.mp4')}&download=1`, { headers });
+    assert.equal(dl.status, 200);
+    assert.equal(dl.headers.get('content-type'), 'application/octet-stream');
+    assert.match(dl.headers.get('content-disposition') || '', /^attachment; filename="demo\.mp4"; filename\*=UTF-8''demo\.mp4$/);
+    assert.equal(await dl.text(), '0123456789');
+    const headDl = await fetch(`${fileBase}${encodeURIComponent('out/demo.mp4')}&download=1`, { method:'HEAD', headers });
+    assert.equal(headDl.status, 200);
+    assert.equal(headDl.headers.get('content-type'), 'application/octet-stream');
+    assert.equal(await headDl.text(), '');
+    // Short-lived download tickets let iOS Home Screen PWAs download through SFSafariViewController (which has a Done button).
+    const badTicket = await fetch(`${base}/api/download-ticket`, { method:'POST', headers:{ ...headers, 'Content-Type':'application/json' }, body:JSON.stringify({ url:'/api/sessions' }) });
+    assert.equal(badTicket.status, 400);
+    const ticketRes = await fetch(`${base}/api/download-ticket`, { method:'POST', headers:{ ...headers, 'Content-Type':'application/json' }, body:JSON.stringify({ url:`/api/sessions/${encodeURIComponent(`codex:${sessionId}`)}/file?path=${encodeURIComponent('out/demo.mp4')}&download=1` }) });
+    assert.equal(ticketRes.status, 200);
+    const { url:ticketUrl } = await ticketRes.json();
+    assert.match(ticketUrl, /^\/api\/download\/[\w-]{20,64}$/);
+    const viaTicket = await fetch(`${base}${ticketUrl}`);
+    assert.equal(viaTicket.status, 200);
+    assert.equal(viaTicket.headers.get('content-type'), 'application/octet-stream');
+    assert.match(viaTicket.headers.get('content-disposition') || '', /^attachment;/);
+    assert.equal(await viaTicket.text(), '0123456789');
     for (const escape of ['../outside.png', path.join(dir, 'outside.png'), 'out/link.png', '../../../../etc/hosts']) {
       assert.equal((await fetch(`${fileBase}${encodeURIComponent(escape)}`, { headers })).status, 404, `refuses ${escape}`);
     }

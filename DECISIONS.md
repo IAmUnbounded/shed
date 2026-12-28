@@ -1,3 +1,6 @@
+## 2026-12-28 — File downloads use application/octet-stream + attachment and an in-app viewer with ← Back
+Why: sending viewable MIME types (`video/mp4`, `image/png`, `application/pdf`, `text/*`) or `target="_blank"` caused iOS Safari, standalone PWAs, and browsers to hijack the tab or open a dead tab with no Back button. Explicit downloads now stream as `application/octet-stream` + RFC 5987 `attachment` in-place; PDFs/text open in an in-app viewer with `← Back`; iOS Home Screen standalone PWAs use Web Share API or a 2-minute `/api/download-ticket` opened in SFSafariViewController (which has a native Done button).  Instead of: raw MIME `target="_blank"` download links.
+
 ## 2026-12-28 — Deterministic local routing only (no local ONNX routing model)
 Why: eliminates the 1.7 GB ONNX model dependency, preload overhead, and extra UI/API surface; Shed uses deterministic local topic/project matching (`server/router.js`), configured default models, and explicit handoffs.  Instead of: running a local ONNX decision model.
 

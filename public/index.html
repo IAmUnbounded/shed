@@ -189,6 +189,14 @@ shed pipe add &lt;folder&gt; &lt;device&gt;:&lt;folder&gt; [--move]</pre></div>
     </footer>
   </div>
 </div>
+<div class="file-viewer hidden" id="file-viewer" role="dialog" aria-modal="true" aria-labelledby="file-viewer-title">
+  <header class="file-viewer-head">
+    <button class="file-viewer-back" id="file-viewer-back" type="button">← Back</button>
+    <strong class="file-viewer-title" id="file-viewer-title"></strong>
+    <a class="file-download" id="file-viewer-download" href="#" download data-download>Download</a>
+  </header>
+  <div class="file-viewer-body" id="file-viewer-body"></div>
+</div>
 <div class="approve-toast hidden" id="approve-toast" role="alertdialog" aria-labelledby="approve-title"><div><strong id="approve-title">A new device wants to use Shed</strong><p id="approve-detail"></p></div><div class="approve-actions"><button class="send-button" id="approve-yes" type="button">Approve</button><button class="pill" id="approve-no" type="button">Deny</button></div></div>
 <div class="reconnecting hidden" id="reconnecting" role="status"><span aria-hidden="true"></span>Reconnecting to your Mac…</div>
 <div class="global-toast hidden" id="global-toast" popover="manual" role="status" aria-live="polite"></div>

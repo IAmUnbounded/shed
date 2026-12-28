@@ -16,7 +16,7 @@ import { rankSessions, autoRoutePrefs, routableHarnesses, decideRoute, decideFol
 import { harnesses, cliCommand, cliProcessNames, modelConfig, validateModelConfig, offeredModels } from './models.js';
 import { harnessHealth, refreshHarnessHealth } from './health.js';
 import { initPush, pushPublicKey, subscribe, unsubscribe, notify, isSubscribed, pushCount } from './notify.js';
-import { listArtifacts, resolveInside, sendFile } from './files.js';
+import { contentDisposition, listArtifacts, resolveInside, sendFile } from './files.js';
 import { repoRoot, changes as gitChanges, fileDiff, branchChanges, branchFileDiff, commitAll, discardFile, push as gitPush, pullRequest, createPullRequest, failedCheckLogs, sessionWorktree, listWorktrees, removeWorktree, mergeWorktree, listIssues } from './git.js';
 import { compareStore, compareSummary, buildReviewPrompt } from './compare.js';
 import { checkpointStore, captureCheckpoint, revertToCheckpoint, checkpointChanges, checkpointFileDiff, pruneWorktreeCheckpointRefs } from './checkpoints.js';
@@ -2021,7 +2021,64 @@ function shareKeyFor(req) {
   return shareKeys().find(k => k.hash.length === hash.length && crypto.timingSafeEqual(Buffer.from(k.hash), Buffer.from(hash))) || null;
 }
 const publicShareKey = k => ({ id:k.id, name:k.name, createdAt:k.createdAt, lastUsedAt:k.lastUsedAt || null, uses:k.uses || 0 });
-const shareUses = new Map(), shortcutDownloads = new Map();
+const shareUses = new Map(), shortcutDownloads = new Map(), fileDownloadTickets = new Map();
+function parseDownloadTarget(rawUrl) {
+  const s = String(rawUrl || '').trim();
+  if (!s.startsWith('/api/') || s.startsWith('//')) return null;
+  let parsed;
+  try { parsed = new URL(s, 'http://x'); } catch { return null; }
+  if (parsed.origin !== 'http://x') return null;
+  const p = parsed.pathname;
+  if (/^\/api\/(sessions|tasks)\/.+\/file$/.test(p) || /^\/api\/factories\/[\w-]{1,40}\/storage\/file$/.test(p)) {
+    return { pathname: p, search: parsed.search };
+  }
+  return null;
+}
+function streamFactoryStorageFile(req, res, facId, query, forceDownload = false) {
+  const runId = String(query.get('runId') || '');
+  const rel = String(query.get('path') || '');
+  const info = factories.readStorageFile(facId, rel, runId);
+  if (!info) return send(res, 404, { error:'File not found in factory storage.' });
+  const isDownload = forceDownload || query.get('download') === '1';
+  const stat = fs.statSync(info.full);
+  res.writeHead(200, {
+    ...SECURITY_HEADERS,
+    'Content-Type': isDownload ? 'application/octet-stream' : info.mime,
+    'Content-Length': stat.size,
+    'Cache-Control': 'private, no-store',
+    'X-Frame-Options': isDownload ? 'DENY' : 'SAMEORIGIN',
+    'Content-Disposition': contentDisposition(isDownload ? 'attachment' : 'inline', path.basename(info.rel)),
+    ...(isDownload ? {} : { 'Content-Security-Policy': info.mime === 'image/svg+xml' ? "default-src 'none'; style-src 'unsafe-inline'; sandbox; frame-ancestors 'self'" : "frame-ancestors 'self'" }),
+  });
+  if (req.method === 'HEAD') return res.end();
+  const stream = fs.createReadStream(info.full);
+  stream.on('error', () => { if (!res.headersSent) res.writeHead(404); res.destroy(); });
+  res.on('close', () => stream.destroy());
+  return stream.pipe(res);
+}
+async function serveTicketDownload(req, res, target) {
+  const query = new URLSearchParams(target.search.replace(/^\?/, ''));
+  query.set('download', '1');
+  const facMatch = target.pathname.match(/^\/api\/factories\/([\w-]{1,40})\/storage\/file$/);
+  if (facMatch) return streamFactoryStorageFile(req, res, facMatch[1], query, true);
+  const remoteMatch = target.pathname.match(/^\/api\/sessions\/([^/]+)\/file$/);
+  if (remoteMatch && mesh.splitDevice(decodeURIComponent(remoteMatch[1])).device) {
+    const { device, id } = mesh.splitDevice(decodeURIComponent(remoteMatch[1]));
+    try { return await mesh.proxySession(req, res, device, id, 'file', `?${query.toString()}`); }
+    catch (error) { return send(res, error.status && error.status < 600 ? error.status : 502, { error:error.message }); }
+  }
+  const filesMatch = target.pathname.match(/^\/api\/(sessions|tasks)\/(.+)\/file$/);
+  if (filesMatch) {
+    const id = decodeURIComponent(filesMatch[2]);
+    const owner = filesMatch[1] === 'sessions' ? sessions().find(s => s.id === id) : tasks.find(t => t.id === id);
+    const root = owner?.cwd;
+    if (!root || root === '/' || !fs.existsSync(root)) return send(res, 404, { error:'This session has no project folder on the Mac.' });
+    const file = resolveInside(root, query.get('path'));
+    if (!file) return send(res, 404, { error:'That file is not available.' });
+    return sendFile(req, res, file, true);
+  }
+  return send(res, 404, { error:'That file is not available.' });
+}
 // Fetches the shared post, then starts a new session with its media attached. Runs after the Shortcut has its answer.
 async function runShare({ url, text, note }) {
   let fetched = null;
@@ -2129,6 +2186,17 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, { ...SECURITY_HEADERS, 'Content-Type':'application/octet-stream', 'Content-Disposition':'attachment; filename="Send to Shed.shortcut"', 'Content-Length':file.length, 'Cache-Control':'no-store' });
       return res.end(file);
     }
+    // Short-lived download ticket for iOS Home Screen standalone PWAs (SFSafariViewController does not share the PWA cookie jar).
+    const fileTicketMatch = pathname.match(/^\/api\/download\/([\w-]{20,64})$/);
+    if (fileTicketMatch && (req.method === 'GET' || req.method === 'HEAD')) {
+      const entry = fileDownloadTickets.get(fileTicketMatch[1]);
+      if (!entry || entry.expires < Date.now() || entry.uses >= 6) {
+        fileDownloadTickets.delete(fileTicketMatch[1]);
+        return sendText(res, 410, 'This download link has expired. Go back to Shed and tap Download again.');
+      }
+      entry.uses += 1;
+      return serveTicketDownload(req, res, entry);
+    }
     if (pathname.startsWith('/api/agent/')) {
       const supplied = (req.headers.authorization || '').replace(/^Bearer /i, '');
       if (!isDirectLocal(req) || !safeEqual(supplied, agentKey)) return send(res, 401, { error:'Shed did not accept this command. Run it from an agent session on the Mac where Shed runs.' });
@@ -2148,6 +2216,16 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/api/mesh' || pathname.startsWith('/api/mesh/')) return mesh.uiRoute(req, res, pathname, req.method === 'POST' ? await body(req, PROMPT_BODY) : {}, send);
     // Getting the Shortcut takes two steps: a signed-in request makes a one-time link, and opening that link (a plain
     // download, which iOS hands to the Shortcuts app) makes the key and the signed file.
+    if (pathname === '/api/download-ticket' && req.method === 'POST') {
+      const input = await body(req);
+      const target = parseDownloadTarget(input.url);
+      if (!target) return send(res, 400, { error:'Invalid download path.' });
+      for (const [k, v] of fileDownloadTickets) if (v.expires < Date.now()) fileDownloadTickets.delete(k);
+      if (fileDownloadTickets.size >= 50) return send(res, 429, { error:'Too many download links active. Try again in a moment.' });
+      const ticket = crypto.randomBytes(24).toString('base64url');
+      fileDownloadTickets.set(ticket, { ...target, expires: Date.now() + 2 * 60 * 1000, uses: 0 });
+      return send(res, 200, { url: `/api/download/${ticket}` });
+    }
     if (pathname === '/api/share/shortcut' && req.method === 'POST') {
       const base = publicBase(req);
       if (!base) return send(res, 409, { error:'Shed has no address the phone can reach yet. Start the tunnel first.' });
@@ -2543,26 +2621,13 @@ const server = http.createServer(async (req, res) => {
       const facId = facStorageFile[1];
       const query = new URL(req.url, 'http://x').searchParams;
       const runId = String(query.get('runId') || '');
-      if (req.method === 'GET') {
+      if (req.method === 'GET' || req.method === 'HEAD') {
+        if (query.get('download') === '1' || query.get('raw') === '1') {
+          return streamFactoryStorageFile(req, res, facId, query, false);
+        }
         const rel = String(query.get('path') || '');
         const info = factories.readStorageFile(facId, rel, runId);
         if (!info) return send(res, 404, { error:'File not found in factory storage.' });
-        if (query.get('download') === '1' || query.get('raw') === '1') {
-          const fname = path.basename(info.rel).replace(/[^\w.\- ]/g, '_');
-          const stat = fs.statSync(info.full);
-          res.writeHead(200, {
-            ...SECURITY_HEADERS,
-            'Content-Type': info.mime,
-            'Content-Length': stat.size,
-            'Cache-Control': 'private, no-store',
-            'Content-Disposition': `${query.get('download') === '1' ? 'attachment' : 'inline'}; filename="${fname}"`,
-            ...(info.mime === 'image/svg+xml' ? { 'Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; sandbox" } : {}),
-          });
-          const stream = fs.createReadStream(info.full);
-          stream.on('error', () => { if (!res.headersSent) res.writeHead(404); res.destroy(); });
-          res.on('close', () => stream.destroy());
-          return stream.pipe(res);
-        }
         return send(res, 200, { file: { path: info.rel, size: info.size, modifiedAt: info.modifiedAt, editable: info.editable, mime: info.mime, content: info.content } });
       }
       if (req.method === 'POST') {
@@ -2726,7 +2791,7 @@ const server = http.createServer(async (req, res) => {
     }
     // Files an agent made in its project folder: listed for a session or task, streamed only from inside that folder.
     const filesMatch = pathname.match(/^\/api\/(sessions|tasks)\/(.+)\/(files|file)$/);
-    if (filesMatch && req.method === 'GET') {
+    if (filesMatch && (req.method === 'GET' || (req.method === 'HEAD' && filesMatch[3] === 'file'))) {
       const id = decodeURIComponent(filesMatch[2]);
       const owner = filesMatch[1] === 'sessions' ? sessions().find(s => s.id === id) : tasks.find(t => t.id === id);
       const root = owner?.cwd;

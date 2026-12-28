@@ -1,7 +1,7 @@
 // Shed's service worker: shows push notifications and opens the right session or task when one is tapped.
 // It also keeps the app's own files, so the app opens straight from the phone instead of waiting for the tunnel.
 // The page itself (app.js) refreshes all of them together when the Mac runs a newer version; data (/api/) is never cached.
-const SHELL_CACHE = 'shed-shell-v11', SHELL_FILES = ['/', '/app.js', '/markdown.js', '/voice.js', '/devices.js', '/factories.js', '/ask.js', '/styles.css', '/theme.css', '/logo.svg', '/manifest.webmanifest'];
+const SHELL_CACHE = 'shed-shell-v12', SHELL_FILES = ['/', '/app.js', '/markdown.js', '/voice.js', '/devices.js', '/factories.js', '/ask.js', '/styles.css', '/theme.css', '/logo.svg', '/manifest.webmanifest'];
 self.addEventListener('install', event => {
   self.skipWaiting();
   event.waitUntil((async () => {
