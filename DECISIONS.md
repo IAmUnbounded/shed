@@ -1,3 +1,6 @@
+## 2026-12-28 — Explicit harness and model selection in the UI (no Auto picker option)
+Why: keeps harness and model choice explicit and predictable everywhere (Command Center, phone bar, follow-ups, Devices, Factories) by defaulting to the first ready harness and its configured default model.  Instead of: offering a `✦ Auto` option in UI harness/model dropdowns.
+
 ## 2026-12-28 — Tailscale-only remote access (no Cloudflare / trycloudflare tunnels)
 Why: keeps all remote access private, permanent, and zero-public-exposure over WireGuard (`tailscale serve`), removes the `cloudflared` dependency and rotating `*.trycloudflare.com` URLs, and leaves `custom` reverse proxy and `off` as the only other modes.  Instead of: Cloudflare Quick Tunnels (`trycloudflare`) and Cloudflare Named Tunnels.
 

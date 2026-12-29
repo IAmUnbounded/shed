@@ -31,6 +31,7 @@ Plain Node (ES modules, no build step, no framework). Two dependencies (`qrcode`
 - Routing is purely local and deterministic (`server/router.js`); master token file is `.shed-token` (env vars: `SHED_DATA_DIR`, `SHED_TOKEN`, `SHED_HEADLESS_*`).
 - File downloads stay in-place (`Content-Type: application/octet-stream` + RFC 5987 `attachment`, no `target="_blank"`), with an in-app PDF/text viewer (`← Back`) and iOS Home Screen PWA Share Sheet / `/api/download-ticket` fallback.
 - Remote access is Tailscale-based (`tailscale serve` private permanent HTTPS by default, plus optional `custom` HTTPS URL or `off`); Cloudflare / `trycloudflare` tunnels are removed.
+- UI harness & model selectors (Command Center, Phone bar, Session follow-up, Devices, and Factories) list only real harnesses and models — no `Auto` option.
 - Not tried yet: Gemini `--yolo` and OpenCode `--auto` from Shed (neither was signed in on 2026-12-26).
 
 ## Next steps
