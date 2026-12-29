@@ -16,7 +16,7 @@ A local, internet-accessible task plane for desktop coding agents. It shows sess
 curl -fsSL https://shed-sigma.vercel.app/install.sh | sh
 ```
 
-macOS only. The [installer](site/install.sh) clones Shed into `~/.shed/app` and installs Node and `cloudflared` with Homebrew if they are missing. It then adds two launch agents (`dev.shed.server`, `dev.shed.tunnel`) that start at login, and opens Shed in your browser. Run the same line again to update. To remove Shed:
+macOS only. The [installer](site/install.sh) clones Shed into `~/.shed/app` and installs Node with Homebrew if it is missing. It then adds two launch agents (`dev.shed.server`, `dev.shed.tunnel`) that start at login, and opens Shed in your browser. Run the same line again to update. To remove Shed:
 
 ```bash
 curl -fsSL https://shed-sigma.vercel.app/install.sh | sh -s -- --uninstall
@@ -26,13 +26,10 @@ Options (environment variables): `SHED_HOME` (default `~/.shed`), `SHED_PORT` (d
 
 ## Remote access
 
-Shed is completely free and open source, with five built-in remote transport modes configurable on your Mac under **Settings → Remote access** (or via environment variables):
+Shed is completely free and open source, using **Tailscale** for private permanent HTTPS (configurable on your Mac under **Settings → Remote access** or via environment variables):
 
-- **Auto (default):** Uses your Cloudflare Named Tunnel if configured, otherwise **Tailscale HTTPS** if Tailscale is running and Serve is enabled, otherwise starts a zero-setup **Cloudflare Quick Tunnel**.
-- **Tailscale (private permanent HTTPS):** Runs `tailscale serve --bg --https=443 http://127.0.0.1:4378` so your Mac gets a permanent private `https://<mac>.<tailnet>.ts.net` address over WireGuard with zero public exposure.
-- **Cloudflare Tunnel (own domain, permanent):** Point a free Cloudflare Zero Trust tunnel at `http://127.0.0.1:4378` and paste your domain and tunnel token in **Settings → Remote access** (or set `SHED_TUNNEL_HOST` and `SHED_TUNNEL_TOKEN`). Your Home Screen app, push notifications, and iPhone Shortcuts stay working across restarts.
-- **Cloudflare Quick Tunnel (instant, temporary):** Works immediately with no account; the random `*.trycloudflare.com` URL rotates if the tunnel restarts.
-- **Custom HTTPS URL / Off:** Point Shed at your own reverse proxy (`SHED_PUBLIC_URL`), or turn remote access off completely.
+- **Tailscale (default, private permanent HTTPS):** Runs `tailscale serve --bg --https=443 http://127.0.0.1:4378` so your Mac gets a permanent private `https://<mac>.<tailnet>.ts.net` address over WireGuard with zero public exposure. Your Home Screen app, push notifications, and iPhone Shortcuts stay working across restarts.
+- **Custom HTTPS URL / Off:** Point Shed at your own reverse proxy (`SHED_PUBLIC_URL`), or turn remote access off completely (`SHED_REMOTE_MODE=off`).
 
 ## Open it
 
@@ -121,17 +118,17 @@ Anyone who can reach your agents can run code on your Mac, so Shed needs both yo
 - **Only the secure link reaches Shed.** Shed listens on this Mac only; phones connect through the https tunnel. Plain-http access over Wi-Fi is off unless you start Shed with `SHED_LAN=1`.
 - **Every device is approved from a trusted screen.** A sign-in from outside the Mac waits until you click **Approve** on the Mac or from an already-approved device connected directly over Tailscale (never through a public tunnel or LAN), and your other devices get a notification about it. Scanning the QR code on the Mac skips the wait: it carries a one-time pairing code that expires after 10 minutes.
 - **Each device has its own key.** Sign-ins get a random session key, stored only as a hash and expired after 30 idle days. **Settings → Devices** lists every device, with **Sign out** for each and **Sign out all other devices**.
-- **Sign-in attempts are limited** per visitor (using Cloudflare's report of the real address) and in total per hour. After 20 failures in an hour, you get a notification.
+- **Sign-in attempts are limited** per visitor and in total per hour. After 20 failures in an hour, you get a notification.
 - **Terminals only receive what they should.** Session controls accept only Stop, Mode, 1, 2, 3 and Enter, and only while the agent is running. Sign-in windows accept typing only while the login program runs. Messages are typed only while the agent is the window's foreground program.
 - **The page cannot be framed** (`X-Frame-Options: DENY`, `frame-ancestors 'none'`), scripts only load from Shed itself, and no referrer is sent.
 
-The master token in `.shed-token` only works for requests made directly on the Mac, never through the tunnel. For a permanent address and an extra login in front of Shed, use a named Cloudflare Tunnel with Cloudflare Access.
+The master token in `.shed-token` only works for requests made directly on the Mac, never through a remote proxy or Tailscale.
 
 ## Notifications
 
 Settings → **Notifications** (or the banner on a phone) turns on push notifications for that device: one when a task finishes or stops, and one when an agent starts waiting for your OK. Tapping a notification opens that task or session. Shed checks for both every 10 seconds, whether or not anyone has it open.
 
-Notifications use Web Push through `public/sw.js`, signed with keys Shed creates on first run (`.jev-data/push.json`). They need the https link: on iPhone, add Shed to the Home Screen first (iOS 16.4 or later) and turn notifications on from there. If the Cloudflare quick-tunnel address changes, turn notifications on again from the new address.
+Notifications use Web Push through `public/sw.js`, signed with keys Shed creates on first run (`.jev-data/push.json`). They need the Tailscale https link: on iPhone, add Shed to the Home Screen first (iOS 16.4 or later) and turn notifications on from there.
 
 ## Files
 

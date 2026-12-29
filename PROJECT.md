@@ -30,6 +30,7 @@ Plain Node (ES modules, no build step, no framework). Two dependencies (`qrcode`
 - Launch video (`ShedLaunch`, 16 features, ~65.4 s) merged to `main` under `video/`, rendered to `video/out/shed-launch-teaser/shed-launch.mp4` (ignored by git) and encoded for web at `site/shed-launch.mp4` + `site/launch-poster.jpg`; website (`site/index.html`, `site/build.mjs`) and `README.md` updated.
 - Routing is purely local and deterministic (`server/router.js`); master token file is `.shed-token` (env vars: `SHED_DATA_DIR`, `SHED_TOKEN`, `SHED_HEADLESS_*`).
 - File downloads stay in-place (`Content-Type: application/octet-stream` + RFC 5987 `attachment`, no `target="_blank"`), with an in-app PDF/text viewer (`← Back`) and iOS Home Screen PWA Share Sheet / `/api/download-ticket` fallback.
+- Remote access is Tailscale-based (`tailscale serve` private permanent HTTPS by default, plus optional `custom` HTTPS URL or `off`); Cloudflare / `trycloudflare` tunnels are removed.
 - Not tried yet: Gemini `--yolo` and OpenCode `--auto` from Shed (neither was signed in on 2026-12-26).
 
 ## Next steps

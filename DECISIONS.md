@@ -1,3 +1,6 @@
+## 2026-12-28 — Tailscale-only remote access (no Cloudflare / trycloudflare tunnels)
+Why: keeps all remote access private, permanent, and zero-public-exposure over WireGuard (`tailscale serve`), removes the `cloudflared` dependency and rotating `*.trycloudflare.com` URLs, and leaves `custom` reverse proxy and `off` as the only other modes.  Instead of: Cloudflare Quick Tunnels (`trycloudflare`) and Cloudflare Named Tunnels.
+
 ## 2026-12-28 — File downloads use application/octet-stream + attachment and an in-app viewer with ← Back
 Why: sending viewable MIME types (`video/mp4`, `image/png`, `application/pdf`, `text/*`) or `target="_blank"` caused iOS Safari, standalone PWAs, and browsers to hijack the tab or open a dead tab with no Back button. Explicit downloads now stream as `application/octet-stream` + RFC 5987 `attachment` in-place; PDFs/text open in an in-app viewer with `← Back`; iOS Home Screen standalone PWAs use Web Share API or a 2-minute `/api/download-ticket` opened in SFSafariViewController (which has a native Done button).  Instead of: raw MIME `target="_blank"` download links.
 

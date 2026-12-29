@@ -76,7 +76,7 @@ test('discovers a desktop session and resumes it through the task API', async ()
     assert.match(login.headers.get('content-security-policy') || '', /frame-ancestors 'none'/);
 
     const headers = { Authorization:`Bearer ${token}`, 'Content-Type':'application/json' };
-    // Through the tunnel (Cloudflare adds these headers), a password alone is not enough: the device waits for the Mac.
+    // Through an external reverse proxy, a password alone is not enough: the device waits for the Mac.
     const viaTunnel = (ip, extra = {}) => ({ 'Content-Type':'application/json', 'x-forwarded-proto':'https', 'cf-connecting-ip':ip, ...extra });
     const cookieOf = response => (response.headers.get('set-cookie') || '').match(/shed_session=([^;]+)/)?.[1];
     const remote = await fetch(`${base}/api/auth`, { method:'POST', headers:viaTunnel('203.0.113.7'), body:JSON.stringify({ password:'fixture-password' }) });
@@ -123,7 +123,8 @@ test('discovers a desktop session and resumes it through the task API', async ()
     const savedRemote = await (await fetch(`${base}/api/remote`, { method:'POST', headers, body:JSON.stringify({ mode:'custom', customUrl:'https://shed.tail.example' }) })).json();
     assert.equal(savedRemote.status.url, 'https://shed.tail.example');
     assert.equal(savedRemote.status.permanent, true);
-    await fetch(`${base}/api/remote`, { method:'POST', headers, body:JSON.stringify({ mode:'auto' }) });
+    const resetRemote = await fetch(`${base}/api/remote`, { method:'POST', headers, body:JSON.stringify({ mode:'tailscale' }) });
+    assert.equal(resetRemote.status, 200);
 
     // Wrong passwords are limited per visitor, so a stranger cannot lock out someone else.
     for (let i = 0; i < 8; i++) await fetch(`${base}/api/auth`, { method:'POST', headers:viaTunnel('203.0.113.66'), body:JSON.stringify({ password:'wrong' }) });

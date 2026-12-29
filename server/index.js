@@ -22,7 +22,7 @@ import { compareStore, compareSummary, buildReviewPrompt } from './compare.js';
 import { checkpointStore, captureCheckpoint, revertToCheckpoint, checkpointChanges, checkpointFileDiff, pruneWorktreeCheckpointRefs } from './checkpoints.js';
 import { queueStore, queueSummary, planModePrompt, steerPrompt } from './queue.js';
 import { discoverScripts, scriptResultsFor, runProjectScript } from './scripts.js';
-import { remoteStore, probeTailscale, findCloudflared } from './remote.js';
+import { remoteStore, probeTailscale } from './remote.js';
 import { interruptCodexThread } from './codex-app.js';
 import { inlinePrompt, MAX_INLINE_PROMPT } from './long-prompt.js';
 import { uploadStore, attachmentNote, UPLOAD_ID, MAX_UPLOAD_BYTES } from './uploads.js';
@@ -153,7 +153,7 @@ const PROXY_HEADERS = ['cf-connecting-ip', 'cf-ray', 'tailscale-user-login', 'x-
 function isDirectLocal(req) {
   return LOOPBACK.includes(req.socket.remoteAddress) && !PROXY_HEADERS.some(h => req.headers[h] !== undefined);
 }
-// The visitor's real address: cloudflared reports CF-Connecting-IP; Tailscale and reverse proxies append X-Forwarded-For on the right.
+// The visitor's real address: Tailscale and reverse proxies append X-Forwarded-For on the right.
 function clientIp(req) {
   if (LOOPBACK.includes(req.socket.remoteAddress)) {
     if (typeof req.headers['cf-connecting-ip'] === 'string') return req.headers['cf-connecting-ip'].slice(0, 64);
@@ -753,7 +753,7 @@ function isAuthorized(req) {
   return true;
 }
 // New devices are approved on the Mac, or from another device that is already signed in and reaches Shed through
-// Tailscale from a machine your Tailscale account owns. A session used through the Cloudflare tunnel (or a stolen
+// Tailscale from a machine your Tailscale account owns. A session used through a public proxy (or a stolen
 // cookie used from anywhere else) still cannot let more devices in.
 async function canApproveFrom(req) {
   if (isLocalRequest(req)) return true;
@@ -2297,14 +2297,14 @@ const server = http.createServer(async (req, res) => {
       return writeJson(res, 200, `{"me":${JSON.stringify(meInfo(req))},"device":${JSON.stringify(device)},"sessions":${sessionList.slice(12, -1)},"sessionsV":"${versionOf(sessionList)}","tasks":${taskList.slice(9, taskList.indexOf(',"exchanges":'))},"exchanges":${taskList.slice(taskList.indexOf(',"exchanges":') + 13, -1)},"tasksV":"${versionOf(taskList)}","comparisons":${JSON.stringify(comparisons.all().slice(0, 20).map(compareSummary))},"factoryRuns":${JSON.stringify(factories.allRuns().slice(0, 25).map(runSummary))},"harnesses":${JSON.stringify(health)},"models":${JSON.stringify(Object.fromEntries(harnesses.map(harness => [harness, modelConfig(harness, settings.modelRouting)])))}}`);
     }
     if (pathname === '/api/me' && req.method === 'GET') return send(res, 200, meInfo(req));
-    // Remote access (Tailscale, own Cloudflare Named Tunnel, Quick Tunnel, custom URL, or local only).
+    // Remote access (Tailscale private HTTPS, custom reverse proxy URL, or local only).
     // Changing remote access alters how phones reach this Mac, so only the Mac itself can change it.
     if (pathname === '/api/remote' && req.method === 'GET') {
       const fresh = new URL(req.url, 'http://x').searchParams.get('fresh') === '1';
       return send(res, 200, {
         config: remote.publicConfig(),
         status: remoteStatus(),
-        capabilities: { cloudflared:Boolean(findCloudflared()), tailscale:await probeTailscale({ fresh }) },
+        capabilities: { tailscale:await probeTailscale({ fresh }) },
         lanUrl: lanEnabled ? `http://${lanAddress()}:${port}` : '',
         canChange: isLocalRequest(req),
       });
@@ -2318,7 +2318,7 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, {
         config,
         status,
-        capabilities: { cloudflared:Boolean(findCloudflared()), tailscale:await probeTailscale({ fresh:true }) },
+        capabilities: { tailscale:await probeTailscale({ fresh:true }) },
         lanUrl: lanEnabled ? `http://${lanAddress()}:${port}` : '',
         canChange: true,
       });

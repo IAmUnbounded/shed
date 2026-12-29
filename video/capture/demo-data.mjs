@@ -241,18 +241,18 @@ export const demo = {
     if (p === '/api/autoroute') return ok({ prefs:{ off:[] } });
     if (p === '/api/comparisons') return ok({ comparisons:state.comparisons, v:'demo' });
     if (p.startsWith('/api/comparisons/')) return ok({ comparison:state.comparisons.find(c => c.id === decodeURIComponent(p.split('/')[3])) || state.comparisons[0] });
-    if (p === '/api/remote') return ok({ config:{ mode:'auto' }, status:{ mode:'tailscale', state:'connected', url:'https://mac.tail1.ts.net', permanent:true, detail:'' }, capabilities:{ cloudflared:true, tailscale:{ running:true, url:'https://mac.tail1.ts.net', installed:true } }, lanUrl:'', canChange:true });
+    if (p === '/api/remote') return ok({ config:{ mode:'tailscale' }, status:{ mode:'tailscale', state:'connected', url:'https://mac.tail1.ts.net', permanent:true, detail:'' }, capabilities:{ tailscale:{ running:true, url:'https://mac.tail1.ts.net', installed:true } }, lanUrl:'', canChange:true });
     if (p === '/api/me') return ok({ ok:true, local:false, device:'mac', lanEnabled:false, pendingDevices:[], phoneConnectedAt:state.ago(60 * 24 * 10), available:{ codex:true, claude:true, gemini:true, pi:true, opencode:true, antigravity:true }, hostname:'Mayas-MacBook-Pro', phoneUrl:'', remoteUrl:'https://mac.tail1.ts.net' });
     if (p === '/api/auth/status') return ok({ passwordConfigured:true, canSetup:false });
     if (p === '/api/harness-health') return ok({ harnesses:Object.fromEntries(['codex', 'claude', 'gemini', 'pi', 'opencode', 'antigravity'].map(h => [h, { installed:true, state:'ready', detail:'Ready', checkedAt:new Date().toISOString() }])) });
     if (p === '/api/models') return ok(models);
     if (p === '/api/settings') return ok({ local:false });
-    if (p === '/api/connect') return ok({ url:'https://quiet-river-tunnel.trycloudflare.com', link:'https://quiet-river-tunnel.trycloudflare.com', secure:true, qr:'', phoneConnectedAt:state.ago(60 * 24 * 10) });
+    if (p === '/api/connect') return ok({ url:'https://mac.tail1.ts.net', link:'https://mac.tail1.ts.net', secure:true, permanent:true, mode:'tailscale', state:'connected', qr:'', phoneConnectedAt:state.ago(60 * 24 * 10) });
     if (p === '/api/devices') return ok({ devices:[{ id:'d1', name:'iPhone · Safari', status:'approved', createdAt:state.ago(14400), lastSeenAt:state.ago(0), lastIp:'—', local:false, current:true }, { id:'d2', name:'This Mac · Chrome', status:'approved', createdAt:state.ago(20000), lastSeenAt:state.ago(30), lastIp:'—', local:true, current:false }] });
     if (p === '/api/pro') return ok({ active:false, domain:'shed.link', canChange:false });
     if (p === '/api/push') return ok({ publicKey:'BEPuJejDfeI48lzHBEeaHUiP73kyGxJMIm4XDSa9hl99a88oVanhF3hJGHMceaON0K435na3SvRsj8QyEEOIYhg', subscribed:true, devices:1, prefs:{ finished:true, asking:true } });
-    if (p === '/api/share/settings') return ok({ keys:[{ id:'k1', name:'Send to Shed · iPhone', createdAt:state.ago(2000), lastUsedAt:state.ago(40), uses:12 }], cookiesBrowser:'', browsers:['', 'safari', 'chrome'], base:'https://quiet-river-tunnel.trycloudflare.com' });
-    if (p === '/api/share/shortcut') return ok({ code:'demo', url:'https://quiet-river-tunnel.trycloudflare.com/api/share/download/demo' });
+    if (p === '/api/share/settings') return ok({ keys:[{ id:'k1', name:'Send to Shed · iPhone', createdAt:state.ago(2000), lastUsedAt:state.ago(40), uses:12 }], cookiesBrowser:'', browsers:['', 'safari', 'chrome'], base:'https://mac.tail1.ts.net' });
+    if (p === '/api/share/shortcut') return ok({ code:'demo', url:'https://mac.tail1.ts.net/api/share/download/demo' });
     if (p === '/api/autoclose') return ok({ prefs:{ enabled:true, hours:12 } });
     if (p === '/api/uploads' && method === 'POST') { state.uploads += 1; return { status:201, body:{ id:`u${state.uploads}`, name:['checkout-bug.png', 'spec.pdf', 'repro.mov'][state.uploads - 1] || 'file', size:[412000, 1126400, 3145728][state.uploads - 1] || 1000 } }; }
     if (p === '/api/sessions') return ok({ sessions:live, v:'demo' });

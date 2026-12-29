@@ -3,9 +3,8 @@ import path from 'node:path';
 import { execFile, spawnSync } from 'node:child_process';
 
 // Remote access configuration & status (shared by server/index.js and server/tunnel.js).
-// Supports free permanent HTTPS via Tailscale or your own Cloudflare Named Tunnel,
-// instant zero-setup Cloudflare Quick Tunnels, custom reverse proxies, or local-only mode.
-export const REMOTE_MODES = ['auto', 'tailscale', 'cloudflare', 'quick', 'custom', 'off'];
+// Uses Tailscale private permanent HTTPS by default, with optional custom HTTPS reverse proxy or local-only mode.
+export const REMOTE_MODES = ['tailscale', 'custom', 'off'];
 const HOSTNAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 
 export function cleanHostname(value) {
@@ -25,20 +24,11 @@ export function cleanHttpsUrl(value) {
   } catch { return ''; }
 }
 
-export function cleanToken(value) {
-  const token = String(value || '').trim();
-  return token && token.length <= 4096 && !/\s/.test(token) ? token : '';
-}
-
 function findBinary(name, extraPaths = [], envVar = '') {
   if (envVar && process.env[envVar] && fs.existsSync(process.env[envVar])) return process.env[envVar];
   const found = (spawnSync(process.platform === 'win32' ? 'where.exe' : 'which', [name], { encoding:'utf8', timeout:2000 }).stdout || '').trim().split(/\r?\n/)[0];
   if (found) return found;
   return extraPaths.find(file => fs.existsSync(file)) || '';
-}
-
-export function findCloudflared() {
-  return findBinary('cloudflared', ['/opt/homebrew/bin/cloudflared', '/usr/local/bin/cloudflared'], 'CLOUDFLARED');
 }
 
 export function findTailscale() {
@@ -136,11 +126,12 @@ export function processAlive(pid) {
   try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; }
 }
 
-export function effectiveMode(config, tailscale) {
-  if (config.mode !== 'auto') return config.mode;
-  if (config.cloudflare?.hostname && config.cloudflare?.token) return 'cloudflare';
-  if (tailscale?.running && tailscale?.hostname) return 'tailscale';
-  return 'quick';
+export function normalizeMode(value) {
+  return REMOTE_MODES.includes(value) ? value : 'tailscale';
+}
+
+export function effectiveMode(config) {
+  return normalizeMode(config?.mode);
 }
 
 export function remoteStore(dataDir, { env = process.env } = {}) {
@@ -151,38 +142,29 @@ export function remoteStore(dataDir, { env = process.env } = {}) {
   function readSaved() {
     try {
       const raw = JSON.parse(fs.readFileSync(configFile, 'utf8'));
-      const mode = REMOTE_MODES.includes(raw.mode) ? raw.mode : 'auto';
-      const hostname = cleanHostname(raw.cloudflare?.hostname || '');
-      const token = cleanToken(raw.cloudflare?.token || '');
+      const mode = normalizeMode(raw.mode);
       const customUrl = cleanHttpsUrl(raw.customUrl || '');
       const restartAt = Number(raw.restartAt) || 0;
-      return { mode, cloudflare:{ hostname, token }, customUrl, restartAt };
+      return { mode, customUrl, restartAt };
     } catch {
-      return { mode:'auto', cloudflare:{ hostname:'', token:'' }, customUrl:'', restartAt:0 };
+      return { mode:'tailscale', customUrl:'', restartAt:0 };
     }
   }
 
   function readConfig() {
     const saved = readSaved();
     const envMode = REMOTE_MODES.includes(env.SHED_REMOTE_MODE) ? env.SHED_REMOTE_MODE : '';
-    const envHost = cleanHostname(env.SHED_TUNNEL_HOST || '');
-    const envToken = cleanToken(env.SHED_TUNNEL_TOKEN || '');
     const envPublicUrl = cleanHttpsUrl(env.SHED_PUBLIC_URL || '');
-    const cloudflare = {
-      hostname: envHost || saved.cloudflare.hostname,
-      token: envToken || saved.cloudflare.token,
-    };
     const customUrl = envPublicUrl || saved.customUrl;
-    const mode = envMode || (envPublicUrl ? 'custom' : envHost && envToken ? 'cloudflare' : saved.mode);
-    return { mode, cloudflare, customUrl, restartAt:saved.restartAt };
+    const mode = envMode || (envPublicUrl ? 'custom' : saved.mode);
+    return { mode, customUrl, restartAt:saved.restartAt };
   }
 
   function publicConfig() {
     const cfg = readConfig();
-    const envOverride = Boolean(env.SHED_REMOTE_MODE || env.SHED_TUNNEL_HOST || env.SHED_TUNNEL_TOKEN || env.SHED_PUBLIC_URL);
+    const envOverride = Boolean(env.SHED_REMOTE_MODE || env.SHED_PUBLIC_URL);
     return {
       mode: cfg.mode,
-      cloudflare: { hostname:cfg.cloudflare.hostname, hasToken:Boolean(cfg.cloudflare.token) },
       customUrl: cfg.customUrl,
       envOverride,
     };
@@ -193,22 +175,6 @@ export function remoteStore(dataDir, { env = process.env } = {}) {
     const mode = input.mode === undefined ? current.mode : String(input.mode);
     if (!REMOTE_MODES.includes(mode)) throw new Error('Choose a valid remote access mode.');
 
-    let hostname = current.cloudflare.hostname;
-    let token = current.cloudflare.token;
-    if (input.cloudflare && typeof input.cloudflare === 'object') {
-      if (input.cloudflare.hostname !== undefined) {
-        const rawHost = String(input.cloudflare.hostname).trim();
-        if (rawHost && !cleanHostname(rawHost)) throw new Error('Enter a valid domain name, like shed.example.com.');
-        hostname = cleanHostname(rawHost);
-      }
-      if (input.cloudflare.clearToken) token = '';
-      else if (typeof input.cloudflare.token === 'string' && input.cloudflare.token.trim()) {
-        const parsed = cleanToken(input.cloudflare.token);
-        if (!parsed) throw new Error('That Cloudflare tunnel token is not valid.');
-        token = parsed;
-      }
-    }
-
     let customUrl = current.customUrl;
     if (input.customUrl !== undefined) {
       const rawUrl = String(input.customUrl).trim();
@@ -216,16 +182,12 @@ export function remoteStore(dataDir, { env = process.env } = {}) {
       customUrl = cleanHttpsUrl(rawUrl);
     }
 
-    if (mode === 'cloudflare' && (!hostname || !token)) {
-      throw new Error('Enter both your domain name and Cloudflare tunnel token.');
-    }
     if (mode === 'custom' && !customUrl) {
       throw new Error('Enter the https:// address where Shed is reachable.');
     }
 
     const next = {
       mode,
-      cloudflare: { hostname, token },
       customUrl,
       restartAt: input.restart ? Date.now() : current.restartAt,
     };
@@ -237,14 +199,15 @@ export function remoteStore(dataDir, { env = process.env } = {}) {
 
   function readLegacyUrl() {
     try {
-      return cleanHttpsUrl(fs.readFileSync(urlFile, 'utf8'));
+      const url = cleanHttpsUrl(fs.readFileSync(urlFile, 'utf8'));
+      return url && !url.endsWith('.trycloudflare.com') ? url : '';
     } catch { return ''; }
   }
 
   function writeStatus(status) {
     const url = cleanHttpsUrl(status.url || '');
     const record = {
-      mode: status.mode || 'quick',
+      mode: normalizeMode(status.mode),
       state: status.state || 'offline',
       url,
       permanent: Boolean(status.permanent),
@@ -276,12 +239,11 @@ export function remoteStore(dataDir, { env = process.env } = {}) {
     try {
       const saved = JSON.parse(fs.readFileSync(statusFile, 'utf8'));
       const url = cleanHttpsUrl(saved.url || '');
-      const stale = saved.pid && !processAlive(saved.pid) && ['connected', 'connecting'].includes(saved.state) && ['quick', 'cloudflare'].includes(saved.mode);
-      if (stale) {
-        return { mode:saved.mode || cfg.mode, state:'offline', url:'', permanent:Boolean(saved.permanent), detail:'The tunnel service is not running right now.', updatedAt:saved.updatedAt || null };
+      if (url && url.endsWith('.trycloudflare.com')) {
+        return { mode:'tailscale', state:'offline', url:'', permanent:true, detail:'Waiting for Tailscale HTTPS…', updatedAt:saved.updatedAt || null };
       }
       return {
-        mode: saved.mode || cfg.mode,
+        mode: normalizeMode(saved.mode || cfg.mode),
         state: saved.state || (url ? 'connected' : 'offline'),
         url: saved.state === 'connected' ? url : '',
         permanent: Boolean(saved.permanent),
@@ -291,10 +253,9 @@ export function remoteStore(dataDir, { env = process.env } = {}) {
     } catch {
       const legacy = readLegacyUrl();
       if (legacy) {
-        const permanent = !legacy.endsWith('.trycloudflare.com');
-        return { mode:permanent ? 'cloudflare' : 'quick', state:'connected', url:legacy, permanent, detail:permanent ? 'Connected via permanent tunnel.' : 'Connected via temporary Cloudflare Quick Tunnel.', updatedAt:null };
+        return { mode:'tailscale', state:'connected', url:legacy, permanent:true, detail:'Private permanent HTTPS via Tailscale.', updatedAt:null };
       }
-      return { mode:cfg.mode, state:'offline', url:'', permanent:false, detail:'Tunnel is starting or not running.', updatedAt:null };
+      return { mode:cfg.mode, state:'offline', url:'', permanent:true, detail:'Tailscale HTTPS is starting or not running.', updatedAt:null };
     }
   }
 

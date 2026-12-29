@@ -1,16 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import https from 'node:https';
-import { spawn, execFile } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { remoteStore, probeTailscale, findCloudflared, findTailscale, effectiveMode, cleanHttpsUrl, pinTailscaleName, rememberTailscaleName } from './remote.js';
+import { remoteStore, probeTailscale, findTailscale, effectiveMode, pinTailscaleName, rememberTailscaleName } from './remote.js';
 
 // Gives Shed its HTTPS remote address. Supports:
-//   - tailscale:  free private permanent HTTPS via `tailscale serve` (WireGuard E2EE)
-//   - cloudflare: free permanent HTTPS on your own domain via a Cloudflare Named Tunnel token
-//   - quick:      instant zero-setup Cloudflare Quick Tunnel (URL changes on restart)
-//   - custom:     user-managed reverse proxy URL (Caddy, Nginx, Tailscale Funnel, etc.)
-//   - off:        local Mac only
+//   - tailscale: free private permanent HTTPS via `tailscale serve` (WireGuard E2EE)
+//   - custom:    user-managed reverse proxy URL (Caddy, Nginx, Tailscale Funnel, etc.)
+//   - off:       local Mac only
 // Watches .jev-data/remote.json so switching modes or clicking Reconnect takes effect immediately.
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dataDir = process.env.SHED_DATA_DIR || process.env.JEV_DATA_DIR || path.join(root, '.jev-data');
@@ -18,9 +16,7 @@ const port = Number(process.env.PORT || 4378);
 fs.mkdirSync(dataDir, { recursive:true, mode:0o700 });
 
 const store = remoteStore(dataDir);
-const quickUrl = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/gi;
 
-let child = null;
 let retryTimer = null;
 let healthTimer = null;
 let configKey = '';
@@ -40,7 +36,7 @@ function runTailscale(args, timeout = 12000) {
 }
 
 function keyOf(cfg) {
-  return JSON.stringify([cfg.mode, cfg.cloudflare?.hostname || '', cfg.cloudflare?.token || '', cfg.customUrl || '', cfg.restartAt || 0]);
+  return JSON.stringify([cfg.mode, cfg.customUrl || '', cfg.restartAt || 0]);
 }
 
 function clearTimers() {
@@ -50,18 +46,6 @@ function clearTimers() {
 
 async function teardownPrevious(nextMode) {
   clearTimers();
-  const prev = child;
-  child = null;
-  if (prev && prev.exitCode === null) {
-    await new Promise(resolve => {
-      let done = false;
-      const fin = () => { if (!done) { done = true; clearTimeout(force); resolve(); } };
-      prev.once('close', fin);
-      prev.once('exit', fin);
-      const force = setTimeout(() => { try { prev.kill('SIGKILL'); } catch {} fin(); }, 2500);
-      try { prev.kill('SIGTERM'); } catch { fin(); }
-    });
-  }
   if (activeMode === 'tailscale' && nextMode !== 'tailscale') {
     await runTailscale(['serve', '--https=443', 'off'], 5000).catch(() => {});
   }
@@ -115,11 +99,10 @@ async function warmCertificate(gen, url) {
   log(`Could not reach ${url} from this Mac to fetch its certificate; the first phone visit may be slow.`);
 }
 
-async function startTailscale(gen, fallbackToQuick) {
+async function startTailscale(gen) {
   let ts = await probeTailscale({ fresh:true });
   if (gen !== generation) return;
   if (!ts.installed || !ts.running || !ts.hostname) {
-    if (fallbackToQuick) return startCloudflareQuick(gen);
     store.writeStatus({ mode:'tailscale', state:'error', url:'', permanent:true, detail:ts.detail });
     return scheduleRetry(gen, 15000);
   }
@@ -135,7 +118,6 @@ async function startTailscale(gen, fallbackToQuick) {
     const hint = enableUrl
       ? `Enable Tailscale Serve once at ${enableUrl}`
       : (raw.split('\n').find(Boolean) || 'Tailscale Serve could not start. Check that HTTPS certificates are enabled in Tailscale.');
-    if (fallbackToQuick) return startCloudflareQuick(gen, `Tailscale Serve not enabled yet (${hint}). Using temporary Quick Tunnel for now.`);
     store.writeStatus({ mode:'tailscale', state:'error', url:'', permanent:true, detail:hint });
     return scheduleRetry(gen, 30000);
   }
@@ -168,104 +150,10 @@ async function startTailscale(gen, fallbackToQuick) {
   }, 30000);
 }
 
-function startCloudflareNamed(gen, { hostname, token }) {
-  const bin = findCloudflared();
-  if (!bin) {
-    store.writeStatus({ mode:'cloudflare', state:'error', url:'', permanent:true, detail:'cloudflared is not installed. Run: brew install cloudflared' });
-    return scheduleRetry(gen, 30000);
-  }
-  activeMode = 'cloudflare';
-  store.writeStatus({ mode:'cloudflare', state:'connecting', url:'', permanent:true, detail:`Connecting Cloudflare tunnel for ${hostname}…` });
-  // Pass TUNNEL_TOKEN via environment, never argv, so it never appears in `ps`.
-  const proc = spawn(bin, ['tunnel', '--no-autoupdate', 'run'], {
-    cwd:root,
-    env:{ ...process.env, TUNNEL_TOKEN:token },
-    stdio:['ignore', 'pipe', 'pipe'],
-  });
-  child = proc;
-  let lastError = '', buf = '';
-  const handle = chunk => {
-    const value = chunk.toString();
-    process.stdout.write(value);
-    if (gen !== generation || child !== proc) return;
-    buf = (buf + value).slice(-8192);
-    if (/Registered tunnel connection/i.test(buf)) {
-      backoffMs = 2000;
-      store.writeStatus({ mode:'cloudflare', state:'connected', url:`https://${hostname}`, permanent:true, detail:`Permanent HTTPS via your Cloudflare tunnel (${hostname}).` });
-    }
-    const errLine = buf.split('\n').find(l => /\b(ERR|failed|invalid|unauthorized)\b/i.test(l) && !/stream \d+ canceled/i.test(l));
-    if (errLine) lastError = errLine.trim().slice(0, 220);
-  };
-  proc.stdout.on('data', handle);
-  proc.stderr.on('data', handle);
-  proc.on('error', error => {
-    if (gen !== generation || child !== proc) return;
-    child = null;
-    store.writeStatus({ mode:'cloudflare', state:'error', url:'', permanent:true, detail:`cloudflared failed: ${error.message}` });
-    scheduleRetry(gen);
-  });
-  proc.on('close', code => {
-    if (gen !== generation || child !== proc) return;
-    child = null;
-    if (stopping) return;
-    store.writeStatus({ mode:'cloudflare', state:'connecting', url:'', permanent:true, detail:lastError || `Tunnel disconnected (exit ${code ?? 1}). Reconnecting…` });
-    scheduleRetry(gen);
-  });
-}
-
-function startCloudflareQuick(gen, note = '') {
-  const bin = findCloudflared();
-  if (!bin) {
-    store.writeStatus({ mode:'quick', state:'error', url:'', permanent:false, detail:'cloudflared is not installed. Run: brew install cloudflared' });
-    return scheduleRetry(gen, 30000);
-  }
-  activeMode = 'quick';
-  store.writeStatus({ mode:'quick', state:'connecting', url:'', permanent:false, detail:note || 'Opening a temporary Cloudflare Quick Tunnel…' });
-  const proc = spawn(bin, ['tunnel', '--no-autoupdate', '--url', `http://127.0.0.1:${port}`], {
-    cwd:root,
-    stdio:['ignore', 'pipe', 'pipe'],
-  });
-  child = proc;
-  let lastError = '', buf = '';
-  const handle = chunk => {
-    const value = chunk.toString();
-    process.stdout.write(value);
-    if (gen !== generation || child !== proc) return;
-    buf = (buf + value).slice(-8192);
-    const matches = buf.match(quickUrl);
-    if (matches?.length) {
-      const url = cleanHttpsUrl(matches.at(-1));
-      if (url) {
-        backoffMs = 2000;
-        store.writeStatus({ mode:'quick', state:'connected', url, permanent:false, detail:note || 'Temporary HTTPS link (changes if the tunnel restarts). Use Tailscale or your own Cloudflare tunnel for a permanent link.' });
-      }
-    }
-    const errLine = buf.split('\n').find(l => /\b(ERR|failed|unable)\b/i.test(l) && !/stream \d+ canceled/i.test(l));
-    if (errLine) lastError = errLine.trim().slice(0, 220);
-  };
-  proc.stdout.on('data', handle);
-  proc.stderr.on('data', handle);
-  proc.on('error', error => {
-    if (gen !== generation || child !== proc) return;
-    child = null;
-    store.writeStatus({ mode:'quick', state:'error', url:'', permanent:false, detail:`cloudflared failed: ${error.message}` });
-    scheduleRetry(gen);
-  });
-  proc.on('close', code => {
-    if (gen !== generation || child !== proc) return;
-    child = null;
-    if (stopping) return;
-    store.writeStatus({ mode:'quick', state:'connecting', url:'', permanent:false, detail:lastError || `Quick Tunnel disconnected (exit ${code ?? 1}). Reconnecting…` });
-    scheduleRetry(gen);
-  });
-}
-
 async function start(gen = ++generation) {
   const cfg = store.readConfig();
   configKey = keyOf(cfg);
-  const ts = cfg.mode === 'auto' ? await probeTailscale({ fresh:true }) : null;
-  if (gen !== generation || stopping) return;
-  const target = effectiveMode(cfg, ts);
+  const target = effectiveMode(cfg);
   await teardownPrevious(target);
   if (gen !== generation || stopping) return;
 
@@ -279,17 +167,7 @@ async function start(gen = ++generation) {
     store.writeStatus({ mode:'custom', state:'connected', url:cfg.customUrl, permanent:true, detail:`Using your custom HTTPS address (${cfg.customUrl}).` });
     return;
   }
-  if (target === 'cloudflare') {
-    if (!cfg.cloudflare.hostname || !cfg.cloudflare.token) {
-      store.writeStatus({ mode:'cloudflare', state:'error', url:'', permanent:true, detail:'Add your domain name and Cloudflare tunnel token in Settings.' });
-      return;
-    }
-    return startCloudflareNamed(gen, cfg.cloudflare);
-  }
-  if (target === 'tailscale') {
-    return startTailscale(gen, cfg.mode === 'auto');
-  }
-  return startCloudflareQuick(gen);
+  return startTailscale(gen);
 }
 
 // Re-apply whenever Settings → Remote access saves a new mode or triggers a reconnect.
@@ -306,10 +184,6 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {
     stopping = true;
     clearTimers();
-    child?.kill(signal);
-    if (!['off', 'custom', 'tailscale'].includes(activeMode)) {
-      store.writeStatus({ mode:activeMode || 'quick', state:'offline', url:'', permanent:false, detail:'Tunnel stopped.' });
-    }
     process.exit(0);
   });
 }

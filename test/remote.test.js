@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { cleanHostname, cleanHttpsUrl, cleanToken, effectiveMode, probeTailscale, resetTailscaleCache, remoteStore, pinTailscaleName, rememberTailscaleName, rememberedTailscaleName } from '../server/remote.js';
+import { cleanHostname, cleanHttpsUrl, effectiveMode, probeTailscale, resetTailscaleCache, remoteStore, pinTailscaleName, rememberTailscaleName, rememberedTailscaleName } from '../server/remote.js';
 
-test('hostname, https url, and token validation reject unsafe values', () => {
+test('hostname and https url validation reject unsafe values', () => {
   assert.equal(cleanHostname('https://Shed.Example.com/path'), 'shed.example.com');
   assert.equal(cleanHostname('bad host'), '');
   assert.equal(cleanHostname('localhost'), '');
@@ -13,15 +13,15 @@ test('hostname, https url, and token validation reject unsafe values', () => {
   assert.equal(cleanHttpsUrl('https://shed.example.com:8443/'), 'https://shed.example.com:8443');
   assert.equal(cleanHttpsUrl('http://shed.example.com'), '');
   assert.equal(cleanHttpsUrl('https://user:pass@shed.example.com'), '');
-  assert.equal(cleanToken('eyJhIjoiMSJ9'), 'eyJhIjoiMSJ9');
-  assert.equal(cleanToken('has space'), '');
 });
 
-test('effectiveMode resolves auto in priority order: cloudflare, tailscale, quick', () => {
-  assert.equal(effectiveMode({ mode:'auto', cloudflare:{ hostname:'a.b.com', token:'tok' } }, { running:true, hostname:'m.ts.net' }), 'cloudflare');
-  assert.equal(effectiveMode({ mode:'auto', cloudflare:{ hostname:'', token:'' } }, { running:true, hostname:'m.ts.net' }), 'tailscale');
-  assert.equal(effectiveMode({ mode:'auto', cloudflare:{ hostname:'', token:'' } }, { running:false, hostname:'' }), 'quick');
-  assert.equal(effectiveMode({ mode:'off', cloudflare:{ hostname:'a.b.com', token:'tok' } }, { running:true, hostname:'m.ts.net' }), 'off');
+test('effectiveMode defaults to tailscale and migrates legacy cloudflare/quick/auto modes', () => {
+  assert.equal(effectiveMode({ mode:'tailscale' }), 'tailscale');
+  assert.equal(effectiveMode({ mode:'custom' }), 'custom');
+  assert.equal(effectiveMode({ mode:'off' }), 'off');
+  assert.equal(effectiveMode({ mode:'auto' }), 'tailscale');
+  assert.equal(effectiveMode({ mode:'quick' }), 'tailscale');
+  assert.equal(effectiveMode({ mode:'cloudflare' }), 'tailscale');
 });
 
 test('probeTailscale parses running Tailscale status JSON cleanly', async () => {
@@ -46,27 +46,29 @@ test('probeTailscale parses running Tailscale status JSON cleanly', async () => 
   assert.equal(stopped.url, '');
 });
 
-test('remoteStore saves config, hides tokens in publicConfig, supports env overrides and tracks status', () => {
+test('remoteStore defaults to tailscale, ignores legacy trycloudflare URLs, and supports custom/off/env overrides', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shed-remote-'));
   try {
     const store = remoteStore(dir, { env:{} });
-    assert.equal(store.publicConfig().mode, 'auto');
-    assert.throws(() => store.saveConfig({ mode:'cloudflare', cloudflare:{ hostname:'shed.example.com' } }), /token/i);
+    assert.equal(store.publicConfig().mode, 'tailscale');
+    assert.throws(() => store.saveConfig({ mode:'quick' }), /valid remote access mode/i);
+    assert.throws(() => store.saveConfig({ mode:'cloudflare' }), /valid remote access mode/i);
     assert.throws(() => store.saveConfig({ mode:'custom', customUrl:'http://insecure.example.com' }), /https/i);
 
-    const saved = store.saveConfig({ mode:'cloudflare', cloudflare:{ hostname:'shed.example.com', token:'secret-token-123' } });
-    assert.equal(saved.mode, 'cloudflare');
-    assert.equal(saved.cloudflare.hostname, 'shed.example.com');
-    assert.equal(saved.cloudflare.hasToken, true);
-    assert.equal(saved.cloudflare.token, undefined, 'raw token must never leak to publicConfig');
+    // Legacy saved config with quick/cloudflare/auto falls back to tailscale cleanly.
+    fs.writeFileSync(store.configFile, JSON.stringify({ mode:'quick' }));
+    assert.equal(store.readConfig().mode, 'tailscale');
 
-    // Keeping hostname without re-entering token preserves the saved token.
-    store.saveConfig({ mode:'cloudflare', cloudflare:{ hostname:'dev.example.com' } });
-    assert.equal(store.readConfig().cloudflare.token, 'secret-token-123');
+    // Legacy trycloudflare status or remote-url file is ignored rather than exposed.
+    fs.writeFileSync(store.urlFile, 'https://old-random.trycloudflare.com\n');
+    assert.equal(store.url(), '');
+    fs.writeFileSync(store.statusFile, JSON.stringify({ mode:'quick', state:'connected', url:'https://old-random.trycloudflare.com', permanent:false }));
+    assert.equal(store.url(), '');
+    assert.equal(store.readStatus().mode, 'tailscale');
 
-    store.writeStatus({ mode:'cloudflare', state:'connected', url:'https://dev.example.com', permanent:true, detail:'Connected' });
-    assert.equal(store.url(), 'https://dev.example.com');
-    assert.equal(fs.readFileSync(store.urlFile, 'utf8').trim(), 'https://dev.example.com');
+    store.writeStatus({ mode:'tailscale', state:'connected', url:'https://mac.tail123.ts.net', permanent:true, detail:'Connected' });
+    assert.equal(store.url(), 'https://mac.tail123.ts.net');
+    assert.equal(fs.readFileSync(store.urlFile, 'utf8').trim(), 'https://mac.tail123.ts.net');
 
     // Custom mode immediately reports connected without needing tunnel.js.
     store.saveConfig({ mode:'custom', customUrl:'https://proxy.example.com/' });

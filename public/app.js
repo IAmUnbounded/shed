@@ -24,7 +24,7 @@ let loadedVersion = document.querySelector('meta[name="shed-version"]')?.content
 // The app's files are kept on the phone by the service worker (sw.js) so it opens without waiting for the tunnel.
 // When the Mac runs a newer Shed, every file is fetched fresh first, all of them, then stored together, then the page
 // reloads, so a reload never mixes old and new files.
-const SHELL_CACHE = 'shed-shell-v12', SHELL_FILES = ['/', '/app.js', '/markdown.js', '/voice.js', '/devices.js', '/factories.js', '/ask.js', '/styles.css', '/theme.css', '/logo.svg', '/manifest.webmanifest'];
+const SHELL_CACHE = 'shed-shell-v13', SHELL_FILES = ['/', '/app.js', '/markdown.js', '/voice.js', '/devices.js', '/factories.js', '/ask.js', '/styles.css', '/theme.css', '/logo.svg', '/manifest.webmanifest'];
 async function reloadFresh() {
   try {
     if (window.caches) {
@@ -812,12 +812,12 @@ async function deviceAction(id, action) { try { await api(`/api/devices/${encode
 $('#device-list').addEventListener('click', e => { const a = e.target.closest('[data-approve]'), r = e.target.closest('[data-revoke]'); if (a) deviceAction(a.dataset.approve, 'approve'); if (r) deviceAction(r.dataset.revoke, 'revoke'); });
 $('#approve-yes').addEventListener('click', () => deviceAction($('#approve-toast').dataset.device, 'approve'));
 $('#approve-no').addEventListener('click', () => deviceAction($('#approve-toast').dataset.device, 'revoke'));
-// Remote access: Tailscale private HTTPS, your own Cloudflare Named Tunnel, instant Quick Tunnel, or custom HTTPS URL.
+// Remote access: Tailscale private permanent HTTPS, custom HTTPS reverse proxy, or local-only.
 // Only the Mac itself can change remote access settings.
-const MODE_LABELS = { auto:'AUTO', tailscale:'TAILSCALE · PERMANENT', cloudflare:'CLOUDFLARE · PERMANENT', quick:'QUICK TUNNEL · TEMPORARY', custom:'CUSTOM · PERMANENT', off:'LOCAL ONLY' };
+const MODE_LABELS = { tailscale:'TAILSCALE · PERMANENT', custom:'CUSTOM · PERMANENT', off:'LOCAL ONLY' };
 function remoteBadgeFor(status = {}) {
   if (status.state === 'off') return ['LOCAL ONLY', ''];
-  if (status.state === 'connected') return [MODE_LABELS[status.mode] || (status.permanent ? 'PERMANENT' : 'TEMPORARY'), 'completed'];
+  if (status.state === 'connected') return [MODE_LABELS[status.mode] || 'PERMANENT', 'completed'];
   if (status.state === 'connecting') return ['CONNECTING', 'running'];
   if (status.state === 'error') return ['NEEDS ATTENTION', 'failed'];
   return ['OFFLINE', 'failed'];
@@ -826,14 +826,13 @@ function renderRemoteSummary(status = {}) {
   const [text, cls] = remoteBadgeFor(status);
   const badge = $('#remote-badge');
   if (badge) { badge.textContent = text; badge.className = `badge ${cls}`; }
-  if ($('#remote-detail')) $('#remote-detail').textContent = status.detail || (status.url ? 'Open this secure link on your phone or another computer, then sign in with your password.' : 'No remote address is active right now.');
-  if ($('#remote-note')) $('#remote-note').textContent = status.permanent ? 'Permanent HTTPS address (survives restarts). Local Wi-Fi address:' : 'Temporary link (changes if the tunnel restarts). Switch to Tailscale or your own Cloudflare tunnel below for a permanent address. Local Wi-Fi:';
+  if ($('#remote-detail')) $('#remote-detail').textContent = status.detail || (status.url ? 'Open this private Tailscale HTTPS link on your phone or another computer, then sign in with your password.' : 'No remote address is active right now.');
+  if ($('#remote-note')) $('#remote-note').textContent = status.url ? 'Permanent private HTTPS address (survives restarts). Local Wi-Fi address:' : 'Sign in to Tailscale on this Mac and your phone for private permanent HTTPS. Local Wi-Fi:';
 }
 function toggleRemoteFields() {
   const mode = $('#remote-mode').value;
-  $('#remote-cf-fields').classList.toggle('hidden', mode !== 'cloudflare');
   $('#remote-custom-fields').classList.toggle('hidden', mode !== 'custom');
-  $('#remote-ts-status').classList.toggle('hidden', !['auto', 'tailscale'].includes(mode));
+  $('#remote-ts-status').classList.toggle('hidden', mode !== 'tailscale');
 }
 async function loadRemote(fresh = false) {
   let data;
@@ -846,14 +845,11 @@ async function loadRemote(fresh = false) {
     ? `Tailscale ready on this Mac: ${ts.url}`
     : ts?.installed
       ? `Tailscale is installed: ${ts.detail}`
-      : 'Tip: Install Tailscale (free) and sign in on your Mac & phone for a private, permanent HTTPS link with zero public exposure.';
+      : 'Install Tailscale (free at tailscale.com) and sign in on your Mac & phone for private, permanent HTTPS with zero public exposure.';
   $('#remote-form').classList.toggle('hidden', !data.canChange);
   $('#remote-reconnect').classList.toggle('hidden', !data.canChange || ['off', 'custom'].includes(data.config?.mode));
   if (data.canChange && !$('#remote-form').contains(document.activeElement)) {
-    $('#remote-mode').value = data.config.mode || 'auto';
-    $('#remote-cf-host').value = data.config.cloudflare?.hostname || '';
-    $('#remote-cf-token').value = '';
-    $('#remote-cf-token').placeholder = data.config.cloudflare?.hasToken ? 'Saved (leave blank to keep current token)' : 'Paste token from Cloudflare Zero Trust';
+    $('#remote-mode').value = ['tailscale', 'custom', 'off'].includes(data.config.mode) ? data.config.mode : 'tailscale';
     $('#remote-custom-url').value = data.config.customUrl || '';
     toggleRemoteFields();
   }
@@ -865,7 +861,7 @@ $('#remote-reconnect').addEventListener('click', async () => {
   const button = $('#remote-reconnect'); button.disabled = true;
   try {
     await api('/api/remote', { method:'POST', body:JSON.stringify({ restart:true }) });
-    remoteFeedback('Reconnecting tunnel…');
+    remoteFeedback('Reconnecting Tailscale HTTPS…');
     setTimeout(() => { loadRemote(true); loadConnect(); }, 3500);
   } catch (error) { remoteFeedback(error.message); }
   finally { button.disabled = false; }
@@ -875,15 +871,10 @@ $('#remote-form').addEventListener('submit', async event => {
   const button = $('#remote-save'); button.disabled = true;
   const mode = $('#remote-mode').value;
   const payload = { mode, restart:true };
-  if (mode === 'cloudflare') {
-    payload.cloudflare = { hostname:$('#remote-cf-host').value.trim() };
-    if ($('#remote-cf-token').value.trim()) payload.cloudflare.token = $('#remote-cf-token').value.trim();
-  }
   if (mode === 'custom') payload.customUrl = $('#remote-custom-url').value.trim();
   try {
     await api('/api/remote', { method:'POST', body:JSON.stringify(payload) });
-    $('#remote-cf-token').value = '';
-    remoteFeedback(mode === 'off' ? 'Remote access turned off.' : mode === 'custom' ? 'Custom HTTPS address saved.' : 'Saved. Applying transport change…');
+    remoteFeedback(mode === 'off' ? 'Remote access turned off.' : mode === 'custom' ? 'Custom HTTPS address saved.' : 'Saved. Applying Tailscale HTTPS…');
     setTimeout(() => { loadRemote(true); loadConnect(); }, 2500);
   } catch (error) { remoteFeedback(error.message); }
   finally { button.disabled = false; }
@@ -2106,8 +2097,8 @@ async function loadConnect() {
     $('#connect-pair-bar')?.classList.toggle('hidden', !hasPair);
     if (hasPair) $('#connect-code').textContent = data.shortCode;
     $('#connect-note').textContent = data.secure
-      ? `${data.permanent ? 'Permanent HTTPS address.' : 'Temporary Quick Tunnel link.'} This QR and 6-digit code pair one device for 10 minutes; your password is still required.`
-      : 'Remote tunnel is not running, so this address only works on the same Wi-Fi as the Mac, over plain http.';
+      ? 'Permanent private HTTPS address. This QR and 6-digit code pair one device for 10 minutes; your password is still required.'
+      : 'Tailscale HTTPS is not running, so this address only works on the same Wi-Fi as the Mac, over plain http.';
     $('#connect-card').classList.toggle('hidden', Boolean(data.phoneConnectedAt));
   } catch {}
 }
@@ -2591,7 +2582,7 @@ function startListening(mode) {
   unlockSpeech();
   if (!speechSupport.recognition) {
     const hint = !speechSupport.secureContext
-      ? 'Voice input requires HTTPS. Open Shed via your Tailscale or Cloudflare link.'
+      ? 'Voice input requires HTTPS. Open Shed via your Tailscale HTTPS link.'
       : 'Speech recognition is not supported in this browser. Try Safari on iOS/Mac or Chrome.';
     showFeedback(hint);
     if (voice.open) $('#voice-hint').textContent = hint;
@@ -2904,7 +2895,7 @@ function populateVoiceSelect() {
 function renderVoiceSettings() {
   const note = $('#voice-support-note');
   if (note) {
-    if (!speechSupport.secureContext) note.textContent = 'Microphone requires HTTPS. Open Shed through your Tailscale or Cloudflare link.';
+    if (!speechSupport.secureContext) note.textContent = 'Microphone requires HTTPS. Open Shed through your Tailscale HTTPS link.';
     else if (speechSupport.recognition && speechSupport.synthesis) note.textContent = 'Ready on this device — microphone dictation and spoken replies are supported.';
     else if (speechSupport.synthesis) note.textContent = 'Spoken replies are ready. Speech recognition is not supported by this browser (try Safari or Chrome).';
     else note.textContent = 'Speech APIs are unavailable in this browser.';

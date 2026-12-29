@@ -45,7 +45,7 @@ fi
 bold "Installing Shed"
 [ "$(uname -s)" = "Darwin" ] || die "Shed runs on macOS: it drives agent sessions in Terminal.app."
 
-# Tools: git, Node 20+, cloudflared. Homebrew installs the missing ones when it is available.
+# Tools: git and Node 20+. Homebrew installs Node when it is available; Tailscale provides private HTTPS.
 need_brew() {
   command -v brew >/dev/null 2>&1 || die "$1 is missing. Install Homebrew (https://brew.sh) or $1, then run this again."
   say "Installing $1 with Homebrew…"
@@ -55,16 +55,10 @@ command -v git >/dev/null 2>&1 || die "git is missing. Run: xcode-select --insta
 if ! command -v node >/dev/null 2>&1; then need_brew "Node.js" node; fi
 NODE_MAJOR="$(node -p 'process.versions.node.split(".")[0]')"
 [ "$NODE_MAJOR" -ge 20 ] || die "Shed needs Node 20 or newer (found $(node -v)). Update it with: brew upgrade node"
-if ! command -v cloudflared >/dev/null 2>&1; then
-  if command -v brew >/dev/null 2>&1; then
-    say "Installing cloudflared with Homebrew…"
-    brew install cloudflared >/dev/null || true
-  elif ! command -v tailscale >/dev/null 2>&1 && [ ! -x /Applications/Tailscale.app/Contents/MacOS/Tailscale ]; then
-    die "Install cloudflared (via Homebrew: https://brew.sh) or Tailscale (https://tailscale.com), then run this again."
-  fi
+if ! command -v tailscale >/dev/null 2>&1 && [ ! -x /Applications/Tailscale.app/Contents/MacOS/Tailscale ]; then
+  say "Tailscale not found yet. Install Tailscale (https://tailscale.com) and sign in on your Mac & phone for private permanent HTTPS."
 fi
 NODE="$(command -v node)"
-CLOUDFLARED="$(command -v cloudflared 2>/dev/null || true)"
 
 found=""
 for agent in claude codex gemini opencode pi agy; do command -v "$agent" >/dev/null 2>&1 && found="$found $agent"; done
@@ -98,7 +92,6 @@ plist() {
   x_home="$(xml_escape "$HOME")"
   x_path="$(xml_escape "$HOME/.local/bin:$PATH")"
   x_port="$(xml_escape "$PORT")"
-  x_cf="$(xml_escape "$CLOUDFLARED")"
   cat > "$AGENTS/$LABEL.$name.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -111,7 +104,6 @@ plist() {
     <key>HOME</key><string>$x_home</string>
     <key>PATH</key><string>$x_path</string>
     <key>PORT</key><string>$x_port</string>
-    <key>CLOUDFLARED</key><string>$x_cf</string>
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
