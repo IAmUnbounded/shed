@@ -20,7 +20,7 @@ Plain Node (ES modules, no build step, no framework). Two dependencies (`qrcode`
 - Try changes beside it with another `PORT`, plus `SHED_DATA_DIR`, `SHED_FACTORIES_DIR`, `SHED_TOKEN` and `SHED_MESH=0`.
 
 ## Current state
-- Factories: Team tab with device, harness, model and skip permissions per agent; same controls in the Run dialog and on live agents.
+- Factories: Team tab with device, harness, model and skip permissions per agent; same controls in the Run dialog and on live agents. Live runs include a `Files` tab (`/api/factory-runs/:id/files`) and clickable chat file chips matching normal session chat.
 - Command center and Sessions have a device picker (All, this Mac, each other device running Shed). Picking one also makes new sessions start there; the composers have their own Device choice too.
 - An open conversation can switch device from its message box ("On mac" menu). Claude resumes with its full history; other harnesses start a new session that reads the old one. Not possible yet: attaching files when starting on or switching to another device, and switching between two devices that are both not this Mac when the project has to be copied.
 - An agent's question (approval, choice, form, plan) is a card in the chat, in place of the message box while it is open; also in the Terminal tab, sign-in windows and for a factory's lead. Codex 0.180+ asks without stopping: those questions are messages with tappable options, read from its history.

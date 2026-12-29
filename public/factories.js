@@ -33,7 +33,8 @@ const fState = {
   runDetail: null,
   runDetailV: '',
   phoneChat: true, // phone only: the run shows the chat, or one of the side tabs
-  runSideTab: 'squad', // 'squad' | 'storage' | 'activity'
+  runSideTab: 'squad', // 'squad' | 'files' | 'storage' | 'activity'
+  runFiles: { runId: '', list: [], root: '', total: 0, loaded: false, all: false, query: '', at: 0 },
   runStorageScope: 'run', // 'run' | 'shared'
   runOpenFile: null, // { scope, path, content, editable, dirty, isNew }
   controlledAgentId: null, // subagent card expanded for direct instructions
@@ -75,6 +76,39 @@ const AGENT_STATUS_META = {
 
 const esc = v => h.escapeHtml(v);
 const fmtSize = n => n > 1e6 ? `${(n / 1e6).toFixed(1)} MB` : n > 1e3 ? `${Math.round(n / 1e3)} KB` : `${n || 0} B`;
+const fileIcon = kind => ({ video:'▶', image:'▣', audio:'♪', application:'⇩', text:'≡' })[kind] || '⇩';
+const facFileUrl = (runId, file, download) => `/api/factory-runs/${enc(runId)}/file?path=${enc(file)}${download ? '&download=1' : ''}`;
+const facFileBase = p => String(p || 'download').split('/').pop() || 'download';
+function facFileChips(text, runId) {
+  const rf = fState.runFiles;
+  if (!runId || rf.runId !== runId || !rf.list?.length || !text) return '';
+  const mentioned = new Set((String(text).match(/[\w.~\-/]+\.(?:mp4|mov|webm|m4v|gif|png|jpe?g|webp|svg|mp3|wav|m4a|pdf|zip|csv|srt|pptx|docx|xlsx)\b/gi) || []).map(m => m.split('/').pop().toLowerCase()));
+  const hits = rf.list.filter(f => mentioned.has(facFileBase(f.path).toLowerCase())).slice(0, 6);
+  return hits.length ? `<div class="file-chips">${hits.map(f => { const name = facFileBase(f.path); return `<a class="file-chip" href="${facFileUrl(runId, f.path, true)}" download="${esc(name)}" data-download data-filename="${esc(name)}" data-size="${f.size}" title="Download ${esc(f.path)}"><span>${fileIcon(f.kind)}</span>${esc(name)}<small>${fmtSize(f.size)}</small></a>`; }).join('')}</div>` : '';
+}
+async function loadRunFiles(runId, force = false) {
+  if (!runId) return;
+  const rf = fState.runFiles;
+  if (!force && rf.runId === runId && rf.loaded && Date.now() - rf.at < 8000) return;
+  try {
+    const data = await h.api(`/api/factory-runs/${enc(runId)}/files`);
+    if (fState.activeRunId !== runId) return;
+    const prevKey = rf.runId === runId ? rf.list.map(f => `${f.path}:${f.modifiedAt}:${f.size}`).join('|') : '';
+    const list = data.files || [];
+    const nextKey = list.map(f => `${f.path}:${f.modifiedAt}:${f.size}`).join('|');
+    fState.runFiles = { runId, list, root: data.root || '', total: data.total || list.length, loaded: true, all: rf.runId === runId ? rf.all : false, query: rf.runId === runId ? rf.query : '', at: Date.now() };
+    const flTab = document.querySelector('[data-act="run-side-tab"][data-tab="files"]');
+    if (flTab) flTab.textContent = `Files (${list.length})`;
+    if (prevKey !== nextKey && fState.mode === 'run' && fState.runDetail?.run?.id === runId) {
+      if (fState.runSideTab === 'files') fState.forceSide = true;
+      renderRunView(true);
+    }
+  } catch {
+    if (fState.activeRunId !== runId) return;
+    fState.runFiles = { runId, list: [], root: '', total: 0, loaded: true, all: false, query: '', at: Date.now() };
+    if (fState.runSideTab === 'files' && fState.mode === 'run') { fState.forceSide = true; renderRunView(true); }
+  }
+}
 const harnessLabel = id => id === 'auto' ? '✦ Auto' : (h.harnessNames[id] || id);
 const effectiveSpriteHarness = id => (!id || id === 'auto') ? 'gemini' : id;
 
@@ -153,6 +187,7 @@ function enterRun(runId) {
   fState.activeRunId = runId;
   fState.runDetailV = '';
   fState.runSideTab = 'squad';
+  fState.runFiles = { runId, list: [], root: '', total: 0, loaded: false, all: false, query: '', at: 0 };
   fState.phoneChat = true;
   fState.runOpenFile = null;
   fState.controlledAgentId = null;
@@ -251,6 +286,7 @@ async function loadRunDetail(runId, silent = false) {
     else fState.runs.unshift(data.run);
     updateNavBadge();
     renderInboxFactories();
+    loadRunFiles(runId, !silent);
     // Clear pending optimistic messages once transcript/task has moved
     if (fState.pendingOrchMsgs.length) {
       const msgTexts = (data.orchestrator?.messages || []).filter(m => m.role === 'user').map(m => m.text);
@@ -998,7 +1034,7 @@ function renderRunView(silent = false) {
       const text = m.role === 'user' ? cleanOrchUserMessage(m.text, run.prompt) : m.text;
       return `<div class="message ${esc(m.role)}">
         <div class="message-label"><span>${m.role === 'user' ? 'YOU' : `★ ${esc((orchAgent?.name || 'ORCHESTRATOR').toUpperCase())}`} ${m.at ? `· ${h.relative(m.at)}` : ''}</span></div>
-        ${m.role === 'user' ? `<div class="message-body">${esc(text)}</div>` : `<div class="message-body md">${h.renderMarkdown(text)}</div>`}
+        ${m.role === 'user' ? `<div class="message-body">${esc(text)}</div>` : `<div class="message-body md">${h.renderMarkdown(text)}</div>${facFileChips(text, run.id)}`}
       </div>`;
     }).join('');
   } else {
@@ -1009,7 +1045,7 @@ function renderRunView(silent = false) {
       </div>
       ${orchInfo.task?.output ? `<div class="message assistant">
         <div class="message-label"><span>★ ${esc((orchAgent?.name || 'ORCHESTRATOR').toUpperCase())} · ${esc((orchInfo.task.status || '').toUpperCase())}</span></div>
-        <div class="message-body md">${h.renderMarkdown(orchInfo.task.output)}</div>
+        <div class="message-body md">${h.renderMarkdown(orchInfo.task.output)}</div>${facFileChips(orchInfo.task.output, run.id)}
       </div>` : ''}
       ${orchInfo.task?.error ? `<div class="message"><div class="message-label">DETAILS</div><div class="message-body">${esc(orchInfo.task.error)}</div></div>` : ''}`;
   }
@@ -1061,9 +1097,10 @@ function renderRunView(silent = false) {
     }
     const sideBox = $('#fac-run-side-body');
     const sidePrint = h.fingerprint(sideHtml);
-    // Avoid clobbering active inline storage editor or subagent control/settings editing (including after iOS keyboard blur!)
+    // Avoid clobbering active inline storage editor, subagent control/settings editing, file search input, or open media previews!
     const hasUnsentAgentDraft = Boolean(fState.controlledAgentId && (fState.agentDrafts[fState.controlledAgentId] || '').trim());
-    const editingInline = Boolean(document.activeElement?.closest('.fac-file-editor, .fac-worker-control')) || Boolean(fState.editingAgentId) || hasUnsentAgentDraft;
+    const watchingFilePreview = fState.runSideTab === 'files' && Boolean(sideBox?.querySelector('.file-preview:not(.hidden)') || document.activeElement?.closest('#fac-files-filter'));
+    const editingInline = Boolean(document.activeElement?.closest('.fac-file-editor, .fac-worker-control')) || Boolean(fState.editingAgentId) || hasUnsentAgentDraft || watchingFilePreview;
     if (sideBox && (fState.forceSide || (!editingInline && sideBox.dataset.print !== sidePrint))) {
       sideBox.innerHTML = sideHtml;
       sideBox.dataset.print = sidePrint;
@@ -1071,9 +1108,11 @@ function renderRunView(silent = false) {
     fState.forceSide = false;
     // Update side tab counters
     const sqTab = document.querySelector('[data-act="run-side-tab"][data-tab="squad"]');
+    const flTab = document.querySelector('[data-act="run-side-tab"][data-tab="files"]');
     const stTab = document.querySelector('[data-act="run-side-tab"][data-tab="storage"]');
     const acTab = document.querySelector('[data-act="run-side-tab"][data-tab="activity"]');
     if (sqTab) sqTab.textContent = `Squad (${(run.agents || []).length})`;
+    if (flTab) flTab.textContent = `Files (${fState.runFiles.runId === run.id ? fState.runFiles.list.length : 0})`;
     if (stTab) stTab.textContent = `Storage (${(detail.storage?.run?.files?.length || 0) + (detail.storage?.shared?.files?.length || 0)})`;
     if (acTab) acTab.textContent = `Activity (${(run.delegations?.length || 0) + (run.logs?.length || 0)})`;
     return;
@@ -1122,6 +1161,7 @@ function renderRunView(silent = false) {
         <div class="fac-insp-tabs" role="tablist">
           <button type="button" class="fac-chat-tab" data-act="run-chat-tab">Chat</button>
           <button type="button" class="${fState.runSideTab === 'squad' ? 'active' : ''}" data-act="run-side-tab" data-tab="squad">Squad (${(run.agents || []).length})</button>
+          <button type="button" class="${fState.runSideTab === 'files' ? 'active' : ''}" data-act="run-side-tab" data-tab="files">Files (${fState.runFiles.runId === run.id ? fState.runFiles.list.length : 0})</button>
           <button type="button" class="${fState.runSideTab === 'storage' ? 'active' : ''}" data-act="run-side-tab" data-tab="storage">Storage (${(detail.storage?.run?.files?.length || 0) + (detail.storage?.shared?.files?.length || 0)})</button>
           <button type="button" class="${fState.runSideTab === 'activity' ? 'active' : ''}" data-act="run-side-tab" data-tab="activity">Activity (${(run.delegations?.length || 0) + (run.logs?.length || 0)})</button>
         </div>
@@ -1151,8 +1191,36 @@ function mountLeadQuestion() {
   });
 }
 
+function renderFacFilesRowsHtml(runId) {
+  const rf = fState.runFiles, list = rf.runId === runId ? rf.list : [];
+  const q = (rf.query || '').trim().toLowerCase();
+  const matches = list.map((f, i) => [f, i]).filter(([f]) => !q || f.path.toLowerCase().includes(q));
+  const shown = rf.all || q ? matches : matches.slice(0, 60);
+  if (!shown.length) return '<div class="files-empty">No file matches that.</div>';
+  return shown.map(([f, i]) => {
+    const name = facFileBase(f.path);
+    const dirPart = f.path.includes('/') ? `${f.path.slice(0, f.path.lastIndexOf('/'))} · ` : '';
+    return `<div class="file-row" data-fac-file-index="${i}"><button class="file-main" type="button" data-act="fac-file-preview" data-idx="${i}"><span class="file-icon ${esc(f.kind)}">${fileIcon(f.kind)}</span><span class="file-name"><b>${esc(name)}</b><small>${esc(dirPart)}${fmtSize(f.size)} · ${h.relative(f.modifiedAt)}</small></span></button><a class="file-download" href="${facFileUrl(runId, f.path, true)}" download="${esc(name)}" data-download data-filename="${esc(name)}" data-size="${f.size}" aria-label="Download ${esc(f.path)}">Download</a><div class="file-preview hidden"></div></div>`;
+  }).join('') + (shown.length < matches.length ? `<button class="pill files-more" type="button" data-act="fac-files-more">Show all ${matches.length} files</button>` : '');
+}
+
 function renderRunSidePanelHtml(detail) {
   const run = detail.run;
+  if (fState.runSideTab === 'files') {
+    const rf = fState.runFiles;
+    if (rf.runId !== run.id || !rf.loaded) return '<div class="files-empty" style="padding:18px">Looking for files in this project…</div>';
+    if (!rf.list.length) {
+      return `<div class="fac-files-panel"><div class="fac-storage-bar"><button class="pill" type="button" data-act="fac-files-refresh">Refresh</button></div><div class="files-empty">No videos, images, PDFs or other shareable files in <b>${esc(rf.root || h.projectName(run.cwd))}</b> yet.</div></div>`;
+    }
+    return `<div class="fac-files-panel">
+      <div class="fac-files-top">
+        <div class="files-head" style="margin:0">${rf.list.length} file${rf.list.length === 1 ? '' : 's'} in <b>${esc(rf.root || h.projectName(run.cwd))}</b>, newest first${rf.total > rf.list.length ? ` (the ${rf.list.length} newest of ${rf.total})` : ''}</div>
+        <button class="pill" type="button" data-act="fac-files-refresh">Refresh</button>
+      </div>
+      ${rf.list.length > 60 ? `<input class="files-filter" id="fac-files-filter" type="search" value="${esc(rf.query || '')}" placeholder="Find a file by name or folder…" autocomplete="off">` : ''}
+      <div id="fac-files-list">${renderFacFilesRowsHtml(run.id)}</div>
+    </div>`;
+  }
   if (fState.runSideTab === 'storage') {
     const scope = fState.runStorageScope;
     const activeSt = scope === 'shared' ? (detail.storage?.shared || { dir: run.storageDir, files: [] }) : (detail.storage?.run || { dir: run.runStorageDir, files: [] });
@@ -1798,7 +1866,48 @@ async function onRootClick(e) {
     if (fState.phoneChat) { const stream = $('#fac-orch-messages'); if (stream) stream.scrollTop = stream.scrollHeight; return; }
     fState.runSideTab = btn.dataset.tab; fState.forceSide = true;
     document.querySelectorAll('[data-act="run-side-tab"]').forEach(el => el.classList.toggle('active', el === btn));
+    if (fState.runSideTab === 'files' && fState.activeRunId) loadRunFiles(fState.activeRunId, true);
     renderRunView(true); return;
+  }
+  if (act === 'fac-files-refresh' && fState.activeRunId) { loadRunFiles(fState.activeRunId, true); return; }
+  if (act === 'fac-files-more' && fState.activeRunId) {
+    fState.runFiles.all = true;
+    const listEl = $('#fac-files-list');
+    if (listEl) listEl.innerHTML = renderFacFilesRowsHtml(fState.activeRunId);
+    return;
+  }
+  if (act === 'fac-file-preview' && fState.activeRunId) {
+    const f = fState.runFiles.list[Number(btn.dataset.idx)];
+    const row = btn.closest('.file-row'), preview = row?.querySelector('.file-preview');
+    if (!f || !preview) return;
+    if (!preview.classList.contains('hidden')) { preview.classList.add('hidden'); preview.innerHTML = ''; return; }
+    const src = facFileUrl(fState.activeRunId, f.path, false), dlSrc = facFileUrl(fState.activeRunId, f.path, true), name = facFileBase(f.path);
+    const isPdf = /\.pdf$/i.test(f.path);
+    if (f.kind === 'video') {
+      preview.innerHTML = `<video src="${src}" controls playsinline preload="metadata"></video>`;
+    } else if (f.kind === 'image') {
+      preview.innerHTML = `<img src="${src}" alt="${esc(f.path)}">`;
+    } else if (f.kind === 'audio') {
+      preview.innerHTML = `<audio src="${src}" controls></audio>`;
+    } else if (f.kind === 'text') {
+      preview.innerHTML = '<div class="files-empty">Loading preview…</div>';
+      preview.classList.remove('hidden');
+      try {
+        const res = await fetch(src, { credentials:'same-origin', headers:{ Range:'bytes=0-131071' } });
+        const text = res.ok ? await res.text() : '';
+        const truncated = f.size > 131072 ? '<div class="files-head">Showing first 128 KB — tap Download for the full file.</div>' : '';
+        preview.innerHTML = `${truncated}<pre class="file-text-preview">${esc(text)}</pre>`;
+      } catch {
+        preview.innerHTML = `<div class="file-preview-actions"><a class="text-action" href="${dlSrc}" download="${esc(name)}" data-download data-filename="${esc(name)}" data-size="${f.size}">Download ${esc(name)}</a></div>`;
+      }
+      return;
+    } else if (isPdf) {
+      preview.innerHTML = `<div class="file-preview-actions"><button class="pill" type="button" data-open-file-viewer="${esc(src)}" data-download-url="${esc(dlSrc)}" data-filename="${esc(name)}" data-size="${f.size}">Preview PDF</button><a class="text-action" href="${dlSrc}" download="${esc(name)}" data-download data-filename="${esc(name)}" data-size="${f.size}">Download ${esc(name)}</a></div>`;
+    } else {
+      preview.innerHTML = `<div class="file-preview-actions"><a class="text-action" href="${dlSrc}" download="${esc(name)}" data-download data-filename="${esc(name)}" data-size="${f.size}">Download ${esc(name)}</a></div>`;
+    }
+    preview.classList.remove('hidden');
+    return;
   }
   if (act === 'storage-scope') { fState.runStorageScope = btn.dataset.scope; fState.runOpenFile = null; fState.forceSide = true; renderRunView(true); return; }
   if (act === 'steer-orch') return sendOrchMessage(true);
@@ -1915,6 +2024,12 @@ async function onRootClick(e) {
 }
 
 function onRootInput(e) {
+  if (e.target.id === 'fac-files-filter' && fState.activeRunId) {
+    fState.runFiles.query = e.target.value;
+    const listEl = $('#fac-files-list');
+    if (listEl) listEl.innerHTML = renderFacFilesRowsHtml(fState.activeRunId);
+    return;
+  }
   if (e.target.dataset?.agentDraft) {
     fState.agentDrafts[e.target.dataset.agentDraft] = e.target.value;
     return;

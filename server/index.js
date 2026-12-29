@@ -2029,7 +2029,7 @@ function parseDownloadTarget(rawUrl) {
   try { parsed = new URL(s, 'http://x'); } catch { return null; }
   if (parsed.origin !== 'http://x') return null;
   const p = parsed.pathname;
-  if (/^\/api\/(sessions|tasks)\/.+\/file$/.test(p) || /^\/api\/factories\/[\w-]{1,40}\/storage\/file$/.test(p)) {
+  if (/^\/api\/(sessions|tasks)\/.+\/file$/.test(p) || /^\/api\/factories\/[\w-]{1,40}\/storage\/file$/.test(p) || /^\/api\/factory-runs\/[\w-]{1,40}\/file$/.test(p)) {
     return { pathname: p, search: parsed.search };
   }
   return null;
@@ -2061,6 +2061,15 @@ async function serveTicketDownload(req, res, target) {
   query.set('download', '1');
   const facMatch = target.pathname.match(/^\/api\/factories\/([\w-]{1,40})\/storage\/file$/);
   if (facMatch) return streamFactoryStorageFile(req, res, facMatch[1], query, true);
+  const facRunFileMatch = target.pathname.match(/^\/api\/factory-runs\/([\w-]{1,40})\/file$/);
+  if (facRunFileMatch) {
+    const run = factories.getRun(facRunFileMatch[1]);
+    const root = run?.cwd;
+    if (!root || root === '/' || !fs.existsSync(root)) return send(res, 404, { error:'This factory run has no project folder on the Mac.' });
+    const file = resolveInside(root, query.get('path'));
+    if (!file) return send(res, 404, { error:'That file is not available.' });
+    return sendFile(req, res, file, true);
+  }
   const remoteMatch = target.pathname.match(/^\/api\/sessions\/([^/]+)\/file$/);
   if (remoteMatch && mesh.splitDevice(decodeURIComponent(remoteMatch[1])).device) {
     const { device, id } = mesh.splitDevice(decodeURIComponent(remoteMatch[1]));
@@ -2730,6 +2739,17 @@ const server = http.createServer(async (req, res) => {
       } catch (error) {
         return send(res, error.status || 400, { error: error.message });
       }
+    }
+    const facRunFiles = pathname.match(/^\/api\/factory-runs\/([\w-]{1,40})\/(files|file)$/);
+    if (facRunFiles && (req.method === 'GET' || (req.method === 'HEAD' && facRunFiles[2] === 'file'))) {
+      const run = factories.getRun(facRunFiles[1]);
+      const root = run?.cwd;
+      if (!root || root === '/' || !fs.existsSync(root)) return send(res, 404, { error:'This factory run has no project folder on the Mac.' });
+      if (facRunFiles[2] === 'files') return send(res, 200, { root:path.basename(root), ...listArtifacts(root) });
+      const query = new URL(req.url, 'http://x').searchParams;
+      const file = resolveInside(root, query.get('path'));
+      if (!file) return send(res, 404, { error:'That file is not available.' });
+      return sendFile(req, res, file, query.get('download') === '1');
     }
     const facRunDetail = pathname.match(/^\/api\/factory-runs\/([\w-]{1,40})$/);
     if (facRunDetail && req.method === 'GET') {

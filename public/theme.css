@@ -577,6 +577,8 @@ img.brand-mark { background: none; image-rendering: pixelated; }
 .fac-file-preview { margin: 8px 0 12px; }
 .fac-file-preview video, .fac-file-preview img { display: block; width: 100%; max-height: 50vh; border-radius: 10px; background: #000; object-fit: contain; }
 .fac-file-preview audio { width: 100%; }
+.fac-files-panel { padding: 12px 14px 18px; }
+.fac-files-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
 .file-viewer { position: fixed; inset: 0; z-index: 120; display: flex; flex-direction: column; background: var(--bg); }
 .file-viewer.hidden { display: none; }
 .file-viewer-head { flex: none; display: flex; align-items: center; gap: 10px; padding: max(10px, env(safe-area-inset-top)) 14px 10px; border-bottom: 1px solid var(--line); background: var(--surface); }

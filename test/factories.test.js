@@ -355,6 +355,38 @@ test('end-to-end: create factory, manage common storage, run multi-agent delegat
     assert.ok(detail.storage.run.files.some(f => f.path === 'artifacts/API_REPORT.md'));
     assert.ok(detail.storage.shared.files.some(f => f.path === 'CONVENTIONS.md'));
 
+    // 3b. Project artifact files for a factory run (same Files view + chips as normal sessions)
+    fs.mkdirSync(path.join(project, 'out'), { recursive: true });
+    fs.writeFileSync(path.join(project, 'out', 'preview.png'), 'PNGDATA');
+    const runFiles = await req(`/api/factory-runs/${runId}/files`);
+    assert.equal(runFiles.status, 200);
+    assert.ok(runFiles.json.files.some(f => f.path === path.join('out', 'preview.png') && f.kind === 'image'));
+    const runFileInline = await fetch(`http://127.0.0.1:${port}/api/factory-runs/${runId}/file?path=${encodeURIComponent('out/preview.png')}`, {
+      headers: { Authorization: 'Bearer test-token-123' },
+    });
+    assert.equal(runFileInline.status, 200);
+    assert.equal(runFileInline.headers.get('content-type'), 'image/png');
+    assert.equal(await runFileInline.text(), 'PNGDATA');
+    const runFileDl = await fetch(`http://127.0.0.1:${port}/api/factory-runs/${runId}/file?path=${encodeURIComponent('out/preview.png')}&download=1`, {
+      headers: { Authorization: 'Bearer test-token-123' },
+    });
+    assert.equal(runFileDl.status, 200);
+    assert.equal(runFileDl.headers.get('content-type'), 'application/octet-stream');
+    assert.match(runFileDl.headers.get('content-disposition') || '', /^attachment; filename="preview\.png"/);
+    const runFileEsc = await fetch(`http://127.0.0.1:${port}/api/factory-runs/${runId}/file?path=${encodeURIComponent('../outside.png')}`, {
+      headers: { Authorization: 'Bearer test-token-123' },
+    });
+    assert.equal(runFileEsc.status, 404);
+    const ticketRes = await req('/api/download-ticket', {
+      method: 'POST',
+      body: JSON.stringify({ url: `/api/factory-runs/${runId}/file?path=${encodeURIComponent('out/preview.png')}&download=1` }),
+    });
+    assert.equal(ticketRes.status, 200);
+    const viaTicket = await fetch(`http://127.0.0.1:${port}${ticketRes.json.url}`);
+    assert.equal(viaTicket.status, 200);
+    assert.equal(viaTicket.headers.get('content-type'), 'application/octet-stream');
+    assert.equal(await viaTicket.text(), 'PNGDATA');
+
     // 4. User talks directly to the Main Orchestrator
     const msgRes = await req(`/api/factory-runs/${runId}/message`, {
       method: 'POST',
