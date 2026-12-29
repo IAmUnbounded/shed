@@ -109,7 +109,7 @@ export const LaunchScene: React.FC<{shots: Shots; fx?: string}> = ({shots, fx = 
         {on('dof') ? <DepthOfField ref={dof} target={DOF_TARGET} focusRange={0.1} bokehScale={4} resolutionScale={0.75} /> : <></>}
         {on('bloom') ? <Bloom mipmapBlur intensity={0.6} luminanceThreshold={0.95} luminanceSmoothing={0.1} /> : <></>}
         {on('tone') ? <ToneMapping mode={ToneMappingMode.NEUTRAL} /> : <></>}
-        {on('vig') ? <Vignette offset={0.22} darkness={0.72} /> : <></>}
+        {on('vig') ? <Vignette offset={f >= T.factories && f < T.switchDev ? 0.36 : 0.22} darkness={f >= T.factories && f < T.switchDev ? 0.28 : 0.72} /> : <></>}
         {on('noise') ? <Noise premultiply blendFunction={BlendFunction.SCREEN} opacity={0.08} /> : <></>}
       </EffectComposer>}
     </>

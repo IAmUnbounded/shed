@@ -7,7 +7,7 @@ export type V3 = [number, number, number];
 
 // The music runs at 114.29 bpm: one beat is 15.75 frames and one bar (four beats) is 63 frames = 2.1 s,
 // so cuts and hits land on beats. The drop is bar 5 (frame 315 = 10.5 s); from bar 10 (frame 630) each bar or two
-// shows one feature; the logo is bar 31 (frame 1953 = 65.1 s). scripts/launch-music.py uses the same frames.
+// shows one feature; the logo is bar 33 (frame 2079 = 69.3 s). scripts/launch-music.py uses the same frames.
 export const BEAT = 15.75;
 export const T = {
   whip: 112, s2: 132, land: 158, s3: 221, drop: 315, s5: 378, swap: 394, hop1: 410, s6: 441,
@@ -15,29 +15,32 @@ export const T = {
   s7: 520, wake: 524, tap: 567, approved: 572,
   // select options & checkboxes directly inside the chat (multi-select AskCard)
   askForm: 630, askPickTap: 668, askPicked: 673, askConfirmTap: 710, askConfirmed: 715,
+  // hit a usage limit mid-chat -> switch harness (Hand off to Codex with full transcript & git diff)
+  handoff: 756, handoffRouteTap: 794, handoffReady: 799, handoffSendTap: 842, handoffDone: 848,
   // share a post from another app: tap share, pick Send to Shed, say what to do, the Shortcut answers
-  share: 756, shareTap: 768, sheet: 772, sendTap: 794, ask: 800, noteFrom: 808, noteTo: 836, doneTap: 844, banner: 850,
+  share: 882, shareTap: 894, sheet: 898, sendTap: 920, ask: 926, noteFrom: 934, noteTo: 962, doneTap: 970, banner: 976,
   // the same session on the phone and the Mac: type on the phone, it lands on the Mac
-  devices: 882, devType: 894, devTypeTo: 928, devSend: 936, devSent: 940, devCut: 945, macSent: 952,
+  devices: 1008, devType: 1020, devTypeTo: 1054, devSend: 1062, devSent: 1066, devCut: 1071, macSent: 1078,
   // a new session from the phone
-  start: 1008, startType: 1013, startTypeTo: 1034, startSend: 1040, startSent: 1044,
-  voice: 1071, voiceFrom: 1080, voiceTo: 1118,
-  talk: 1134,
-  review: 1197, shipTap: 1266, shipped: 1272,
-  compare: 1323,
-  factories: 1386, factoriesRun: 1449,
-  mesh: 1512,
-  switchDev: 1575, switchTap: 1624, switched: 1630,
-  rapid: 1701, rapid2: 1733, rapid3: 1764, rapid4: 1796,
-  s9: 1827, turn: 1837, happy: 1851, hop2: 1861,
-  logo: 1953, end: 2088,
+  start: 1134, startType: 1139, startTypeTo: 1160, startSend: 1166, startSent: 1170,
+  voice: 1197, voiceFrom: 1206, voiceTo: 1244,
+  talk: 1260,
+  review: 1323, shipTap: 1392, shipped: 1398,
+  compare: 1449,
+  factories: 1512, factoriesRun: 1575,
+  mesh: 1638,
+  switchDev: 1701, switchTap: 1750, switched: 1756,
+  rapid: 1827, rapid2: 1859, rapid3: 1890, rapid4: 1922,
+  s9: 1953, turn: 1963, happy: 1977, hop2: 1987,
+  logo: 2079, end: 2214,
 };
 
 /** The numbered feature captions: [first frame, last frame, text]. */
 export const CAPTIONS: [number, number, string][] = [
   [T.s6 + 8, T.s7, 'Every coding agent in one tab'],
   [T.s7 + 10, T.askForm, 'Approve edits right in the chat'],
-  [T.askForm + 6, T.share, 'Select options & checkboxes in chat'],
+  [T.askForm + 6, T.handoff, 'Select options & checkboxes in chat'],
+  [T.handoff + 6, T.share, 'Hit a limit? Switch agent mid-chat'],
   [T.share + 6, T.devices, 'Share from any app to start a session'],
   [T.devices + 6, T.start, 'One session, on every device'],
   [T.start + 6, T.voice, 'Start new sessions from anywhere'],
@@ -145,7 +148,9 @@ export const camAt = (f: number): Cam => {
     return {pos, look, fov: 28, focus: look, range: 0.06, bokeh: 4};
   }
   // In-chat multi-select form: tick options and tap Confirm right inside the chat.
-  if (f < T.share) return phoneShot(f, T.askForm, T.share, [0.5, 0.56], [0.5, 0.64], [0, 0.21, 0.115], [0, 0.195, 0.105]);
+  if (f < T.handoff) return phoneShot(f, T.askForm, T.handoff, [0.5, 0.56], [0.5, 0.64], [0, 0.21, 0.115], [0, 0.195, 0.105]);
+  // Mid-chat harness handoff when usage limits fill up: switch Claude -> Codex right inside the chat.
+  if (f < T.share) return phoneShot(f, T.handoff, T.share, [0.5, 0.58], [0.5, 0.5], [0, 0.215, 0.118], [0, 0.2, 0.108]);
   // From here on, one shot per feature. Phone close-ups look down at the phone on the desk; laptop close-ups glide
   // over the browser.
   // sharing: the camera follows the action from the share button to the sheet, the question, then the reply banner
@@ -170,9 +175,9 @@ export const camAt = (f: number): Cam => {
     return {pos: add3(add3(look, onPhoneAxes([0, 0.2, 0.11])), handheld(f, 0.5)), look, fov: 28, focus: look, range: 0.05, bokeh: 4};
   }
   if (f < T.factories) return screenShot(f, T.compare, T.factories, [0.5, 0.56], [0.8, 0.58], [0.04, 0.045, 0.2]);
-  if (f < T.factoriesRun) return screenShot(f, T.factories, T.factoriesRun, [0.52, 0.43], [0.64, 0.45], [0.01, 0.045, 0.245]);
-  if (f < T.mesh) return screenShot(f, T.factoriesRun, T.mesh, [0.4, 0.46], [0.7, 0.48], [-0.01, 0.045, 0.22]);
-  if (f < T.switchDev) return screenShot(f, T.mesh, T.switchDev, [0.36, 0.5], [0.58, 0.52], [0.01, 0.04, 0.23]);
+  if (f < T.factoriesRun) return clearScreenShot(f, T.factories, T.factoriesRun, [0.54, 0.44], [0.57, 0.47], 0.34, 0.31);
+  if (f < T.mesh) return clearScreenShot(f, T.factoriesRun, T.mesh, [0.55, 0.48], [0.58, 0.51], 0.36, 0.33);
+  if (f < T.switchDev) return clearScreenShot(f, T.mesh, T.switchDev, [0.52, 0.48], [0.55, 0.53], 0.34, 0.31);
   if (f < T.rapid) return phoneShot(f, T.switchDev, T.rapid, [0.5, 0.72], [0.5, 0.58], [0, 0.21, 0.115], [0, 0.195, 0.105]);
   if (f < T.rapid2) return phoneShot(f, T.rapid, T.rapid2, [0.5, 0.52], [0.5, 0.56], [0, 0.2, 0.11], [0, 0.19, 0.1]);
   if (f < T.rapid3) return screenShot(f, T.rapid2, T.rapid3, [0.33, 0.56], [0.38, 0.6], [0.05, 0.05, 0.17]);
@@ -201,6 +206,14 @@ const screenShot = (f: number, a: number, b: number, uv0: [number, number], uv1:
   const t = inOut(ramp(f, a, b));
   const look = mix3(screenPoint(uv0[0], uv0[1]), screenPoint(uv1[0], uv1[1]), t);
   return {pos: add3(add3(look, off), handheld(f, 0.5)), look, fov: 27, focus: look, range: 0.035, bokeh: 3.5};
+};
+/** A crisp, perpendicular front-on view of wide laptop dashboards (Factories, Devices) with deep focus so every card is razor-sharp. */
+const clearScreenShot = (f: number, a: number, b: number, uv0: [number, number], uv1: [number, number], dist0: number, dist1: number): Cam => {
+  const t = inOut(ramp(f, a, b));
+  const u = mix(uv0[0], uv1[0], t), v = mix(uv0[1], uv1[1], t), d = mix(dist0, dist1, t);
+  const look = screenPoint(u, v, 0);
+  const pos = add3(screenPoint(u, v, d), handheld(f, 0.3));
+  return {pos, look, fov: 28, focus: look, range: 0.4, bokeh: 0.5};
 };
 
 // ---------- the mascot ----------

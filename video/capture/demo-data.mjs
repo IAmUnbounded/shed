@@ -21,6 +21,8 @@ export const demo = {
       s('claude:h3', 'claude', 'Set up CI for the monorepo', 'platform', 'history', 2900),
       s('gemini:h4', 'gemini', 'Compare three charting libraries', 'dashboard', 'history', 4400),
       s('codex:h5', 'codex', 'Migrate the users table to Postgres 17', 'orders-api', 'history', 7300),
+      s('claude:h5-billing', 'claude', 'Refactor Stripe webhook verification', 'billing-api', 'open', 1, { hidden:true }),
+      s('codex:billing-handoff', 'codex', 'Refactor Stripe webhook verification', 'billing-api', 'open', 0, { hidden:true }),
       s('claude:h6', 'claude', 'Draft the launch blog post', 'blog', 'history', 9000),
     ];
     const laptopSessions = [
@@ -117,6 +119,15 @@ export const demo = {
       m('user', 'Refine onboarding empty states for orbit-web', 4),
       m('assistant', 'I audited the onboarding screens and found three empty states we can upgrade. Pick which ones you want first.', 1),
       ...(state.formAnswered ? [m('assistant', 'Got it — generating **No projects yet** and **No search results** empty states now, with live previews ready in Files.', 0)] : []),
+    ];
+    if (id === 'claude:h5-billing') return [
+      m('user', 'Refactor Stripe webhook verification and add replay protection', 6),
+      m('assistant', 'Updated `src/webhooks/stripe.ts` with signature verification and a 5-minute replay window. Next up: integration tests.', 3),
+      m('assistant', '⚠️ **Usage limit reached** — Claude Code resets in 2h 14m.\n\nSwitch the agent below to **Hand off** with your full transcript and uncommitted git changes.', 0),
+    ];
+    if (id === 'codex:billing-handoff') return [
+      m('user', 'Continue the webhook tests and fix any edge cases', 0.4),
+      m('assistant', 'Picked up from **Claude Code** with the recent transcript and uncommitted diff in `billing-api`.\n\nAdded replay-window and invalid-signature tests — **18/18 passed**.', 0),
     ];
     const session = state.sessions.find(s => s.id === id);
     return session ? [m('user', session.title, 20), m('assistant', 'On it.', 19)] : [];
@@ -309,7 +320,13 @@ export const demo = {
       return { status:201, body:{ task } };
     }
     if (p.startsWith('/api/tasks/')) return ok({ task:state.tasks.find(t => t.id === decodeURIComponent(p.split('/')[3])) || state.tasks[0], v:'demo' });
-    if (p === '/api/followup-preview') return ok({ route:{ harness:'claude', handoff:false, reason:'Stays in this session.', source:'auto', model:'', modelSource:'session' } });
+    if (p === '/api/followup-preview') {
+      const input = JSON.parse(body || '{}');
+      if (input.followup && !['auto', 'stay'].includes(input.followup)) {
+        return ok({ route:{ harness:input.followup, handoff:true, reason:'Carries recent transcript, full history path & uncommitted git diff.', source:'selected', model:input.model || 'gpt-6-sol', modelSource:'selected' } });
+      }
+      return ok({ route:{ harness:'claude', handoff:false, reason:'Stays in this session.', source:'auto', model:'', modelSource:'session' } });
+    }
     if (p === '/api/exchanges/introduce') return { status:201, body:{ exchange:state.exchanges[2] } };
     const match = p.match(/^\/api\/sessions\/([^/]+)(?:\/(terminal|files|file|end|permissions|changes|diff|pr|checkpoints|scripts|queue))?$/);
     if (match) {

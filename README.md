@@ -2,9 +2,9 @@
 
 MIT licensed.
 
-[![Meet Shed: 70-second launch film](site/launch-poster.jpg)](https://github.com/IAmUnbounded/shed/raw/main/site/shed-launch.mp4)
+[![Meet Shed: 74-second launch film](site/launch-poster.jpg)](https://github.com/IAmUnbounded/shed/raw/main/site/shed-launch.mp4)
 
-▶ [Watch the 70-second launch film (MP4)](https://github.com/IAmUnbounded/shed/raw/main/site/shed-launch.mp4) · [Watch the 80-second guided tour (MP4)](https://github.com/IAmUnbounded/shed/raw/main/site/shed-tour.mp4)
+▶ [Watch the 74-second launch film (MP4)](https://github.com/IAmUnbounded/shed/raw/main/site/shed-launch.mp4) · [Watch the 80-second guided tour (MP4)](https://github.com/IAmUnbounded/shed/raw/main/site/shed-tour.mp4)
 
 A local, Tailscale-accessible task plane for desktop coding agents. It shows sessions that are currently open in Codex, Claude Code, Gemini, Pi, OpenCode, and Antigravity, refreshes their transcripts, and lets you continue them from a browser. You can also start a completely new coding session from a phone when no desktop session exists.
 

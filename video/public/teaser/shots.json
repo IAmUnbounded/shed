@@ -94,6 +94,38 @@
     "height": 844,
     "taps": {}
   },
+  "p-handoff-limit": {
+    "file": "teaser/p-handoff-limit.png",
+    "width": 390,
+    "height": 844,
+    "taps": {
+      "route": {
+        "x": 288,
+        "y": 705,
+        "w": 178,
+        "h": 44
+      }
+    }
+  },
+  "p-handoff-ready": {
+    "file": "teaser/p-handoff-ready.png",
+    "width": 390,
+    "height": 844,
+    "taps": {
+      "send": {
+        "x": 345,
+        "y": 809,
+        "w": 65,
+        "h": 44
+      }
+    }
+  },
+  "p-handoff-done": {
+    "file": "teaser/p-handoff-done.png",
+    "width": 390,
+    "height": 844,
+    "taps": {}
+  },
   "p-web": {
     "file": "teaser/p-web.png",
     "width": 390,

@@ -87,6 +87,19 @@ const FOLLOWUP = 'Also lazy-load the product images';
   await open(page, session('antigravity:ui'), 1800);
   await shot(page, 'p-ask-form-done');
 
+  // hit a usage limit mid-chat -> hand off to Codex with full transcript & git diff
+  await open(page, session('claude:h5-billing'), 2200);
+  await wait(300);
+  await shot(page, 'p-handoff-limit', { route:await box(page, '#followup-route') });
+  await page.selectOption('#followup-route', 'codex'); await wait(400);
+  await page.locator('#followup-prompt').click();
+  await page.locator('#followup-prompt').fill('Continue the webhook tests and fix any edge cases');
+  await page.locator('#followup-prompt').dispatchEvent('input');
+  await wait(1200);
+  await shot(page, 'p-handoff-ready', { send:await box(page, '#followup-send') });
+  await open(page, session('codex:billing-handoff'), 2000);
+  await shot(page, 'p-handoff-done');
+
   // the same session the Mac is showing, continued from the phone
   await open(page, session('claude:web'));
   await shot(page, 'p-web');
