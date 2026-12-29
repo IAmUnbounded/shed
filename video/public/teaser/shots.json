@@ -44,14 +44,52 @@
     "taps": {
       "yes": {
         "x": 196,
-        "y": 659,
-        "w": 365,
-        "h": 44
+        "y": 636,
+        "w": 361,
+        "h": 64
       }
     }
   },
   "p-approved": {
     "file": "teaser/p-approved.png",
+    "width": 390,
+    "height": 844,
+    "taps": {}
+  },
+  "p-ask-form": {
+    "file": "teaser/p-ask-form.png",
+    "width": 390,
+    "height": 844,
+    "taps": {
+      "pick": {
+        "x": 196,
+        "y": 670,
+        "w": 361,
+        "h": 64
+      },
+      "confirm": {
+        "x": 344,
+        "y": 808,
+        "w": 64,
+        "h": 44
+      }
+    }
+  },
+  "p-ask-form-picked": {
+    "file": "teaser/p-ask-form-picked.png",
+    "width": 390,
+    "height": 844,
+    "taps": {
+      "confirm": {
+        "x": 344,
+        "y": 808,
+        "w": 64,
+        "h": 44
+      }
+    }
+  },
+  "p-ask-form-done": {
+    "file": "teaser/p-ask-form-done.png",
     "width": 390,
     "height": 844,
     "taps": {}

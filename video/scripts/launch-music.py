@@ -21,7 +21,7 @@ from scipy.io import wavfile
 from scipy.signal import butter, fftconvolve, sosfilt
 
 SR = 48000
-DUR = 65.45
+DUR = 69.65
 N = int(SR * DUR)
 BEAT = 0.525
 BAR = 4 * BEAT
@@ -98,14 +98,14 @@ def pad(chord, t0, dur, cutoff, gain, a=0.5, r=0.7):
             add(wet, v, t0, gain * 0.07, pan)
 
 
-# intro: Am Am F (G under the riser); from the drop (bar 5) to the logo (bar 29) Am F C G, with a breakdown on G in
-# bar 24
-BREAK = 24
+# intro: Am Am F (G under the riser); from the drop (bar 5) to the logo (bar 31) Am F C G, with a breakdown on G in
+# bar 26
+BREAK = 26
 pad(AM, 0.0, 2 * BAR, 700, 0.55, a=1.6)
 pad(F, 2 * BAR, BAR, 760, 0.55)
 pad(AM, 3 * BAR, BAR, 800, 0.6)
 pad(G, 4 * BAR, BAR - 0.18, 900, 0.65, r=0.08)
-prog = [AM, F, C, G] * 4 + [AM, F, C] + [G] + [AM, F, C, G]
+prog = [AM, F, C, G] * 5 + [AM] + [G] + [AM, F, C, G]
 for i, ch in enumerate(prog):
     if 5 + i == BREAK:
         pad(ch, (5 + i) * BAR, BAR - 0.15, 850, 0.8, a=0.4, r=0.1)
@@ -120,7 +120,7 @@ def pluck(freq, dur=0.5, bright=1.0):
 
 
 arp = [0, 1, 2, 3, 2, 1, 2, 3]
-for b in range(1, 29):  # bars 1..28
+for b in range(1, 31):  # bars 1..30
     ch = [AM, AM, F, AM, G][b] if b < 5 else prog[b - 5]
     for k in range(8):
         t0 = b * BAR + k * BEAT / 2
@@ -189,7 +189,7 @@ add(wet, crash2, again, 0.1)
 add(dry, crash2, again, 0.06)
 
 # ---------- drums from the drop to the logo ----------
-logo = fr(1827)
+logo = fr(1953)
 
 
 def kick():
@@ -279,10 +279,10 @@ def whoosh(dur=0.55, up=False):
     return out * np.sin(np.pi * t / dur) ** 2
 
 
-for cut in (132, 221, 378, 441, 520, 630, 756, 819, 882, 945, 1008, 1071, 1197, 1260, 1323, 1386, 1449, 1701):
+for cut in (132, 221, 378, 441, 520, 630, 756, 882, 945, 1008, 1071, 1134, 1197, 1323, 1386, 1449, 1512, 1575, 1827):
     add(wet, whoosh(), fr(cut) - 0.3, 0.14, pan=0.3)
     add(dry, whoosh(), fr(cut) - 0.3, 0.12, pan=-0.3)
-for cut in (1607, 1638, 1670):  # the quick cuts: shorter, lighter
+for cut in (1733, 1764, 1796):  # the quick cuts: shorter, lighter
     add(dry, whoosh(0.32), fr(cut) - 0.18, 0.1, pan=0.4)
 add(dry, whoosh(0.5, up=True), fr(112), 0.12)  # the whip at the end of the first shot
 
@@ -309,8 +309,8 @@ for i in range(10):
 # hops
 add(dry, boop(260, 640, 0.16), fr(410), 0.16)
 add(dry, boop(140, 90, 0.1), fr(423), 0.14)
-add(dry, boop(260, 700, 0.16), fr(1735), 0.18)
-add(dry, boop(140, 90, 0.1), fr(1749), 0.15)
+add(dry, boop(260, 700, 0.16), fr(1861), 0.18)
+add(dry, boop(140, 90, 0.1), fr(1875), 0.15)
 # the phone buzzes on the desk
 for d in (0.0, 0.2):
     t = tt(0.13)
@@ -348,32 +348,37 @@ def chime(at, notes, gain=1.0):
         add(dry, ch, fr(at) + i * 0.09, 0.06 * gain)
 
 
-# sharing: tap share, the sheet slides up, tap Send to Shed, the question pops up, typing, Done, the reply arrives
-tap(642)
-add(dry, whoosh(0.3), fr(646) - 0.05, 0.06, pan=-0.2)
+# in-chat multi-select form: tick option 2, tap Confirm, chime
 tap(668)
-add(dry, boop(420, 640, 0.1), fr(674), 0.08)
-keys(682, 710, 33)
-tap(718)
-chime(724, [84, 91], 0.8)
+add(dry, boop(580, 920, 0.08), fr(673), 0.09)
+tap(710)
+chime(715, [84, 88, 93], 0.85)
+# sharing: tap share, the sheet slides up, tap Send to Shed, the question pops up, typing, Done, the reply arrives
+tap(768)
+add(dry, whoosh(0.3), fr(772) - 0.05, 0.06, pan=-0.2)
+tap(794)
+add(dry, boop(420, 640, 0.1), fr(800), 0.08)
+keys(808, 836, 33)
+tap(844)
+chime(850, [84, 91], 0.8)
 # the same session on both devices: typing on the phone, send, then it lands on the Mac
-keys(768, 802, 33)
-tap(810)
-add(dry, boop(500, 1100, 0.12), fr(814), 0.09)
-add(dry, boop(880, 660, 0.09), fr(826), 0.1)
-add(dry, boop(1320, 990, 0.08), fr(826) + 0.07, 0.07)
+keys(894, 928, 33)
+tap(936)
+add(dry, boop(500, 1100, 0.12), fr(940), 0.09)
+add(dry, boop(880, 660, 0.09), fr(952), 0.1)
+add(dry, boop(1320, 990, 0.08), fr(952) + 0.07, 0.07)
 # a new session from the phone
-keys(887, 908, 29)
-tap(914)
-add(dry, boop(500, 1100, 0.12), fr(918), 0.09)
+keys(1013, 1034, 29)
+tap(1040)
+add(dry, boop(500, 1100, 0.12), fr(1044), 0.09)
 # voice mode starts listening
-chime(948, [76, 83], 0.6)
+chime(1074, [76, 83], 0.6)
 # ship the pull request
-tap(1140)
-chime(1146, [88, 95, 100], 0.9)
+tap(1266)
+chime(1272, [88, 95, 100], 0.9)
 # switch device mid-conversation
-tap(1498)
-chime(1504, [84, 91], 0.8)
+tap(1624)
+chime(1630, [84, 91], 0.8)
 
 # ---------- logo ----------
 FIN = [45, 57, 64, 67, 71, 76]
@@ -387,8 +392,8 @@ t = tt(2.5)
 add(dry, np.sin(2 * np.pi * np.cumsum(30 + 30 * np.exp(-t * 3)) / SR) * np.exp(-t * 1.8), logo, 0.4)
 add(wet, filt(rng.standard_normal(len(t)), "high", 3000) * np.exp(-t * 2.4), logo, 0.07)
 for i, n in enumerate([76, 79, 83, 88]):  # one blip per letter of the wordmark
-    add(wet, filt(square(midi(n), 0.06), "low", 5000), fr(1827 + 16 + i * 4), 0.045, pan=-0.3 + i * 0.2)
-    add(dry, filt(square(midi(n), 0.06), "low", 5000), fr(1827 + 16 + i * 4), 0.035, pan=-0.3 + i * 0.2)
+    add(wet, filt(square(midi(n), 0.06), "low", 5000), fr(1953 + 16 + i * 4), 0.045, pan=-0.3 + i * 0.2)
+    add(dry, filt(square(midi(n), 0.06), "low", 5000), fr(1953 + 16 + i * 4), 0.035, pan=-0.3 + i * 0.2)
 
 # ---------- reverb (synthetic stereo hall) and mix ----------
 irt = tt(2.6)

@@ -64,13 +64,28 @@ const FOLLOWUP = 'Also lazy-load the product images';
   await page.locator('#phone-message button[type=submit]').click(); await wait(2200);
   await shot(page, 'p-sent');
 
-  // an agent asks for your OK
-  await open(page, session('claude:mobile'), 2200);
-  await page.locator('#drawer-tabs [data-pane=terminal]').click(); await wait(2500);
-  await shot(page, 'p-asking', { yes:await box(page, '#terminal-choices [data-option="0"]') });
-  state.approved = true;
-  await wait(3500);
+  // an agent asks for your OK — right inside the chat itself (no Terminal tab needed)
+  await open(page, session('claude:mobile'), 2400);
+  await page.waitForSelector('#ask-card:not(.hidden) [data-ask-option="0"]', { timeout: 6000 });
+  await wait(300);
+  await shot(page, 'p-asking', { yes:await box(page, '#ask-card [data-ask-option="0"]') });
+  await page.locator('#ask-card [data-ask-option="0"]').click();
+  await wait(800);
+  await open(page, session('claude:mobile'), 1800);
   await shot(page, 'p-approved');
+
+  // selecting multiple-choice options & checkboxes right inside the chat
+  await open(page, session('antigravity:ui'), 2400);
+  await page.waitForSelector('#ask-card:not(.hidden) [data-ask-pick="1"]', { timeout: 6000 });
+  await wait(300);
+  await shot(page, 'p-ask-form', { pick:await box(page, '#ask-card [data-ask-pick="1"]'), confirm:await box(page, '#ask-card .send-button') });
+  await page.locator('#ask-card [data-ask-pick="1"]').click();
+  await wait(300);
+  await shot(page, 'p-ask-form-picked', { confirm:await box(page, '#ask-card .send-button') });
+  await page.locator('#ask-card .send-button').click();
+  await wait(800);
+  await open(page, session('antigravity:ui'), 1800);
+  await shot(page, 'p-ask-form-done');
 
   // the same session the Mac is showing, continued from the phone
   await open(page, session('claude:web'));

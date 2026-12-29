@@ -624,12 +624,16 @@ export const paintPhone = (ctx: CanvasRenderingContext2D, f: number, shots: Shot
   ctx.fillStyle = '#000'; ctx.fillRect(0, 0, PHONE_W, PHONE_H);
   if (f < T.wake || f >= T.s9) return;
   const shot = (name: string) => paintShot(ctx, shots[name]);
-  if (f < T.share) {
+  if (f < T.askForm) {
     shot(f < T.approved ? 'p-asking' : 'p-approved');
     tapOn(ctx, f, T.tap, 'p-asking', 'yes');
     // waking up: the display fades in
     const wake = smooth(ramp(f, T.wake, T.wake + 10));
     if (wake < 1) { ctx.fillStyle = `rgba(0,0,0,${1 - wake})`; ctx.fillRect(0, 0, PHONE_W, PHONE_H); }
+  } else if (f < T.share) {
+    shot(f < T.askPicked ? 'p-ask-form' : f < T.askConfirmed ? 'p-ask-form-picked' : 'p-ask-form-done');
+    tapOn(ctx, f, T.askPickTap, 'p-ask-form', 'pick');
+    tapOn(ctx, f, T.askConfirmTap, 'p-ask-form-picked', 'confirm');
   } else if (f < T.devices) {
     paintShare(ctx, f, shots.favicon);
   } else if (f < T.start) {

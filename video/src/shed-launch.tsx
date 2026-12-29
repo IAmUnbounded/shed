@@ -79,7 +79,7 @@ const LogoCard: React.FC = () => {
       <AbsoluteFill style={{alignItems: 'center', justifyContent: 'center', opacity: fadeOut}}>
         <div style={{marginTop: 470, textAlign: 'center', opacity: smooth(ramp(f, 40, 56)), transform: `translateY(${(1 - smooth(ramp(f, 40, 58))) * 14}px)`}}>
           <div style={{fontFamily: F.display, fontWeight: 500, fontSize: 46, color: '#e9e1d2'}}>Every coding agent across your machines, from anywhere.</div>
-          <div style={{fontFamily: F.pixel, fontSize: 24, color: C.mint, letterSpacing: '0.14em', marginTop: 22, opacity: smooth(ramp(f, 52, 64))}}>FREE · OPEN SOURCE · MAC · WINDOWS · LINUX</div>
+          <div style={{fontFamily: F.pixel, fontSize: 24, color: C.mint, letterSpacing: '0.14em', marginTop: 22, opacity: smooth(ramp(f, 52, 64))}}>FREE · OPEN SOURCE · PRIVATE TAILSCALE · MAC · WINDOWS · LINUX</div>
         </div>
       </AbsoluteFill>
       <AbsoluteFill style={{background: 'radial-gradient(ellipse at center, rgba(0,0,0,0) 45%, rgba(0,0,0,0.7) 100%)'}} />

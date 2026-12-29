@@ -7,33 +7,37 @@ export type V3 = [number, number, number];
 
 // The music runs at 114.29 bpm: one beat is 15.75 frames and one bar (four beats) is 63 frames = 2.1 s,
 // so cuts and hits land on beats. The drop is bar 5 (frame 315 = 10.5 s); from bar 10 (frame 630) each bar or two
-// shows one feature; the logo is bar 29 (frame 1827 = 60.9 s). scripts/launch-music.py uses the same frames.
+// shows one feature; the logo is bar 31 (frame 1953 = 65.1 s). scripts/launch-music.py uses the same frames.
 export const BEAT = 15.75;
 export const T = {
   whip: 112, s2: 132, land: 158, s3: 221, drop: 315, s5: 378, swap: 394, hop1: 410, s6: 441,
+  // approve an edit right inside the chat (AskCard, no Terminal tab needed)
   s7: 520, wake: 524, tap: 567, approved: 572,
+  // select options & checkboxes directly inside the chat (multi-select AskCard)
+  askForm: 630, askPickTap: 668, askPicked: 673, askConfirmTap: 710, askConfirmed: 715,
   // share a post from another app: tap share, pick Send to Shed, say what to do, the Shortcut answers
-  share: 630, shareTap: 642, sheet: 646, sendTap: 668, ask: 674, noteFrom: 682, noteTo: 710, doneTap: 718, banner: 724,
+  share: 756, shareTap: 768, sheet: 772, sendTap: 794, ask: 800, noteFrom: 808, noteTo: 836, doneTap: 844, banner: 850,
   // the same session on the phone and the Mac: type on the phone, it lands on the Mac
-  devices: 756, devType: 768, devTypeTo: 802, devSend: 810, devSent: 814, devCut: 819, macSent: 826,
+  devices: 882, devType: 894, devTypeTo: 928, devSend: 936, devSent: 940, devCut: 945, macSent: 952,
   // a new session from the phone
-  start: 882, startType: 887, startTypeTo: 908, startSend: 914, startSent: 918,
-  voice: 945, voiceFrom: 954, voiceTo: 992,
-  talk: 1008,
-  review: 1071, shipTap: 1140, shipped: 1146,
-  compare: 1197,
-  factories: 1260, factoriesRun: 1323,
-  mesh: 1386,
-  switchDev: 1449, switchTap: 1498, switched: 1504,
-  rapid: 1575, rapid2: 1607, rapid3: 1638, rapid4: 1670,
-  s9: 1701, turn: 1711, happy: 1725, hop2: 1735,
-  logo: 1827, end: 1962,
+  start: 1008, startType: 1013, startTypeTo: 1034, startSend: 1040, startSent: 1044,
+  voice: 1071, voiceFrom: 1080, voiceTo: 1118,
+  talk: 1134,
+  review: 1197, shipTap: 1266, shipped: 1272,
+  compare: 1323,
+  factories: 1386, factoriesRun: 1449,
+  mesh: 1512,
+  switchDev: 1575, switchTap: 1624, switched: 1630,
+  rapid: 1701, rapid2: 1733, rapid3: 1764, rapid4: 1796,
+  s9: 1827, turn: 1837, happy: 1851, hop2: 1861,
+  logo: 1953, end: 2088,
 };
 
 /** The numbered feature captions: [first frame, last frame, text]. */
 export const CAPTIONS: [number, number, string][] = [
   [T.s6 + 8, T.s7, 'Every coding agent in one tab'],
-  [T.s7 + 10, T.share, 'Approve from your phone'],
+  [T.s7 + 10, T.askForm, 'Approve edits right in the chat'],
+  [T.askForm + 6, T.share, 'Select options & checkboxes in chat'],
   [T.share + 6, T.devices, 'Share from any app to start a session'],
   [T.devices + 6, T.start, 'One session, on every device'],
   [T.start + 6, T.voice, 'Start new sessions from anywhere'],
@@ -42,12 +46,12 @@ export const CAPTIONS: [number, number, string][] = [
   [T.review + 6, T.compare, 'Review the diff, ship the PR'],
   [T.compare + 6, T.factories, 'Race agents side by side'],
   [T.factories + 6, T.mesh, 'Software Factories across devices'],
-  [T.mesh + 6, T.switchDev, 'Every machine on your tailnet'],
+  [T.mesh + 6, T.switchDev, 'Private Tailscale HTTPS & device mesh'],
   [T.switchDev + 6, T.rapid, 'Switch device mid-conversation'],
   [T.rapid + 3, T.rapid2, 'Checkpoints and rewind'],
   [T.rapid2 + 3, T.rapid3, 'Plan first, then build'],
-  [T.rapid3 + 3, T.rapid4, 'Files and previews'],
-  [T.rapid4 + 3, T.s9, 'Any agent, any model, skip prompts'],
+  [T.rapid3 + 3, T.rapid4, 'Files, in-app viewer & downloads'],
+  [T.rapid4 + 3, T.s9, 'Pick any agent, model, skip prompts'],
 ];
 
 export const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
@@ -133,13 +137,15 @@ export const camAt = (f: number): Cam => {
     const pos = add3(add3(look, mix3([0.045, 0.045, 0.16], [0.05, 0.05, 0.182], t)), handheld(f, 0.5));
     return {pos, look, fov: 26, focus: look, range: 0.03, bokeh: 3.5};
   }
-  // S7: the phone on the desk lights up; you tap Yes.
-  if (f < T.share) {
-    const t = inOut(ramp(f, T.s7, T.share));
-    const look = phonePoint(0.5, mix(0.5, 0.6, t));
+  // S7: the phone on the desk lights up; you tap Yes right inside the chat.
+  if (f < T.askForm) {
+    const t = inOut(ramp(f, T.s7, T.askForm));
+    const look = phonePoint(0.5, mix(0.54, 0.66, t));
     const pos = add3(add3(look, mix3([0.05, 0.25, 0.17], [0.042, 0.222, 0.15], t)), handheld(f, 0.6));
     return {pos, look, fov: 28, focus: look, range: 0.06, bokeh: 4};
   }
+  // In-chat multi-select form: tick options and tap Confirm right inside the chat.
+  if (f < T.share) return phoneShot(f, T.askForm, T.share, [0.5, 0.56], [0.5, 0.64], [0, 0.21, 0.115], [0, 0.195, 0.105]);
   // From here on, one shot per feature. Phone close-ups look down at the phone on the desk; laptop close-ups glide
   // over the browser.
   // sharing: the camera follows the action from the share button to the sheet, the question, then the reply banner

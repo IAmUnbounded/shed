@@ -82,7 +82,7 @@ export const demo = {
       ],
       logs:[{ id:'l1', at:ago(18), fromNodeId:'n-lead', fromName:'Lead', text:'Started Release Squad across mac and laptop.' }],
     };
-    return { now, ago, sessions, laptopSessions, exchanges, tasks, comparisons, releaseFactory, releaseRun, approved:false, sent:null, uploads:0, extra:{}, shipped:false };
+    return { now, ago, sessions, laptopSessions, exchanges, tasks, comparisons, releaseFactory, releaseRun, approved:false, formAnswered:false, sent:null, uploads:0, extra:{}, shipped:false };
   },
 
   messages(state, id) {
@@ -111,9 +111,54 @@ export const demo = {
     if (id === 'claude:mobile') return [
       m('user', 'Fix the flaky login test', 3),
       m('assistant', 'The test races the session cookie. Waiting for the cookie before the redirect should fix it.', 1),
+      ...(state.approved ? [m('assistant', 'Applied the edit to **tests/login.test.js** and ran the suite — **14 passed**, 20 runs in a row.', 0)] : []),
+    ];
+    if (id === 'antigravity:ui') return [
+      m('user', 'Refine onboarding empty states for orbit-web', 4),
+      m('assistant', 'I audited the onboarding screens and found three empty states we can upgrade. Pick which ones you want first.', 1),
+      ...(state.formAnswered ? [m('assistant', 'Got it — generating **No projects yet** and **No search results** empty states now, with live previews ready in Files.', 0)] : []),
     ];
     const session = state.sessions.find(s => s.id === id);
     return session ? [m('user', session.title, 20), m('assistant', 'On it.', 19)] : [];
+  },
+
+  askQuestion(state, id) {
+    if (id === 'claude:mobile' && !state.approved) {
+      return {
+        v:'ask-edit',
+        question:{
+          key:'q-edit-login',
+          title:'Edit file · tests/login.test.js',
+          question:'Do you want to make this edit to login.test.js?',
+          detail:'12   await page.click("#sign-in");\n13 - expect(page.url()).toBe("/home");\n13 + await page.waitForResponse(/auth/);\n14 + expect(page.url()).toBe("/home");',
+          deny:2,
+          options:[
+            { label:'Yes', description:'Apply this edit once' },
+            { label:'Yes, allow all edits during this session' },
+            { label:'No' },
+          ],
+        },
+      };
+    }
+    if (id === 'antigravity:ui' && !state.formAnswered) {
+      return {
+        v:'ask-form',
+        question:{
+          key:'q-onboard-form',
+          title:'Onboarding empty states',
+          question:'Which empty states should I generate first?',
+          multi:true,
+          steps:[{ label:'Scope', done:true }, { label:'States', done:false }],
+          options:[
+            { label:'No projects yet', description:'Quick-start card with templates', checked:true },
+            { label:'No search results', description:'Clear filters + recent items', checked:false },
+            { label:'Offline / reconnecting', description:'Tailscale status + retry', checked:false },
+            { label:'Other', text:true },
+          ],
+        },
+      };
+    }
+    return { v:`ask-none-${id}-${state.approved}-${state.formAnswered}`, question:null };
   },
 
   terminal(state) {
@@ -270,7 +315,15 @@ export const demo = {
     if (match) {
       const id = decodeURIComponent(match[1]);
       const session = live.find(x => x.id === id);
-      if (match[2] === 'terminal') return method === 'POST' ? (state.approved = true, ok({ ok:true })) : ok({ ...demo.terminal(state), v:state.approved ? 'b' : 'a' });
+      if (match[2] === 'terminal') {
+        if (method === 'POST') {
+          if (id === 'antigravity:ui') state.formAnswered = true;
+          else state.approved = true;
+          return ok({ ok:true, question:null });
+        }
+        if (q?.get('ask') === '1') return ok(demo.askQuestion(state, id));
+        return ok({ ...demo.terminal(state), v:state.approved ? 'b' : 'a' });
+      }
       if (match[2] === 'files') return ok(demo.files(state, id));
       if (match[2] === 'changes') return ok({ ...demo.changes(state, id), v:state.shipped ? 'shipped' : 'open' });
       if (match[2] === 'diff') return ok(demo.diff(q?.get('path') || ''));
