@@ -77,4 +77,6 @@ test('frontend file download links do not trap users in target=_blank tabs and k
   assert.doesNotMatch(factoriesJs, /storage\/file[^>\n]*target="_blank"/, 'Factory storage download links must not open target=_blank dead tabs');
   assert.doesNotMatch(appJs, /fileUrl\([^)]*\)[^>\n]*target="_blank"/, 'Files tab links must not open target=_blank dead tabs');
   assert.match(html, /id="file-viewer-back"/, 'In-app file viewer must include a Back button');
+  assert.doesNotMatch(html, /✦ Auto|✦ Model/, 'HTML harness and model selectors must not offer an Auto option');
+  assert.doesNotMatch(appJs, /✦ Auto|✦ Model/, 'app.js harness and model selectors must not offer an Auto option');
 });

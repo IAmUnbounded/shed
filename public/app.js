@@ -24,7 +24,7 @@ let loadedVersion = document.querySelector('meta[name="shed-version"]')?.content
 // The app's files are kept on the phone by the service worker (sw.js) so it opens without waiting for the tunnel.
 // When the Mac runs a newer Shed, every file is fetched fresh first, all of them, then stored together, then the page
 // reloads, so a reload never mixes old and new files.
-const SHELL_CACHE = 'shed-shell-v13', SHELL_FILES = ['/', '/app.js', '/markdown.js', '/voice.js', '/devices.js', '/factories.js', '/ask.js', '/styles.css', '/theme.css', '/logo.svg', '/manifest.webmanifest'];
+const SHELL_CACHE = 'shed-shell-v14', SHELL_FILES = ['/', '/app.js', '/markdown.js', '/voice.js', '/devices.js', '/factories.js', '/ask.js', '/styles.css', '/theme.css', '/logo.svg', '/manifest.webmanifest'];
 async function reloadFresh() {
   try {
     if (window.caches) {
@@ -160,8 +160,36 @@ document.addEventListener('focusout', e => {
   const select = e.target;
   if (select instanceof HTMLSelectElement && select.dataset.pendingOptions) { const html = select.dataset.pendingOptions; delete select.dataset.pendingOptions; setOptions(select, html); }
 });
-function renderHarnessAvailability() { const names = harnessNames; const installed = Object.keys(names).filter(name => state.available[name]); const select = $('#harness-select'); const current = select.value; setOptions(select, '<option value="auto">✦ Auto</option>' + installed.map(name => `<option value="${name}">${names[name]}</option>`).join('')); select.value = installed.includes(current) ? current : 'auto'; const editor = $('#model-editor-harness'); setOptions(editor, installed.map(name => `<option value="${name}">${names[name]}</option>`).join('')); if (!installed.length) setOptions(editor, '<option value="">No installed harnesses</option>'); }
-function updateHarnessReadiness() { const labels = { needs_auth:'sign in', offline:'offline', unknown:'check login', checking:'checking' }; const select = $('#harness-select'); for (const option of select.options) { if (option.value === 'auto') continue; const status = state.health[option.value]?.state || 'checking'; const label = `${harnessNames[option.value] || option.value}${status === 'ready' ? '' : ` · ${option.value === 'opencode' && status === 'needs_auth' ? 'connect provider' : labels[status] || 'unavailable'}`}`; if (option.disabled !== (status !== 'ready')) option.disabled = status !== 'ready'; if (option.textContent !== label) option.textContent = label; } if (select.selectedOptions[0]?.disabled) { select.value = 'auto'; renderModelChoices(); } renderComparePicker(); }
+function renderHarnessAvailability() {
+  const names = harnessNames;
+  const installed = Object.keys(names).filter(name => state.available[name]);
+  const ready = installed.filter(name => state.health[name]?.state === 'ready');
+  const select = $('#harness-select');
+  const current = select.value;
+  setOptions(select, installed.length ? installed.map(name => `<option value="${name}">${names[name]}</option>`).join('') : '<option value="" disabled>No installed harnesses</option>');
+  select.value = installed.includes(current) ? current : (ready[0] || installed[0] || '');
+  const editor = $('#model-editor-harness');
+  setOptions(editor, installed.map(name => `<option value="${name}">${names[name]}</option>`).join(''));
+  if (!installed.length) setOptions(editor, '<option value="">No installed harnesses</option>');
+}
+function updateHarnessReadiness() {
+  const labels = { needs_auth:'sign in', offline:'offline', unknown:'check login', checking:'checking' };
+  const select = $('#harness-select');
+  for (const option of select.options) {
+    if (!option.value) continue;
+    const status = state.health[option.value]?.state || 'checking';
+    const label = `${harnessNames[option.value] || option.value}${status === 'ready' ? '' : ` · ${option.value === 'opencode' && status === 'needs_auth' ? 'connect provider' : labels[status] || 'unavailable'}`}`;
+    if (option.disabled !== (status !== 'ready')) option.disabled = status !== 'ready';
+    if (option.textContent !== label) option.textContent = label;
+  }
+  if (!select.value || select.selectedOptions[0]?.disabled) {
+    const firstReady = [...select.options].find(o => o.value && !o.disabled);
+    if (firstReady) select.value = firstReady.value;
+  }
+  renderModelChoices();
+  toggleSkipPermissions();
+  renderComparePicker();
+}
 function renderHealthDetails() { const issues = Object.entries(state.health).filter(([name, status]) => (state.available[name] || hasHarnessSessions(name)) && status.state !== 'ready' && status.state !== 'checking'); if (issues.length) $('#harness-list').insertAdjacentHTML('beforeend', `<div class="harness-health-details">${issues.map(([name, status]) => `<div title="${escapeHtml(status.detail)}"><b>${escapeHtml(harnessNames[name] || name)}:</b> ${escapeHtml(status.detail)}</div>`).join('')}</div>`); }
 async function refreshHarnessHealth() { try { const data = await api('/api/harness-health'); state.health = data.harnesses || {}; for (const [name, status] of Object.entries(state.health)) if (status?.checkedAt) state.available[name] = Boolean(status.installed); renderHarnesses(); renderHarnessAvailability(); updateHarnessReadiness(); syncPhoneHarness(); } catch (error) { if (error.message === 'Authentication required.') showAuth(); } }
 // The phone bar's project picker mirrors the composer's: a new folder (named from the message), a named new
@@ -179,11 +207,14 @@ $('#phone-project').addEventListener('change', () => {
 });
 function renderProjects() { const select = $('#project-select'); const current = select.value; const cwds = [...new Set(state.sessions.filter(s => !s.hidden).map(s => s.cwd).filter(Boolean))].sort((a,b) => projectName(a).localeCompare(projectName(b))); setOptions(select, '<option value="">New folder from your message</option><option value="__new__">+ New workspace</option>' + cwds.map(cwd => `<option value="${escapeHtml(cwd)}">${escapeHtml(projectName(cwd))}</option>`).join('')); select.value = [...select.options].some(option => option.value === current) ? current : ''; toggleNewWorkspace();  syncPhoneProject(); }
 function toggleNewWorkspace() { const val = $('#project-select').value; $('#new-workspace-row').classList.toggle('hidden', val !== '__new__'); $('#pick-issue-btn')?.classList.toggle('hidden', !val || val === '__new__'); }
-function modelOptions(harness) { return (modelState.configs[harness]?.models || []).filter(model => model.enabled).map(model => `<option value="${escapeHtml(model.id)}">${escapeHtml(model.label || model.id)}</option>`).join(''); }
+function enabledModels(harness) { return (modelState.configs[harness]?.models || []).filter(model => model.enabled); }
+function defaultModelId(harness) { const cfg = modelState.configs[harness], list = enabledModels(harness); return (cfg?.defaultModel && list.some(m => m.id === cfg.defaultModel)) ? cfg.defaultModel : (list[0]?.id || ''); }
+function modelOptions(harness) { return enabledModels(harness).map(model => `<option value="${escapeHtml(model.id)}">${escapeHtml(model.label || model.id)}</option>`).join(''); }
 function renderModelChoices() {
-  const select = $('#model-select'), current = select.value;
-  setOptions(select, '<option value="">✦ Auto</option>' + ($('#harness-select').value === 'auto' ? '' : modelOptions($('#harness-select').value)));
-  select.value = [...select.options].some(option => option.value === current) ? current : '';
+  const select = $('#model-select'), current = select.value, chosenHarness = $('#harness-select').value;
+  const opts = chosenHarness ? modelOptions(chosenHarness) : '';
+  setOptions(select, opts || '<option value="">Default</option>');
+  select.value = [...select.options].some(option => option.value === current) ? current : (opts ? defaultModelId(chosenHarness) : '');
   if (state.selectedSession) {
     const session = state.selectedSession, names = harnessNames;
     const routeSelect = $('#followup-route'), previousRoute = routeSelect.value;
@@ -191,14 +222,24 @@ function renderModelChoices() {
     setOptions(routeSelect, `<option value="auto">Stay in ${escapeHtml(names[session.harness] || session.harness)}</option>` + others.map(name => `<option value="${name}">Hand off to ${names[name]}</option>`).join(''));
     routeSelect.value = [...routeSelect.options].some(option => option.value === previousRoute) ? previousRoute : 'auto';
     const target = ['auto', 'stay'].includes(routeSelect.value) ? session.harness : routeSelect.value;
+    const isHandoff = target !== session.harness;
     const followup = $('#followup-model'), previous = followup.value;
     const openCodex = target === 'codex' && session.harness === 'codex' && session.liveState !== 'history' && !session.tty;
     const keepsModel = ['claude', 'codex', 'antigravity'].includes(target) && target === session.harness && Boolean(session.tty);
-    const current = keepsModel ? `Keep session model${session.currentModel ? ` · ${session.currentModel}` : ''}` : session.currentModel ? `Auto · now ${session.currentModel}` : 'Auto';
+    const keepLabel = keepsModel ? `Keep session model${session.currentModel ? ` · ${session.currentModel}` : ''}` : session.currentModel ? `Keep · ${session.currentModel}` : 'Default';
     // An open Claude terminal can switch models (Shed types /model first); an open Codex terminal keeps its own.
     const liveTerminal = keepsModel && Boolean(session.tty), switchable = liveTerminal && target === 'claude';
-    setOptions(followup, openCodex || liveTerminal ? `<option value="">${liveTerminal ? escapeHtml(current) : 'Current session model'}</option>${switchable ? modelOptions(target).replace(/<option value="([^"]*)">([^<]*)</g, '<option value="$1">Switch to $2<') : ''}` : `<option value="">✦ ${escapeHtml(current)}</option>` + modelOptions(target));
-    followup.value = [...followup.options].some(option => option.value === previous) ? previous : '';
+    const targetOpts = modelOptions(target);
+    if (openCodex || liveTerminal) {
+      setOptions(followup, `<option value="">${liveTerminal ? escapeHtml(keepLabel) : 'Current session model'}</option>${switchable ? targetOpts.replace(/<option value="([^"]*)">([^<]*)</g, '<option value="$1">Switch to $2<') : ''}`);
+      followup.value = [...followup.options].some(option => option.value === previous) ? previous : '';
+    } else if (!isHandoff && session.currentModel) {
+      setOptions(followup, `<option value="">${escapeHtml(keepLabel)}</option>` + targetOpts);
+      followup.value = [...followup.options].some(option => option.value === previous) ? previous : '';
+    } else {
+      setOptions(followup, targetOpts || '<option value="">Default</option>');
+      followup.value = [...followup.options].some(option => option.value === previous) ? previous : (targetOpts ? defaultModelId(target) : '');
+    }
     followup.disabled = openCodex || (liveTerminal && !switchable);
   }
 }
@@ -218,6 +259,7 @@ async function loadModels() {
   const data = await api('/api/models');
   modelState.configs = data.configs;
   renderModelChoices();
+  syncPhoneModel();
   setEditorHarness($('#model-editor-harness').value);
 }
 // A session's permission mode, as the agent last showed or recorded it.
@@ -504,9 +546,17 @@ function syncStartDevice() {
 }
 function setStartDevice(name) {
   state.startDevice = name;
-  if (name) for (const id of ['#harness-select', '#phone-harness']) {
-    const select = $(id);
-    if (!peerHas(name, select.value)) { showFeedback(`${harnessNames[select.value] || select.value} is not on ${name}, so the agent is picked there.`); select.value = 'auto'; select.dispatchEvent(new Event('change')); }
+  if (name) {
+    const peer = state.peers.find(x => x.name === name);
+    const fallback = (peer?.harnesses || []).find(Boolean) || '';
+    for (const id of ['#harness-select', '#phone-harness']) {
+      const select = $(id);
+      if (!peerHas(name, select.value) && fallback && [...select.options].some(o => o.value === fallback)) {
+        showFeedback(`${harnessNames[select.value] || select.value} is not on ${name}, switched to ${harnessNames[fallback] || fallback}.`);
+        select.value = fallback;
+        select.dispatchEvent(new Event('change'));
+      }
+    }
   }
   syncStartDevice();
 }
@@ -2131,20 +2181,22 @@ document.addEventListener('click', e => {
 });
 $('#connect-dialog').addEventListener('click', e => { if (e.target === e.currentTarget) e.currentTarget.close(); });
 // On a phone, the command center has a message bar: type and send, and Shed picks the agent.
-// The phone bar's agent picker mirrors the main composer's harness list (same readiness, "Auto" for automatic routing).
+// The phone bar's agent picker mirrors the main composer's harness list (same readiness).
 function syncPhoneHarness() {
-  const source = $('#harness-select'), picker = $('#phone-harness'), current = picker.value || 'auto';
-  setOptions(picker, [...source.options].map(o => `<option value="${escapeHtml(o.value)}"${o.disabled ? ' disabled' : ''}>${o.value === 'auto' ? '✦ Auto' : escapeHtml(o.textContent)}</option>`).join(''));
-  picker.value = [...picker.options].some(o => o.value === current && !o.disabled) ? current : 'auto';
+  const source = $('#harness-select'), picker = $('#phone-harness'), current = picker.value;
+  setOptions(picker, [...source.options].map(o => `<option value="${escapeHtml(o.value)}"${o.disabled ? ' disabled' : ''}>${escapeHtml(o.textContent)}</option>`).join(''));
+  const firstReady = [...picker.options].find(o => o.value && !o.disabled)?.value || picker.options[0]?.value || '';
+  picker.value = [...picker.options].some(o => o.value === current && !o.disabled) ? current : firstReady;
   syncPhoneModel();
 }
-// The phone's model picker: shown once an agent is picked, listing that agent's models from Settings.
+// The phone's model picker: lists the chosen agent's enabled models from Settings.
 function syncPhoneModel(applyDefault = false) {
   const harness = $('#phone-harness').value, picker = $('#phone-model'), current = picker.value;
-  setOptions(picker, '<option value="">✦ Model</option>' + (harness === 'auto' ? '' : modelOptions(harness)));
-  picker.value = [...picker.options].some(o => o.value === current) ? current : '';
-  picker.classList.toggle('hidden', picker.options.length < 2);
-  $('#phone-perms').classList.toggle('hidden', !['auto', ...SKIPPABLE].includes(harness));
+  const opts = harness ? modelOptions(harness) : '';
+  setOptions(picker, opts);
+  picker.value = [...picker.options].some(o => o.value === current) ? current : (opts ? defaultModelId(harness) : '');
+  picker.classList.toggle('hidden', picker.options.length < 1);
+  $('#phone-perms').classList.toggle('hidden', !SKIPPABLE.includes(harness));
   if (applyDefault && SKIPPABLE.includes(harness)) $('#phone-perms').value = state.defaultSkip?.[harness] ? 'skip' : 'ask';
 }
 $('#phone-harness').addEventListener('change', () => syncPhoneModel(true));
@@ -2985,7 +3037,8 @@ initDevices({ api, escapeHtml, relative, renderMarkdown, symbol, harnessNames, p
 initFactories({
   api, escapeHtml, relative, renderMarkdown, symbol, agentSvg, fingerprint, harnessNames, projectName, showFeedback, setView,
   getAvailableHarnesses: () => Object.keys(harnessNames).filter(n => state.available[n] && state.health[n]?.state === 'ready'),
-  getModels: harness => (modelState.configs[harness]?.models || []).filter(m => m.enabled),
+  getModels: harness => enabledModels(harness),
+  getDefaultModel: harness => defaultModelId(harness),
   getDefaultSkip: () => state.defaultSkip || {},
   openRemoteSession: (device, id) => openRemoteSession({ id:`${device}:${id}`, remoteId:id, device }),
   openSession: id => openSession(id),

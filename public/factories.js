@@ -462,14 +462,20 @@ function deviceSelect(attrs, node) {
   const others = otherDevices();
   return `<select ${attrs}>${option('', 'This Mac', current)}${others.map(d => option(d.name, d.name, current)).join('')}${current && !deviceOf(current) ? option(current, `${current} (offline)`, current) : ''}${others.length ? '' : option('-', 'No other device runs Shed right now', '', true)}</select>`;
 }
+function resolvedNodeHarness(node) {
+  const cur = node?.harness;
+  return cur && cur !== 'auto' ? cur : pickReadyHarness('', node?.device || '');
+}
 function harnessSelect(attrs, node) {
-  const current = node.harness || 'auto';
-  return `<select ${attrs}>${option('auto', 'Auto', current)}${harnessOptions(current, node.device)}</select>`;
+  const current = resolvedNodeHarness(node);
+  return `<select ${attrs}>${harnessOptions(current, node.device)}</select>`;
 }
 function modelSelect(attrs, node) {
-  if (!node.harness || node.harness === 'auto') return `<select ${attrs} disabled title="Pick a harness to choose its model"><option>Picked automatically</option></select>`;
-  const models = h.getModels(node.harness), current = node.model || '';
-  return `<select ${attrs}>${option('', 'Default', current)}${models.map(m => option(m.id, m.label || m.id, current)).join('')}${current && !models.some(m => m.id === current) ? option(current, current, current) : ''}</select>`;
+  const harness = resolvedNodeHarness(node);
+  const models = harness ? h.getModels(harness) : [];
+  if (!models.length) return `<select ${attrs}><option value="">Default</option></select>`;
+  const current = node.model || h.getDefaultModel?.(harness) || models[0]?.id || '';
+  return `<select ${attrs}>${models.map(m => option(m.id, m.label || m.id, current)).join('')}${current && !models.some(m => m.id === current) ? option(current, current, current) : ''}</select>`;
 }
 function skipToggle(attrs, node, runSkips = false) {
   if (NEVER_ASKS.includes(node.harness)) return '<span class="fac-skip is-fixed" title="Pi has no permission prompts">Never asks</span>';
@@ -493,28 +499,33 @@ function setAllHtml(ctx) {
   const shared = (list, get) => list.length && list.every(n => get(n) === get(list[0])) ? get(list[0]) : null;
   const at = field => `data-pick="${field}" data-ctx="${ctx}" data-for="*"`;
   const mixed = value => value === null ? '<option value="*" selected disabled>Mixed</option>' : '';
-  const device = shared(workers, n => n.device || ''), harness = shared(nodes, n => n.harness || 'auto'), model = shared(nodes, n => n.model || '');
+  const device = shared(workers, n => n.device || ''), harness = shared(nodes, n => resolvedNodeHarness(n)), model = shared(nodes, n => n.model || (harness ? (h.getDefaultModel?.(harness) || '') : ''));
   const canSkip = nodes.filter(n => !NEVER_ASKS.includes(n.harness) && !skipByDefault(n.harness));
   const allSkip = canSkip.every(n => n.skipPermissions);
+  const sharedModels = harness ? h.getModels(harness) : [];
   return `<div class="fac-team-row is-all">
     <div class="fac-team-who"><strong>Everyone</strong><small>Set all agents at once</small></div>
     <div class="fac-picks">
       <label class="fac-pick"><span>Device</span><select ${at('device')} aria-label="Device for all agents except the lead" title="Applies to everyone except the lead">${mixed(device)}${option('', 'This Mac', device)}${otherDevices().map(d => option(d.name, d.name, device)).join('')}</select></label>
-      <label class="fac-pick"><span>Harness</span><select ${at('harness')} aria-label="Harness for all agents">${mixed(harness)}${option('auto', 'Auto', harness)}${harnessOptions(harness, '')}</select></label>
-      <label class="fac-pick"><span>Model</span>${harness && harness !== 'auto' ? `<select ${at('model')} aria-label="Model for all agents">${mixed(model)}${option('', 'Default', model)}${h.getModels(harness).map(m => option(m.id, m.label || m.id, model)).join('')}</select>` : '<select disabled aria-label="Model for all agents"><option>Pick one harness first</option></select>'}</label>
+      <label class="fac-pick"><span>Harness</span><select ${at('harness')} aria-label="Harness for all agents">${mixed(harness)}${harnessOptions(harness || '', '')}</select></label>
+      <label class="fac-pick"><span>Model</span>${harness ? (sharedModels.length ? `<select ${at('model')} aria-label="Model for all agents">${mixed(model)}${sharedModels.map(m => option(m.id, m.label || m.id, model)).join('')}</select>` : `<select ${at('model')} aria-label="Model for all agents"><option value="">Default</option></select>`) : '<select disabled aria-label="Model for all agents"><option>Pick one harness first</option></select>'}</label>
       <div class="fac-pick"><span>Permissions</span><label class="fac-skip ${allSkip ? 'is-on' : ''}" title="Starts every agent without approval prompts"><input type="checkbox" ${at('skipPermissions')} aria-label="Skip permissions for all agents" ${allSkip ? 'checked' : ''} ${canSkip.length ? '' : 'disabled'}> Skip all</label></div>
     </div>
   </div>`;
 }
-// Changes one agent in place and returns what changed. A harness the chosen device does not have falls back to automatic.
+// Changes one agent in place and returns what changed. If a chosen device doesn't have the agent's harness, switches to one it has.
 function applyPick(node, field, value) {
   const change = { [field]: value };
   if (field === 'device' && node.isOrchestrator) return null;
   if (field === 'harness') {
-    if (!harnessesOn(node.device).includes(value) && value !== 'auto' && value !== node.harness) return null;
-    if (value !== node.harness) change.model = '';
+    if (!harnessesOn(node.device).includes(value) && value !== node.harness) return null;
+    if (value !== node.harness) change.model = h.getDefaultModel?.(value) || '';
   }
-  if (field === 'device' && node.harness !== 'auto' && !harnessesOn(value).includes(node.harness)) Object.assign(change, { harness: 'auto', model: '' });
+  if (field === 'device') {
+    const onTarget = harnessesOn(value);
+    const curHarness = resolvedNodeHarness(node);
+    if (onTarget.length && !onTarget.includes(curHarness)) Object.assign(change, { harness: onTarget[0], model: h.getDefaultModel?.(onTarget[0]) || '' });
+  }
   Object.assign(node, change);
   return change;
 }
@@ -530,7 +541,7 @@ async function onPick(e) {
     const change = applyPick(ctx === 'run' ? { ...node } : node, field, value);
     if (!change) { missed.push(node.name); continue; }
     changes.push([node, change]);
-    if (field === 'device' && change.harness === 'auto') h.showFeedback(`${h.harnessNames[hadHarness] || hadHarness} is not on ${value || 'this Mac'}, so ${node.name} picks automatically there.`);
+    if (field === 'device' && change.harness && change.harness !== hadHarness) h.showFeedback(`${h.harnessNames[hadHarness] || hadHarness} is not on ${value || 'this Mac'}, so ${node.name} switched to ${h.harnessNames[change.harness] || change.harness}.`);
   }
   if (missed.length) h.showFeedback(`${h.harnessNames[value] || value} is not on the device of ${missed.join(', ')}, so that was left as it was.`);
   if (ctx === 'run') {
@@ -622,7 +633,7 @@ function openStudio(factory = null, initialTab = 'team') {
         id: orchId,
         name: orch.name,
         role: orch.role,
-        harness: pickReadyOrAuto(orch.defaultHarness),
+        harness: pickReadyHarness(orch.defaultHarness),
         model: '',
         instructions: orch.instructions,
         isOrchestrator: true,
@@ -651,7 +662,7 @@ function openStudioFromTemplate(key) {
     id: null,
     name: tpl.name,
     description: tpl.description || '',
-    nodes: structuredClone(tpl.nodes || []).map(n => ({ ...n, harness: pickReadyOrAuto(n.harness) })),
+    nodes: structuredClone(tpl.nodes || []).map(n => ({ ...n, harness: pickReadyHarness(n.harness, n.device) })),
     edges: structuredClone(tpl.edges || []),
     dirty: true,
   };
@@ -660,10 +671,10 @@ function openStudioFromTemplate(key) {
   renderStudio();
 }
 
-function pickReadyOrAuto(preferred) {
-  if (!preferred || preferred === 'auto') return 'auto';
-  const avail = h.getAvailableHarnesses();
-  return avail.includes(preferred) ? preferred : 'auto';
+function pickReadyHarness(preferred, device = '') {
+  const avail = harnessesOn(device);
+  if (preferred && preferred !== 'auto' && avail.includes(preferred)) return preferred;
+  return avail[0] || h.getAvailableHarnesses()[0] || Object.keys(h.harnessNames || {})[0] || 'claude';
 }
 
 function renderStudio() {
@@ -1289,7 +1300,7 @@ function addPresetNode(presetKey, x = null, y = null) {
     id,
     name: count ? `${preset.name} ${count + 1}` : preset.name,
     role: preset.role,
-    harness: pickReadyOrAuto(preset.defaultHarness),
+    harness: pickReadyHarness(preset.defaultHarness),
     model: '',
     instructions: preset.instructions || '',
     isOrchestrator: isOrch,
@@ -1467,7 +1478,8 @@ function autoLayoutDraft() {
 // The lead runs on this Mac, so an agent that becomes the lead moves back here.
 function applyLeadHome(node) {
   node.device = '';
-  if (node.harness !== 'auto' && !h.getAvailableHarnesses().includes(node.harness)) { node.harness = 'auto'; node.model = ''; }
+  const avail = h.getAvailableHarnesses();
+  if (avail.length && !avail.includes(node.harness)) { node.harness = avail[0]; node.model = h.getDefaultModel?.(avail[0]) || ''; }
 }
 
 function markDirty() {
@@ -1511,7 +1523,7 @@ function openLaunchDialog(factoryId) {
   $('#factory-run-title').textContent = `Run "${fac.name}"`;
   $('#factory-run-lead').textContent = fac.description || 'Give this team a task and a project folder.';
   const lead = (fac.nodes || []).find(n => n.isOrchestrator);
-  fState.launchNodes = structuredClone([lead, ...(fac.nodes || []).filter(n => n !== lead)].filter(Boolean));
+  fState.launchNodes = structuredClone([lead, ...(fac.nodes || []).filter(n => n !== lead)].filter(Boolean)).map(n => ({ ...n, harness: resolvedNodeHarness(n) }));
   renderLaunchTeam(); loadDevices();
   // Mirror project options from Command Center, plus factory's pinned defaultCwd if configured
   const projSrc = $('#project-select');
