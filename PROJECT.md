@@ -2,7 +2,7 @@
 > Local web task plane for coding agents (Claude Code, Codex, Gemini, Pi, OpenCode, Antigravity), used from a phone or browser. Live, in daily use.
 
 ## What it is
-Shows and continues agent sessions on this Mac and on other devices of the tailnet, starts new ones, and runs "factories" (reusable teams of agents). Public repo: github.com/IAmUnbounded/shed. Website: shed-sigma.vercel.app.
+Shows and continues agent sessions on this Mac and on other devices of the tailnet, starts new ones, and runs "factories" (reusable teams of agents). Public repo: github.com/IAmUnbounded/shed.
 
 ## Stack & layout
 Plain Node (ES modules, no build step, no framework). Two dependencies (`qrcode`, `web-push`).

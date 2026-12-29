@@ -1,5 +1,5 @@
 #!/bin/sh
-# Shed installer: curl -fsSL https://shed-sigma.vercel.app/install.sh | sh
+# Shed installer: curl -fsSL https://raw.githubusercontent.com/IAmUnbounded/shed/main/site/install.sh | sh
 # Installs Shed into ~/.shed/app, runs it (and its https tunnel) as two background services that start at login,
 # then opens it in your browser. Run again to update. Uninstall: curl -fsSL …/install.sh | sh -s -- --uninstall
 set -eu

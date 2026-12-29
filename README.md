@@ -2,24 +2,22 @@
 
 MIT licensed.
 
-**Website:** https://shed-sigma.vercel.app
+[![Meet Shed: 65-second launch film](site/launch-poster.jpg)](https://github.com/IAmUnbounded/shed/raw/main/site/shed-launch.mp4)
 
-[![Meet Shed: 65-second launch film](site/launch-poster.jpg)](https://shed-sigma.vercel.app/#tour)
+▶ [Watch the 65-second launch film (MP4)](https://github.com/IAmUnbounded/shed/raw/main/site/shed-launch.mp4) · [Watch the 80-second guided tour (MP4)](https://github.com/IAmUnbounded/shed/raw/main/site/shed-tour.mp4)
 
-▶ [Watch the 65-second launch film](https://shed-sigma.vercel.app/#tour) ([MP4](https://shed-sigma.vercel.app/shed-launch.mp4)) · [Watch the 80-second guided tour (MP4)](https://shed-sigma.vercel.app/shed-tour.mp4)
-
-A local, internet-accessible task plane for desktop coding agents. It shows sessions that are currently open in Codex, Claude Code, Gemini, Pi, OpenCode, and Antigravity, refreshes their transcripts, and lets you continue them from a browser. You can also start a completely new coding session from a phone when no desktop session exists.
+A local, Tailscale-accessible task plane for desktop coding agents. It shows sessions that are currently open in Codex, Claude Code, Gemini, Pi, OpenCode, and Antigravity, refreshes their transcripts, and lets you continue them from a browser. You can also start a completely new coding session from a phone when no desktop session exists.
 
 ## Install
 
 ```bash
-curl -fsSL https://shed-sigma.vercel.app/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/IAmUnbounded/shed/main/site/install.sh | sh
 ```
 
 macOS only. The [installer](site/install.sh) clones Shed into `~/.shed/app` and installs Node with Homebrew if it is missing. It then adds two launch agents (`dev.shed.server`, `dev.shed.tunnel`) that start at login, and opens Shed in your browser. Run the same line again to update. To remove Shed:
 
 ```bash
-curl -fsSL https://shed-sigma.vercel.app/install.sh | sh -s -- --uninstall
+curl -fsSL https://raw.githubusercontent.com/IAmUnbounded/shed/main/site/install.sh | sh -s -- --uninstall
 ```
 
 Options (environment variables): `SHED_HOME` (default `~/.shed`), `SHED_PORT` (default 4378), `SHED_REF` (git branch, default `main`).
