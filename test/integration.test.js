@@ -160,18 +160,33 @@ test('discovers a desktop session and resumes it through the task API', async ()
     assert.equal(headDl.status, 200);
     assert.equal(headDl.headers.get('content-type'), 'application/octet-stream');
     assert.equal(await headDl.text(), '');
-    // Short-lived download tickets let iOS Home Screen PWAs download through SFSafariViewController (which has a Done button).
+    // Short-lived download tickets serve an instant HTML page for iOS SFSafariViewController, plus /file and /preview streams.
     const badTicket = await fetch(`${base}/api/download-ticket`, { method:'POST', headers:{ ...headers, 'Content-Type':'application/json' }, body:JSON.stringify({ url:'/api/sessions' }) });
     assert.equal(badTicket.status, 400);
     const ticketRes = await fetch(`${base}/api/download-ticket`, { method:'POST', headers:{ ...headers, 'Content-Type':'application/json' }, body:JSON.stringify({ url:`/api/sessions/${encodeURIComponent(`codex:${sessionId}`)}/file?path=${encodeURIComponent('out/demo.mp4')}&download=1` }) });
     assert.equal(ticketRes.status, 200);
     const { url:ticketUrl } = await ticketRes.json();
     assert.match(ticketUrl, /^\/api\/download\/[\w-]{20,64}$/);
-    const viaTicket = await fetch(`${base}${ticketUrl}`);
+    const landingPage = await fetch(`${base}${ticketUrl}`);
+    assert.equal(landingPage.status, 200);
+    assert.match(landingPage.headers.get('content-type') || '', /^text\/html/);
+    const landingHtml = await landingPage.text();
+    assert.ok(landingHtml.includes(`${ticketUrl}/file`), 'landing page links to the direct file download');
+    assert.ok(landingHtml.includes(`${ticketUrl}/preview`), 'video landing page includes inline preview');
+    assert.ok(landingHtml.includes('demo.mp4'), 'landing page shows filename');
+    const viaTicket = await fetch(`${base}${ticketUrl}/file`);
     assert.equal(viaTicket.status, 200);
     assert.equal(viaTicket.headers.get('content-type'), 'application/octet-stream');
     assert.match(viaTicket.headers.get('content-disposition') || '', /^attachment;/);
     assert.equal(await viaTicket.text(), '0123456789');
+    const previewViaTicket = await fetch(`${base}${ticketUrl}/preview`, { headers:{ Range:'bytes=2-5' } });
+    assert.equal(previewViaTicket.status, 206);
+    assert.equal(previewViaTicket.headers.get('content-type'), 'video/mp4');
+    assert.match(previewViaTicket.headers.get('content-disposition') || '', /^inline;/);
+    assert.equal(await previewViaTicket.text(), '2345');
+    const missingTicket = await fetch(`${base}/api/download/missing_ticket_123456789012345`);
+    assert.equal(missingTicket.status, 410);
+    assert.match(missingTicket.headers.get('content-type') || '', /^text\/html/);
     for (const escape of ['../outside.png', path.join(dir, 'outside.png'), 'out/link.png', '../../../../etc/hosts']) {
       assert.equal((await fetch(`${fileBase}${encodeURIComponent(escape)}`, { headers })).status, 404, `refuses ${escape}`);
     }

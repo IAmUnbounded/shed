@@ -382,7 +382,11 @@ test('end-to-end: create factory, manage common storage, run multi-agent delegat
       body: JSON.stringify({ url: `/api/factory-runs/${runId}/file?path=${encodeURIComponent('out/preview.png')}&download=1` }),
     });
     assert.equal(ticketRes.status, 200);
-    const viaTicket = await fetch(`http://127.0.0.1:${port}${ticketRes.json.url}`);
+    const ticketPage = await fetch(`http://127.0.0.1:${port}${ticketRes.json.url}`);
+    assert.equal(ticketPage.status, 200);
+    assert.match(ticketPage.headers.get('content-type') || '', /^text\/html/);
+    assert.ok((await ticketPage.text()).includes('preview.png'));
+    const viaTicket = await fetch(`http://127.0.0.1:${port}${ticketRes.json.url}/file`);
     assert.equal(viaTicket.status, 200);
     assert.equal(viaTicket.headers.get('content-type'), 'application/octet-stream');
     assert.equal(await viaTicket.text(), 'PNGDATA');

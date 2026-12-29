@@ -16,7 +16,7 @@ import { rankSessions, autoRoutePrefs, routableHarnesses, decideRoute, decideFol
 import { harnesses, cliCommand, cliProcessNames, modelConfig, validateModelConfig, offeredModels } from './models.js';
 import { harnessHealth, refreshHarnessHealth } from './health.js';
 import { initPush, pushPublicKey, subscribe, unsubscribe, notify, isSubscribed, pushCount } from './notify.js';
-import { contentDisposition, listArtifacts, resolveInside, sendFile } from './files.js';
+import { contentDisposition, listArtifacts, mimeFor, resolveInside, sendFile } from './files.js';
 import { repoRoot, changes as gitChanges, fileDiff, branchChanges, branchFileDiff, commitAll, discardFile, push as gitPush, pullRequest, createPullRequest, failedCheckLogs, sessionWorktree, listWorktrees, removeWorktree, mergeWorktree, listIssues } from './git.js';
 import { compareStore, compareSummary, buildReviewPrompt } from './compare.js';
 import { checkpointStore, captureCheckpoint, revertToCheckpoint, checkpointChanges, checkpointFileDiff, pruneWorktreeCheckpointRefs } from './checkpoints.js';
@@ -2022,6 +2022,8 @@ function shareKeyFor(req) {
 }
 const publicShareKey = k => ({ id:k.id, name:k.name, createdAt:k.createdAt, lastUsedAt:k.lastUsedAt || null, uses:k.uses || 0 });
 const shareUses = new Map(), shortcutDownloads = new Map(), fileDownloadTickets = new Map();
+const escHtml = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' })[c]);
+const fmtBytes = b => !b ? '' : b < 1024 ? `${b} B` : b < 1048576 ? `${(b / 1024).toFixed(0)} KB` : `${(b / 1048576).toFixed(1)} MB`;
 function parseDownloadTarget(rawUrl) {
   const s = String(rawUrl || '').trim();
   if (!s.startsWith('/api/') || s.startsWith('//')) return null;
@@ -2029,7 +2031,7 @@ function parseDownloadTarget(rawUrl) {
   try { parsed = new URL(s, 'http://x'); } catch { return null; }
   if (parsed.origin !== 'http://x') return null;
   const p = parsed.pathname;
-  if (/^\/api\/(sessions|tasks)\/.+\/file$/.test(p) || /^\/api\/factories\/[\w-]{1,40}\/storage\/file$/.test(p) || /^\/api\/factory-runs\/[\w-]{1,40}\/file$/.test(p)) {
+  if (/^\/api\/(sessions|tasks)\/.+\/file$/.test(p) || /^\/api\/factories\/[\w-]{1,80}\/storage\/file$/.test(p) || /^\/api\/factory-runs\/[\w-]{1,80}\/file$/.test(p)) {
     return { pathname: p, search: parsed.search };
   }
   return null;
@@ -2041,34 +2043,144 @@ function streamFactoryStorageFile(req, res, facId, query, forceDownload = false)
   if (!info) return send(res, 404, { error:'File not found in factory storage.' });
   const isDownload = forceDownload || query.get('download') === '1';
   const stat = fs.statSync(info.full);
-  res.writeHead(200, {
+  const headers = {
     ...SECURITY_HEADERS,
     'Content-Type': isDownload ? 'application/octet-stream' : info.mime,
-    'Content-Length': stat.size,
+    'Accept-Ranges': 'bytes',
     'Cache-Control': 'private, no-store',
     'X-Frame-Options': isDownload ? 'DENY' : 'SAMEORIGIN',
     'Content-Disposition': contentDisposition(isDownload ? 'attachment' : 'inline', path.basename(info.rel)),
     ...(isDownload ? {} : { 'Content-Security-Policy': info.mime === 'image/svg+xml' ? "default-src 'none'; style-src 'unsafe-inline'; sandbox; frame-ancestors 'self'" : "frame-ancestors 'self'" }),
-  });
-  if (req.method === 'HEAD') return res.end();
-  const stream = fs.createReadStream(info.full);
-  stream.on('error', () => { if (!res.headersSent) res.writeHead(404); res.destroy(); });
-  res.on('close', () => stream.destroy());
-  return stream.pipe(res);
+  };
+  const pipeStream = opts => {
+    if (req.method === 'HEAD') return res.end();
+    const stream = fs.createReadStream(info.full, opts);
+    stream.on('error', () => { if (!res.headersSent) res.writeHead(404); res.destroy(); });
+    res.on('close', () => stream.destroy());
+    stream.pipe(res);
+  };
+  const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
+  if (range && (range[1] || range[2])) {
+    let start = range[1] ? Number(range[1]) : stat.size - Number(range[2]);
+    let end = range[1] && range[2] ? Number(range[2]) : stat.size - 1;
+    start = Math.max(0, start); end = Math.min(end, stat.size - 1);
+    if (start > end) { res.writeHead(416, { 'Content-Range':`bytes */${stat.size}` }); return res.end(); }
+    res.writeHead(206, { ...headers, 'Content-Range':`bytes ${start}-${end}/${stat.size}`, 'Content-Length':end - start + 1 });
+    return pipeStream({ start, end });
+  }
+  res.writeHead(200, { ...headers, 'Content-Length': stat.size });
+  return pipeStream();
 }
-async function serveTicketDownload(req, res, target) {
+function resolveTicketMeta(entry) {
+  const query = new URLSearchParams(entry.search.replace(/^\?/, ''));
+  const relPath = String(query.get('path') || '');
+  const fallbackName = path.basename(String(entry.filename || relPath || 'download')) || 'download';
+  const fallbackSize = Math.max(0, Number(entry.size) || 0);
+  const facMatch = entry.pathname.match(/^\/api\/factories\/([\w-]{1,80})\/storage\/file$/);
+  if (facMatch) {
+    const info = factories.readStorageFile(facMatch[1], relPath, String(query.get('runId') || ''));
+    if (!info) return null;
+    return { filename: path.basename(info.rel), size: fs.statSync(info.full).size, mime: info.mime || mimeFor(info.rel) };
+  }
+  const facRunFileMatch = entry.pathname.match(/^\/api\/factory-runs\/([\w-]{1,80})\/file$/);
+  if (facRunFileMatch) {
+    const run = factories.getRun(facRunFileMatch[1]);
+    const file = run?.cwd && run.cwd !== '/' && fs.existsSync(run.cwd) ? resolveInside(run.cwd, relPath) : null;
+    if (!file) return null;
+    return { filename: path.basename(file), size: fs.statSync(file).size, mime: mimeFor(file) };
+  }
+  const remoteMatch = entry.pathname.match(/^\/api\/sessions\/([^/]+)\/file$/);
+  if (remoteMatch && mesh.splitDevice(decodeURIComponent(remoteMatch[1])).device) {
+    return { filename: fallbackName, size: fallbackSize, mime: mimeFor(fallbackName) };
+  }
+  const filesMatch = entry.pathname.match(/^\/api\/(sessions|tasks)\/(.+)\/file$/);
+  if (filesMatch) {
+    const id = decodeURIComponent(filesMatch[2]);
+    const owner = filesMatch[1] === 'sessions' ? sessions().find(s => s.id === id) : tasks.find(t => t.id === id);
+    const file = owner?.cwd && owner.cwd !== '/' && fs.existsSync(owner.cwd) ? resolveInside(owner.cwd, relPath) : null;
+    if (!file) return null;
+    return { filename: path.basename(file), size: fs.statSync(file).size, mime: mimeFor(file) };
+  }
+  return null;
+}
+// SFSafariViewController (opened from an iOS Home Screen PWA via target="_blank") stalls on a blank screen when its
+// initial URL returns Content-Disposition: attachment. Serving a lightweight HTML page first lets it load immediately,
+// preview media inline, Share/Save via Web Share, or trigger Safari's native download from an explicit tap.
+function sendDownloadPage(req, res, ticket, meta) {
+  const fileUrl = `/api/download/${ticket}/file`;
+  const previewUrl = `/api/download/${ticket}/preview`;
+  const name = meta.filename || 'download';
+  const mime = meta.mime || 'application/octet-stream';
+  const sizeLabel = fmtBytes(meta.size);
+  const preview = mime.startsWith('video/')
+    ? `<video class="preview" controls playsinline preload="metadata" src="${previewUrl}"></video>`
+    : mime.startsWith('image/') && mime !== 'image/svg+xml'
+      ? `<img class="preview" src="${previewUrl}" alt="${escHtml(name)}">`
+      : mime.startsWith('audio/')
+        ? `<audio class="preview audio" controls src="${previewUrl}"></audio>`
+        : '';
+  const html = `<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>${escHtml(name)} · Shed</title>
+<style>
+  :root{color-scheme:light dark;--bg:#f8f7f3;--card:#fffdf8;--ink:#1e1c19;--muted:#676258;--line:#e5e1d7;--accent:#2f4a37;--accent-ink:#fff;}
+  @media (prefers-color-scheme:dark){:root{--bg:#141413;--card:#1d1d1b;--ink:#f4f2ec;--muted:#a39d92;--line:#2d2c28;--accent:#4d7a5b;--accent-ink:#fff;}}
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100svh;display:flex;align-items:center;justify-content:center;padding:max(20px,env(safe-area-inset-top)) 16px max(24px,env(safe-area-inset-bottom));font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif;background:var(--bg);color:var(--ink)}
+  main{width:100%;max-width:440px;background:var(--card);border:1px solid var(--line);border-radius:18px;padding:22px 20px;box-shadow:0 10px 30px rgba(0,0,0,.08);display:flex;flex-direction:column;gap:14px}
+  .eyebrow{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);font-weight:600}
+  h1{margin:0;font-size:18px;line-height:1.3;word-break:break-word}
+  .meta{margin:-6px 0 0;font-size:13px;color:var(--muted)}
+  .preview{width:100%;max-height:46svh;border-radius:12px;background:#000;object-fit:contain;display:block}
+  .preview.audio{background:transparent;height:48px}
+  .actions{display:flex;flex-direction:column;gap:10px;margin-top:4px}
+  .btn{appearance:none;display:inline-flex;align-items:center;justify-content:center;width:100%;min-height:46px;padding:12px 16px;border-radius:12px;font-size:15px;font-weight:600;text-decoration:none;cursor:pointer;border:1px solid var(--line);background:transparent;color:var(--ink)}
+  .btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+  .btn:disabled{opacity:.65}
+  .status{margin:0;font-size:13px;color:var(--muted);min-height:1.2em}
+  .hint{margin:0;font-size:12px;line-height:1.45;color:var(--muted)}
+</style>
+</head><body>
+<main id="dl-root" data-file-url="${fileUrl}" data-filename="${escHtml(name)}" data-mime="${escHtml(mime)}" data-size="${Number(meta.size) || 0}">
+  <div class="eyebrow">Shed Download</div>
+  <h1>${escHtml(name)}</h1>
+  ${sizeLabel ? `<p class="meta">${escHtml(sizeLabel)}</p>` : ''}
+  ${preview}
+  <div class="actions">
+    <a class="btn primary" id="dl-direct" href="${fileUrl}" download="${escHtml(name)}">Download file</a>
+    <button class="btn" id="dl-share" type="button">Save / Share</button>
+    <button class="btn" id="dl-copy" type="button">Copy link</button>
+  </div>
+  <p class="status" id="dl-status"></p>
+  <p class="hint">Tap <b>Save / Share</b> to save straight to Photos or Files. If <b>Download file</b> does not start here, tap the Safari icon at the bottom-right to open this page in Safari, then tap Download. Tap <b>Done</b> at the top-left to return to Shed.</p>
+</main>
+<script src="/download.js" defer></script>
+</body></html>`;
+  const buf = Buffer.from(html, 'utf8');
+  res.writeHead(200, { ...SECURITY_HEADERS, 'Content-Type':'text/html; charset=utf-8', 'Content-Length':buf.length, 'Cache-Control':'private, no-store', 'X-Robots-Tag':'noindex' });
+  return res.end(req.method === 'HEAD' ? undefined : buf);
+}
+function sendDownloadExpired(req, res) {
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Download expired · Shed</title><style>body{margin:0;min-height:100svh;display:flex;align-items:center;justify-content:center;padding:24px;font-family:-apple-system,BlinkMacSystemFont,system-ui,sans-serif;background:#f8f7f3;color:#1e1c19}@media(prefers-color-scheme:dark){body{background:#141413;color:#f4f2ec}}main{max-width:380px;text-align:center}h1{font-size:18px;margin:0 0 8px}p{margin:0;font-size:14px;opacity:.75;line-height:1.5}</style></head><body><main><h1>Download link expired</h1><p>Tap <b>Done</b> at the top-left to go back to Shed, then tap Download again.</p></main></body></html>`;
+  const buf = Buffer.from(html, 'utf8');
+  res.writeHead(410, { ...SECURITY_HEADERS, 'Content-Type':'text/html; charset=utf-8', 'Content-Length':buf.length, 'Cache-Control':'no-store' });
+  return res.end(req.method === 'HEAD' ? undefined : buf);
+}
+async function serveTicketDownload(req, res, target, forceDownload = true) {
   const query = new URLSearchParams(target.search.replace(/^\?/, ''));
-  query.set('download', '1');
-  const facMatch = target.pathname.match(/^\/api\/factories\/([\w-]{1,40})\/storage\/file$/);
-  if (facMatch) return streamFactoryStorageFile(req, res, facMatch[1], query, true);
-  const facRunFileMatch = target.pathname.match(/^\/api\/factory-runs\/([\w-]{1,40})\/file$/);
+  if (forceDownload) query.set('download', '1');
+  else { query.delete('download'); query.set('raw', '1'); }
+  const facMatch = target.pathname.match(/^\/api\/factories\/([\w-]{1,80})\/storage\/file$/);
+  if (facMatch) return streamFactoryStorageFile(req, res, facMatch[1], query, forceDownload);
+  const facRunFileMatch = target.pathname.match(/^\/api\/factory-runs\/([\w-]{1,80})\/file$/);
   if (facRunFileMatch) {
     const run = factories.getRun(facRunFileMatch[1]);
     const root = run?.cwd;
     if (!root || root === '/' || !fs.existsSync(root)) return send(res, 404, { error:'This factory run has no project folder on the Mac.' });
     const file = resolveInside(root, query.get('path'));
     if (!file) return send(res, 404, { error:'That file is not available.' });
-    return sendFile(req, res, file, true);
+    return sendFile(req, res, file, forceDownload);
   }
   const remoteMatch = target.pathname.match(/^\/api\/sessions\/([^/]+)\/file$/);
   if (remoteMatch && mesh.splitDevice(decodeURIComponent(remoteMatch[1])).device) {
@@ -2084,7 +2196,7 @@ async function serveTicketDownload(req, res, target) {
     if (!root || root === '/' || !fs.existsSync(root)) return send(res, 404, { error:'This session has no project folder on the Mac.' });
     const file = resolveInside(root, query.get('path'));
     if (!file) return send(res, 404, { error:'That file is not available.' });
-    return sendFile(req, res, file, true);
+    return sendFile(req, res, file, forceDownload);
   }
   return send(res, 404, { error:'That file is not available.' });
 }
@@ -2196,15 +2308,24 @@ const server = http.createServer(async (req, res) => {
       return res.end(file);
     }
     // Short-lived download ticket for iOS Home Screen standalone PWAs (SFSafariViewController does not share the PWA cookie jar).
-    const fileTicketMatch = pathname.match(/^\/api\/download\/([\w-]{20,64})$/);
+    // GET /api/download/:ticket serves an instant HTML page (SFSafariViewController stalls on a direct attachment navigation);
+    // GET /api/download/:ticket/file streams the attachment; GET /api/download/:ticket/preview streams inline with byte ranges.
+    const fileTicketMatch = pathname.match(/^\/api\/download\/([\w-]{20,64})(?:\/(file|preview))?$/);
     if (fileTicketMatch && (req.method === 'GET' || req.method === 'HEAD')) {
-      const entry = fileDownloadTickets.get(fileTicketMatch[1]);
-      if (!entry || entry.expires < Date.now() || entry.uses >= 6) {
-        fileDownloadTickets.delete(fileTicketMatch[1]);
-        return sendText(res, 410, 'This download link has expired. Go back to Shed and tap Download again.');
+      const ticket = fileTicketMatch[1];
+      const sub = fileTicketMatch[2] || '';
+      const entry = fileDownloadTickets.get(ticket);
+      if (!entry || entry.expires < Date.now() || entry.uses >= 80) {
+        fileDownloadTickets.delete(ticket);
+        return sub ? sendText(res, 410, 'This download link has expired. Go back to Shed and tap Download again.') : sendDownloadExpired(req, res);
       }
       entry.uses += 1;
-      return serveTicketDownload(req, res, entry);
+      if (!sub) {
+        const meta = resolveTicketMeta(entry);
+        if (!meta) return sendDownloadExpired(req, res);
+        return sendDownloadPage(req, res, ticket, meta);
+      }
+      return serveTicketDownload(req, res, entry, sub === 'file');
     }
     if (pathname.startsWith('/api/agent/')) {
       const supplied = (req.headers.authorization || '').replace(/^Bearer /i, '');
@@ -2232,7 +2353,13 @@ const server = http.createServer(async (req, res) => {
       for (const [k, v] of fileDownloadTickets) if (v.expires < Date.now()) fileDownloadTickets.delete(k);
       if (fileDownloadTickets.size >= 50) return send(res, 429, { error:'Too many download links active. Try again in a moment.' });
       const ticket = crypto.randomBytes(24).toString('base64url');
-      fileDownloadTickets.set(ticket, { ...target, expires: Date.now() + 2 * 60 * 1000, uses: 0 });
+      fileDownloadTickets.set(ticket, {
+        ...target,
+        filename: typeof input.filename === 'string' ? input.filename.slice(0, 200) : '',
+        size: Number.isFinite(Number(input.size)) ? Math.max(0, Number(input.size)) : 0,
+        expires: Date.now() + 10 * 60 * 1000,
+        uses: 0,
+      });
       return send(res, 200, { url: `/api/download/${ticket}` });
     }
     if (pathname === '/api/share/shortcut' && req.method === 'POST') {

@@ -14,6 +14,7 @@ const TYPES = {
 const SKIP = new Set(['node_modules', '.git', '.next', '.cache', '__pycache__', '.venv', 'venv', '.turbo']);
 export const isArtifact = name => Boolean(TYPES[path.extname(name).toLowerCase()]);
 export const artifactKind = name => (TYPES[path.extname(name).toLowerCase()] || '').split('/')[0];
+export const mimeFor = name => TYPES[path.extname(String(name || '')).toLowerCase()] || 'application/octet-stream';
 
 // Artifact files under the project folder, newest first. `total` counts every match found, even past the limit.
 export function listArtifacts(root, limit = 2000) {

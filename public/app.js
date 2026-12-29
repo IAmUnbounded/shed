@@ -24,7 +24,7 @@ let loadedVersion = document.querySelector('meta[name="shed-version"]')?.content
 // The app's files are kept on the phone by the service worker (sw.js) so it opens without waiting for the tunnel.
 // When the Mac runs a newer Shed, every file is fetched fresh first, all of them, then stored together, then the page
 // reloads, so a reload never mixes old and new files.
-const SHELL_CACHE = 'shed-shell-v15', SHELL_FILES = ['/', '/app.js', '/markdown.js', '/voice.js', '/devices.js', '/factories.js', '/ask.js', '/styles.css', '/theme.css', '/logo.svg', '/manifest.webmanifest'];
+const SHELL_CACHE = 'shed-shell-v16', SHELL_FILES = ['/', '/app.js', '/markdown.js', '/voice.js', '/devices.js', '/factories.js', '/ask.js', '/styles.css', '/theme.css', '/logo.svg', '/manifest.webmanifest'];
 async function reloadFresh() {
   try {
     if (window.caches) {
@@ -1211,23 +1211,27 @@ function openStandaloneSaveSheet({ filename, fileObj = null, ticketUrl = '' }) {
   const modal = $('#file-viewer'), bodyEl = $('#file-viewer-body'), dlEl = $('#file-viewer-download');
   if (!modal || !bodyEl) return;
   viewerPendingFile = fileObj;
+  const fullTicketUrl = ticketUrl ? new URL(ticketUrl, location.origin).href : '';
   $('#file-viewer-title').textContent = filename || 'Download';
   dlEl?.classList.add('hidden');
   bodyEl.innerHTML = `<div class="file-viewer-sheet">
     <strong>${escapeHtml(filename || 'File ready')}</strong>
-    <p>${fileObj ? 'Tap below to save to Files, Photos, or share — then tap ← Back to stay in Shed.' : 'Tap below to open Safari’s download sheet. Tap Done at the top-left when finished to return to Shed.'}</p>
+    <p>${fileObj ? 'Tap Save / Share to save to Files, Photos, or share — or open the download page in Safari.' : 'Tap below to open the download page in Safari. Tap Done at the top-left when finished to return to Shed.'}</p>
     <div class="file-viewer-sheet-actions">
       ${fileObj ? '<button class="send-button" type="button" id="file-viewer-share">Save / Share</button>' : ''}
-      ${ticketUrl ? `<a class="${fileObj ? 'pill' : 'send-button'}" href="${escapeHtml(ticketUrl)}" target="_blank" rel="noopener">Download in Safari</a>` : ''}
+      ${fullTicketUrl ? `<a class="${fileObj ? 'pill' : 'send-button'}" href="${escapeHtml(fullTicketUrl)}" target="_blank" rel="noopener">Download in Safari</a>` : ''}
+      ${fullTicketUrl ? `<button class="pill" type="button" id="file-viewer-copy" data-copy-url="${escapeHtml(fullTicketUrl)}">Copy download link</button>` : ''}
       <button class="pill" type="button" data-close-file-viewer>← Back to Shed</button>
     </div>
   </div>`;
   modal.classList.remove('hidden');
+  showFeedback('');
 }
 async function standaloneDownload(url, filename, size = 0) {
   const name = filename || 'download';
   const canShareFiles = typeof navigator.share === 'function' && typeof File === 'function';
   const SMALL_LIMIT = 50 * 1024 * 1024;
+  const mintTicket = () => api('/api/download-ticket', { method:'POST', body:JSON.stringify({ url, filename: name, size }) }).then(r => r.url || '');
   showFeedback(`Preparing ${name}…`);
   if (canShareFiles && (!size || size <= SMALL_LIMIT)) {
     try {
@@ -1238,22 +1242,23 @@ async function standaloneDownload(url, filename, size = 0) {
       if (!navigator.canShare || navigator.canShare({ files:[fileObj] })) {
         try {
           await navigator.share({ files:[fileObj], title:name });
+          showFeedback('');
           return;
         } catch (err) {
-          if (err?.name === 'AbortError') return;
+          if (err?.name === 'AbortError') { showFeedback(''); return; }
           // User gesture expired during fetch or share needs a fresh tap: show in-app save sheet with ← Back.
           let ticketUrl = '';
-          try { ({ url:ticketUrl } = await api('/api/download-ticket', { method:'POST', body:JSON.stringify({ url }) })); } catch {}
+          try { ticketUrl = await mintTicket(); } catch {}
           openStandaloneSaveSheet({ filename:name, fileObj, ticketUrl });
           return;
         }
       }
     } catch (err) {
-      if (err?.name === 'AbortError') return;
+      if (err?.name === 'AbortError') { showFeedback(''); return; }
     }
   }
   try {
-    const { url:ticketUrl } = await api('/api/download-ticket', { method:'POST', body:JSON.stringify({ url }) });
+    const ticketUrl = await mintTicket();
     openStandaloneSaveSheet({ filename:name, ticketUrl });
   } catch (err) {
     showFeedback(err?.message || 'Could not prepare download.');
@@ -1262,6 +1267,13 @@ async function standaloneDownload(url, filename, size = 0) {
 $('#file-viewer-back')?.addEventListener('click', closeFileViewer);
 $('#file-viewer')?.addEventListener('click', async e => {
   if (e.target.closest('[data-close-file-viewer]')) return closeFileViewer();
+  const copyBtn = e.target.closest('#file-viewer-copy');
+  if (copyBtn) {
+    const copyUrl = copyBtn.dataset.copyUrl || '';
+    try { await navigator.clipboard.writeText(copyUrl); showFeedback('Download link copied — paste in Safari.'); }
+    catch { showFeedback('Could not copy link.'); }
+    return;
+  }
   if (e.target.closest('#file-viewer-share') && viewerPendingFile) {
     try { await navigator.share({ files:[viewerPendingFile], title:viewerPendingFile.name }); }
     catch (err) { if (err?.name !== 'AbortError') showFeedback('Could not open the Share sheet.'); }
