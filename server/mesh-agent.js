@@ -33,7 +33,7 @@ const log = (...a) => console.log(new Date().toISOString(), ...a);
 // --- Which agents are installed ----------------------------------------------------------------------------------------
 let installed = {};
 function findCommand(name) {
-  const res = spawnSync(win ? 'where.exe' : 'which', [name], { encoding:'utf8', timeout:4000 });
+  const res = spawnSync(win ? 'where.exe' : 'which', [name], { encoding:'utf8', timeout:4000, windowsHide:true });
   const all = (res.stdout || '').split(/\r?\n/).map(x => x.trim()).filter(Boolean);
   return all.find(x => /\.exe$/i.test(x)) || all.find(x => /\.(cmd|bat)$/i.test(x)) || all[0] || '';
 }
@@ -78,20 +78,26 @@ function record(file, harness) {
   const key = `${stat.mtimeMs}:${stat.size}`;
   const hit = parsed.get(file);
   if (hit?.key === key) return hit.item;
-  let item = null;
-  const lines = rows(head(file));
-  if (harness === 'claude') {
-    const first = lines.find(x => x.type === 'user' && !x.isSidechain && useful(textOf(x.message?.content)));
-    const id = first?.sessionId || path.basename(file, '.jsonl');
-    if (UUID.test(id)) item = { id:`claude:${id}`, nativeId:id, harness, title:clean(textOf(first?.message?.content)) || 'Untitled Claude session', cwd:first?.cwd || lines.find(x => x.cwd)?.cwd || '', updatedAt:stat.mtime.toISOString(), file };
-  } else {
-    const meta = lines.find(x => x.type === 'session_meta')?.payload || {};
-    const first = lines.find(x => x.type === 'response_item' && x.payload?.type === 'message' && x.payload.role === 'user' && useful(textOf(x.payload.content)) && !textOf(x.payload.content).includes('AGENTS.md'));
-    const id = path.basename(file).match(/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$/i)?.[1] || meta.id;
-    if (id && (UUID.test(id) || SAFE_ID.test(String(id)))) item = { id:`codex:${id}`, nativeId:String(id), harness, title:clean(textOf(first?.payload?.content)) || 'Untitled Codex session', cwd:meta.cwd || '', updatedAt:stat.mtime.toISOString(), file };
+  try {
+    let item = null;
+    const lines = rows(head(file));
+    if (harness === 'claude') {
+      const first = lines.find(x => x.type === 'user' && !x.isSidechain && useful(textOf(x.message?.content)));
+      const id = first?.sessionId || path.basename(file, '.jsonl');
+      if (UUID.test(id)) item = { id:`claude:${id}`, nativeId:id, harness, title:clean(textOf(first?.message?.content)) || 'Untitled Claude session', cwd:first?.cwd || lines.find(x => x.cwd)?.cwd || '', updatedAt:stat.mtime.toISOString(), file };
+    } else {
+      const meta = lines.find(x => x.type === 'session_meta')?.payload || {};
+      const first = lines.find(x => x.type === 'response_item' && x.payload?.type === 'message' && x.payload.role === 'user' && useful(textOf(x.payload.content)) && !textOf(x.payload.content).includes('AGENTS.md'));
+      const id = path.basename(file).match(/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$/i)?.[1] || meta.id;
+      if (id && (UUID.test(id) || SAFE_ID.test(String(id)))) item = { id:`codex:${id}`, nativeId:String(id), harness, title:clean(textOf(first?.payload?.content)) || 'Untitled Codex session', cwd:meta.cwd || '', updatedAt:stat.mtime.toISOString(), file };
+    }
+    if (!item && hit?.item) return hit.item;
+    parsed.set(file, { key, item });
+    return item;
+  } catch (error) {
+    if (hit?.item) return hit.item;
+    throw error;
   }
-  parsed.set(file, { key, item });
-  return item;
 }
 // Claude Code writes ~/.claude/sessions/<pid>.json for each running session (id, folder, busy or idle) and leaves it
 // behind if it crashes, so only files whose process is still alive count.

@@ -149,7 +149,7 @@ export function createMesh(ctx) {
   }
   function taildrop(abs, device) {
     if (!fs.statSync(abs).isFile()) throw err(`${device.name} does not run Shed, so only single files can go to it (by Taildrop). Zip the folder first.`, 409);
-    return new Promise((resolve, reject) => execFile(findTailscale(), ['file', 'cp', abs, `${device.name}:`], { timeout:30 * 60 * 1000 }, (error, _out, stderr) => error ? reject(err(`Taildrop to ${device.name} failed: ${(stderr || error.message).trim().split('\n')[0]}`, 502)) : resolve({ device:device.name, path:'(Taildrop inbox)', via:'taildrop', bytes:fs.statSync(abs).size })));
+    return new Promise((resolve, reject) => execFile(findTailscale(), ['file', 'cp', abs, `${device.name}:`], { timeout:30 * 60 * 1000, windowsHide:true }, (error, _out, stderr) => error ? reject(err(`Taildrop to ${device.name} failed: ${(stderr || error.message).trim().split('\n')[0]}`, 502)) : resolve({ device:device.name, path:'(Taildrop inbox)', via:'taildrop', bytes:fs.statSync(abs).size })));
   }
   // Sends a file or folder on this device to `dest` on another (or this) device.
   async function pushLocal(abs, device, dest, { onExists = 'rename', exclude = [] } = {}) {
@@ -387,7 +387,7 @@ export function createMesh(ctx) {
         return res.end(script);
       }
       if (p === '/mesh/v1/bundle.tar' && req.method === 'GET') {
-        const child = spawn(process.platform === 'win32' ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe') : 'tar', ['-c', '-f', '-', '-C', root, ...AGENT_FILES], { stdio:['ignore', 'pipe', 'ignore'], env:{ ...process.env, COPYFILE_DISABLE:'1' } });
+        const child = spawn(process.platform === 'win32' ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe') : 'tar', ['-c', '-f', '-', '-C', root, ...AGENT_FILES], { stdio:['ignore', 'pipe', 'ignore'], windowsHide:true, env:{ ...process.env, COPYFILE_DISABLE:'1' } });
         res.writeHead(200, { 'Content-Type':'application/x-tar', 'Cache-Control':'no-store' });
         return child.stdout.pipe(res);
       }

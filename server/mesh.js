@@ -19,7 +19,7 @@ export const isTailnetIp = ip => TAILNET_V4.test(ip) || TAILNET_V6.test(ip);
 const bareIp = ip => String(ip || '').replace(/^::ffff:/, '');
 
 function run(bin, args, timeout = 5000) {
-  return new Promise(resolve => execFile(bin, args, { encoding:'utf8', timeout, maxBuffer:8 * 1024 * 1024 }, (error, stdout, stderr) => resolve({ ok:!error, stdout:stdout || '', stderr:stderr || '', error })));
+  return new Promise(resolve => execFile(bin, args, { encoding:'utf8', timeout, maxBuffer:8 * 1024 * 1024, windowsHide:true }, (error, stdout, stderr) => resolve({ ok:!error, stdout:stdout || '', stderr:stderr || '', error })));
 }
 
 // --- The tailnet ---------------------------------------------------------------------------------------------------
@@ -203,7 +203,7 @@ function mergeDir(src, dst, { exclude = [], keepNewer = true } = {}) {
 }
 
 export function packTar(abs, { exclude = [] } = {}) {
-  const child = spawn(TAR, ['-c', '-f', '-', ...exclude.flatMap(e => ['--exclude', e]), '-C', path.dirname(abs), '--', path.basename(abs)], { stdio:['ignore', 'pipe', 'pipe'], env:{ ...process.env, COPYFILE_DISABLE:'1' } });
+  const child = spawn(TAR, ['-c', '-f', '-', ...exclude.flatMap(e => ['--exclude', e]), '-C', path.dirname(abs), '--', path.basename(abs)], { stdio:['ignore', 'pipe', 'pipe'], windowsHide:true, env:{ ...process.env, COPYFILE_DISABLE:'1' } });
   let stderr = '';
   child.stderr.on('data', d => { stderr = (stderr + d).slice(-2000); });
   child.done = new Promise(resolve => {
@@ -224,7 +224,7 @@ export async function unpackTar(stream, destDir, entry, { onExists = 'rename' } 
   fs.mkdirSync(staging);
   try {
     // bsdtar and GNU tar both refuse absolute paths and '..' by default; -o drops the sender's owner ids.
-    const child = spawn(TAR, ['-x', '-o', '-f', '-', '-C', staging], { stdio:['pipe', 'ignore', 'pipe'] });
+    const child = spawn(TAR, ['-x', '-o', '-f', '-', '-C', staging], { stdio:['pipe', 'ignore', 'pipe'], windowsHide:true });
     let stderr = '';
     child.stderr.on('data', d => { stderr = (stderr + d).slice(-2000); });
     const closed = new Promise(resolve => {
@@ -260,7 +260,7 @@ export async function mergeTar(stream, destDir, { exclude = [], entry = '' } = {
   const staging = path.join(destDir, `.shed-incoming-${crypto.randomBytes(5).toString('hex')}`);
   fs.mkdirSync(staging);
   try {
-    const child = spawn(TAR, ['-x', '-o', ...exclude.flatMap(e => ['--exclude', e]), '-f', '-', '-C', staging], { stdio:['pipe', 'ignore', 'pipe'] });
+    const child = spawn(TAR, ['-x', '-o', ...exclude.flatMap(e => ['--exclude', e]), '-f', '-', '-C', staging], { stdio:['pipe', 'ignore', 'pipe'], windowsHide:true });
     let stderr = '';
     child.stderr.on('data', d => { stderr = (stderr + d).slice(-2000); });
     const closed = new Promise(resolve => {

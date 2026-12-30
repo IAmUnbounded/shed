@@ -194,16 +194,21 @@ function folderOf(uris) {
   return '';
 }
 // Folder and title of each conversation, and which ones are subagents.
+const summaryCache = new Map();
 function summaries(cliDir) {
   const out = new Map();
   if (!DatabaseSync) return out;
+  const dbFile = path.join(cliDir, 'conversation_summaries.db');
+  const hit = summaryCache.get(dbFile);
   let db;
   try {
-    db = new DatabaseSync(path.join(cliDir, 'conversation_summaries.db'), { readOnly:true });
+    db = new DatabaseSync(dbFile, { readOnly:true, timeout:2000 });
     for (const row of db.prepare('SELECT conversation_id, title, workspace_uris, parent_conversation_id, nesting_depth FROM conversation_summaries').all())
       out.set(row.conversation_id, { title:row.title || '', cwd:folderOf(row.workspace_uris), sub:Boolean(row.parent_conversation_id) || Number(row.nesting_depth) > 0 });
-  } catch {} finally { try { db?.close(); } catch {} }
-  return out;
+    summaryCache.set(dbFile, out);
+    return out;
+  } catch { return hit || out; }
+  finally { try { db?.close(); } catch {} }
 }
 const rowsOf = text => text.split('\n').map(l => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
 const short = (text, max) => String(text || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
