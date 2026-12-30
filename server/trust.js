@@ -7,9 +7,8 @@ import path from 'node:path';
 // Shed Workspaces itself, so before opening an agent there it records the folder as trusted, exactly as answering Yes would.
 // Folders anywhere else are left to the person.
 export function shedWorkspace(dir, home = os.homedir()) {
-  const root = path.join(home, 'Shed Workspaces');
   const resolved = path.resolve(dir || '');
-  return resolved.startsWith(root + path.sep);
+  return [path.join(home, 'Shed Workspaces'), path.join(home, '.shed', 'worktrees')].some(root => resolved.startsWith(root + path.sep));
 }
 
 // Writes go to a temporary file that replaces the original in one step, so a reader never sees half a file. The agents

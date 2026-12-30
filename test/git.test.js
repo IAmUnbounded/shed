@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { parseStatus, parseNumstat, parseUnifiedDiff, summarizeChecks, changes, fileDiff, commitAll, discardFile, sessionWorktree, listWorktrees, mergeWorktree, removeWorktree } from '../server/git.js';
+import { parseStatus, parseNumstat, parseUnifiedDiff, summarizeChecks, changes, fileDiff, commitAll, discardFile, sessionWorktree, worktreeProject, listWorktrees, mergeWorktree, removeWorktree } from '../server/git.js';
 
 function repo() {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'shed-git-')));
@@ -86,7 +86,10 @@ test('a new session gets its own branch and checkout, and a second one does not 
   try {
     const first = await sessionWorktree(dir, 'Fix the flaky login test', { home });
     assert.equal(first.branch, 'shed/fix-the-flaky-login-test');
-    assert.equal(first.path, path.join(home, 'Shed Workspaces', 'branches', `${path.basename(dir)}-fix-the-flaky-login-test`));
+    assert.equal(first.path, path.join(home, '.shed', 'worktrees', `${path.basename(dir)}-fix-the-flaky-login-test`));
+    assert.equal(worktreeProject(first.path, { home }), dir, 'worktreeProject resolves back to main repository');
+    assert.equal(worktreeProject(dir, { home }), '', 'main repo is not reported as a worktree');
+    assert.equal(fs.existsSync(path.join(home, 'Shed Workspaces', 'branches')), false, 'no visible branches folder created in Shed Workspaces');
     assert.equal(fs.readFileSync(path.join(first.path, 'app.js'), 'utf8'), 'one\ntwo\nthree\n');
     const second = await sessionWorktree(dir, 'Fix the flaky login test', { home });
     assert.equal(second.branch, 'shed/fix-the-flaky-login-test-2');

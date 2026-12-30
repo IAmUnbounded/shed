@@ -32,6 +32,8 @@ test('folders outside Shed Workspaces, and a config Claude is halfway through wr
     assert.equal(shedWorkspace(path.join(dir, 'Shed Workspaces-other', 'x'), dir), false);
     assert.equal(shedWorkspace(path.join(dir, 'Shed Workspaces', '..', 'Downloads'), dir), false);
     assert.equal(shedWorkspace(path.join(dir, 'Shed Workspaces'), dir), false, 'only folders inside it');
+    assert.equal(shedWorkspace(path.join(dir, '.shed', 'worktrees', 'repo-fix'), dir), true, 'hidden worktrees are trusted');
+    assert.equal(shedWorkspace(path.join(dir, '.shed', 'worktrees'), dir), false, 'only folders inside worktrees root');
     assert.equal(fs.existsSync(file), false);
     fs.writeFileSync(file, '{"projects": {');
     assert.equal(trustShedWorkspace('claude', path.join(dir, 'Shed Workspaces', 'find-video-stocks'), { home:dir }), false);

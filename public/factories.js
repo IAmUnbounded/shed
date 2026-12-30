@@ -649,7 +649,7 @@ function openStudio(factory = null, initialTab = 'team') {
       name: factory.name,
       description: factory.description || '',
       defaultCwd: factory.defaultCwd || '',
-      ownBranch: Boolean(factory.ownBranch),
+      ownBranch: factory.ownBranch !== false,
       nodes: structuredClone(factory.nodes || []),
       edges: structuredClone(factory.edges || []),
       dirty: false,
@@ -664,7 +664,7 @@ function openStudio(factory = null, initialTab = 'team') {
       name: 'New factory',
       description: '',
       defaultCwd: '',
-      ownBranch: false,
+      ownBranch: true,
       nodes: [{
         id: orchId,
         name: orch.name,
@@ -854,7 +854,7 @@ function renderStudioInspector() {
         <label class="fac-field"><span>FACTORY NAME</span><input type="text" id="fac-insp-name" value="${esc(fState.draft.name)}" maxlength="80"></label>
         <label class="fac-field"><span>DESCRIPTION</span><textarea id="fac-insp-desc" rows="3" maxlength="400" placeholder="What kind of tasks is this factory built for?">${esc(fState.draft.description || '')}</textarea></label>
         <label class="fac-field"><span>DEFAULT PROJECT FOLDER (OPTIONAL)</span><input type="text" id="fac-insp-cwd" value="${esc(fState.draft.defaultCwd || '')}" maxlength="400" placeholder="/Users/.../Shed Workspaces/my-project"></label>
-        <label class="fac-check-row"><input type="checkbox" id="fac-insp-branch" ${fState.draft.ownBranch ? 'checked' : ''}> Create isolated git branch per run (opt-in; leave unchecked to work directly in the folder)</label>
+        <label class="fac-check-row"><input type="checkbox" id="fac-insp-branch" ${fState.draft.ownBranch !== false ? 'checked' : ''}> Create isolated git branch per run (uncheck for live stateful repos)</label>
         <div class="fac-insp-stats">
           <div><strong>${fState.draft.nodes.length}</strong><small>Agents</small></div>
           <div><strong>${fState.draft.edges.length}</strong><small>Connections</small></div>
@@ -1563,7 +1563,7 @@ async function saveDraft() {
     name: fState.draft.name,
     description: fState.draft.description,
     defaultCwd: fState.draft.defaultCwd || '',
-    ownBranch: Boolean(fState.draft.ownBranch),
+    ownBranch: fState.draft.ownBranch !== false,
     nodes: fState.draft.nodes,
     edges: fState.draft.edges,
   };

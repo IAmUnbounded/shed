@@ -32,7 +32,7 @@ Plain Node (ES modules, no build step, no framework). Two dependencies (`qrcode`
 - File downloads stay in-place (`Content-Type: application/octet-stream` + RFC 5987 `attachment`, no `target="_blank"`), with an in-app PDF/text viewer (`← Back`) and iOS Home Screen PWA Share Sheet / 10-minute `/api/download/:ticket` HTML Safari download page (`/file` + ranged `/preview`, `public/download.js`).
 - Remote access is Tailscale-based (`tailscale serve` private permanent HTTPS by default, plus optional `custom` HTTPS URL or `off`); Cloudflare / `trycloudflare` tunnels are removed.
 - UI harness & model selectors (Command Center, Phone bar, Session follow-up, Devices, and Factories) list only real harnesses and models — no `Auto` option.
-- Picking an existing git project folder opens it directly by default (`ownBranch` is opt-in via the composer `New branch` checkbox or Settings → Branches & worktrees; Compare mode always uses isolated worktrees).
+- Isolated git worktrees live hidden in `~/.shed/worktrees/` (never creating visible folders in `~/Shed Workspaces/`), sessions map back to their real repo (`session.project`), and project pickers/labels never list worktree folders as separate projects (`ownBranch` stays on by default with a per-session `New branch` toggle in the composer; legacy `~/Shed Workspaces/branches/` checkouts remain supported for cleanup).
 - Not tried yet: Gemini `--yolo` and OpenCode `--auto` from Shed (neither was signed in on 2026-12-26).
 
 ## Next steps

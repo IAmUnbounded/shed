@@ -17,7 +17,7 @@ import { harnesses, cliCommand, cliProcessNames, modelConfig, validateModelConfi
 import { harnessHealth, refreshHarnessHealth } from './health.js';
 import { initPush, pushPublicKey, subscribe, unsubscribe, notify, isSubscribed, pushCount } from './notify.js';
 import { contentDisposition, listArtifacts, mimeFor, resolveInside, sendFile } from './files.js';
-import { repoRoot, changes as gitChanges, fileDiff, branchChanges, branchFileDiff, commitAll, discardFile, push as gitPush, pullRequest, createPullRequest, failedCheckLogs, sessionWorktree, listWorktrees, removeWorktree, mergeWorktree, listIssues } from './git.js';
+import { repoRoot, changes as gitChanges, fileDiff, branchChanges, branchFileDiff, commitAll, discardFile, push as gitPush, pullRequest, createPullRequest, failedCheckLogs, sessionWorktree, worktreeProject, listWorktrees, removeWorktree, mergeWorktree, listIssues } from './git.js';
 import { compareStore, compareSummary, buildReviewPrompt } from './compare.js';
 import { checkpointStore, captureCheckpoint, revertToCheckpoint, checkpointChanges, checkpointFileDiff, pruneWorktreeCheckpointRefs } from './checkpoints.js';
 import { queueStore, queueSummary, planModePrompt, steerPrompt } from './queue.js';
@@ -190,7 +190,7 @@ function sessions(force = false) {
     const revived = list.filter(s => s.liveState !== 'history' && hidden.has(s.id));
     if (revived.length) { for (const s of revived) hidden.delete(s.id); settings = { ...settings, hiddenSessions:[...hidden] }; saveSettings(); }
     const clutter = cleanupSuggestions(list.filter(s => !hidden.has(s.id)));
-    cached = { at: Date.now(), sources:sessionSourcesVersion(), sessions: list.map(s => ({ ...s, hidden:hidden.has(s.id), cleanup:clutter.get(s.id) || '' })) };
+    cached = { at: Date.now(), sources:sessionSourcesVersion(), sessions: list.map(s => { const project = worktreeProject(s.cwd); return { ...s, ...(project ? { project, worktree:true } : {}), hidden:hidden.has(s.id), cleanup:clutter.get(s.id) || '' }; }) };
   }
   return cached.sessions;
 }
@@ -583,7 +583,7 @@ async function routeInput(input, preview = false) {
   const pickable = chosen ? healthyHarnesses : routableHarnesses(healthyHarnesses, autoRoutePrefs(settings.autoRoute, harnesses));
   const all = sessions();
   // anyCwd: a folder another device of the tailnet asked for, already checked against the shared folders (mesh-api.js).
-  let requestedCwd = typeof input.cwd === 'string' && (all.some(s => s.cwd === input.cwd) || (input.anyCwd === true && path.isAbsolute(input.cwd) && fs.existsSync(input.cwd))) ? input.cwd : '';
+  let requestedCwd = typeof input.cwd === 'string' && (all.some(s => s.cwd === input.cwd || s.project === input.cwd) || (input.anyCwd === true && path.isAbsolute(input.cwd) && fs.existsSync(input.cwd))) ? input.cwd : '';
   if (input.newWorkspace) {
     const name = String(input.newWorkspace).trim();
     if (!/^[a-zA-Z0-9][a-zA-Z0-9 ._-]{0,59}$/.test(name) || name === '.' || name === '..') throw new Error('Workspace names must be 1–60 letters, numbers, spaces, dots, dashes, or underscores.');
@@ -593,7 +593,7 @@ async function routeInput(input, preview = false) {
   }
   // A new session with no project gets a folder of its own, named from the message, never Shed's own code folder.
   if (!requestedCwd && !input.sessionId && input.newSession) requestedCwd = autoWorkspace(input.prompt, preview);
-  const candidates = input.newSession ? [] : all.filter(s => s.liveState !== 'working' && !s.hidden && (!requestedCwd || s.cwd === requestedCwd) && (s.harness !== 'gemini' || Boolean(s.cwd)) && (chosen ? s.harness === input.harness : pickable.includes(s.harness)));
+  const candidates = input.newSession ? [] : all.filter(s => s.liveState !== 'working' && !s.hidden && (!requestedCwd || s.cwd === requestedCwd || s.project === requestedCwd) && (s.harness !== 'gemini' || Boolean(s.cwd)) && (chosen ? s.harness === input.harness : pickable.includes(s.harness)));
   const fallback = chosen ? input.harness : pickable[0];
   if (!fallback && !input.sessionId) throw new Error(healthyHarnesses.length ? 'Every ready harness is switched off for Auto routing. Pick one, or turn one back on in Settings.' : 'No coding harness is ready. Check the harness status in the sidebar.');
   // The task planner checks follow-up health and permits only explicit handoffs.
@@ -645,7 +645,7 @@ function writeJson(res, status, text, headers = {}) {
   res.end(packed ? packed.data : text);
 }
 // Lists only need what a row shows; the full task (reply text and all) loads when one is opened.
-const taskSummary = t => ({ id:t.id, title:t.title, status:t.status, harness:t.harness, mode:t.mode || 'build', sessionId:t.sessionId, cwd:t.cwd, createdAt:t.createdAt, updatedAt:t.updatedAt, delivery:t.delivery, tty:t.tty, waitingOn:t.waitingOn, handoffFrom:t.handoffFrom, returnedTo:t.returnedTo, model:t.model, modelSource:t.modelSource, routeSource:t.routeSource, error:(t.error || '').slice(0, 300) });
+const taskSummary = t => ({ id:t.id, title:t.title, status:t.status, harness:t.harness, mode:t.mode || 'build', sessionId:t.sessionId, cwd:t.cwd, project:t.project || '', branch:t.branch || '', createdAt:t.createdAt, updatedAt:t.updatedAt, delivery:t.delivery, tty:t.tty, waitingOn:t.waitingOn, handoffFrom:t.handoffFrom, returnedTo:t.returnedTo, model:t.model, modelSource:t.modelSource, routeSource:t.routeSource, error:(t.error || '').slice(0, 300) });
 const publicTask = ({ agentPrompt, transcriptFile, transcriptOffset, claudeSessionId, nativeSessionId, submitRetries, lastSubmitRetry, waitNotified, remote, ...rest }) => remote ? { ...rest, device:remote.device, remoteSessionId:remote.sessionId || null } : rest;
 function sendText(res, status, text) {
   res.writeHead(status, { ...SECURITY_HEADERS, 'Content-Type':'text/plain; charset=utf-8', 'Cache-Control':'no-store' });
@@ -925,7 +925,7 @@ async function launchFactoryRun(factory, input) {
   const attachmentIds = Array.isArray(input.attachments) ? input.attachments.filter(id => typeof id === 'string' && UPLOAD_ID.test(id)).slice(0, 10) : [];
   const requestedCwd = typeof input.cwd === 'string' && input.cwd.trim() ? input.cwd.trim() : (factory.defaultCwd || '');
   let baseCwd = requestedCwd && (
-    sessions().some(s => s.cwd === requestedCwd) ||
+    sessions().some(s => s.cwd === requestedCwd || s.project === requestedCwd) ||
     (factory.defaultCwd && requestedCwd === factory.defaultCwd && fs.existsSync(requestedCwd)) ||
     (input.anyCwd === true && path.isAbsolute(requestedCwd) && fs.existsSync(requestedCwd))
   ) ? requestedCwd : '';
@@ -939,9 +939,9 @@ async function launchFactoryRun(factory, input) {
   let runCwd = baseCwd;
   let branch = '';
   let project = baseCwd;
-  const wantOwnBranch = input.ownBranch !== undefined ? Boolean(input.ownBranch) : Boolean(factory.ownBranch) && Boolean(settings.ownBranch);
+  const wantOwnBranch = input.ownBranch !== undefined ? Boolean(input.ownBranch) : factory.ownBranch !== false;
   const isGitRepo = Boolean(await repoRoot(baseCwd).catch(() => null));
-  if (isGitRepo && wantOwnBranch) {
+  if (isGitRepo && wantOwnBranch && settings.ownBranch !== false) {
     const wt = await sessionWorktree(baseCwd, `${factory.name} ${effectivePrompt}`).catch(() => null);
     if (wt) { runCwd = wt.path; branch = wt.branch; project = wt.project; }
   }
@@ -1897,8 +1897,8 @@ async function createTask(input) {
   if (typeof input.prompt !== 'string' || !input.prompt.trim()) return { status:400, value:{ error: 'Write a message first.' } };
   let { input:planned, route, cwd, model } = await planTask(input);
   input = planned;
-  // Only isolate a new session into a branch worktree when explicitly opted in (per-session or Settings → Branches & worktrees).
-  const wantBranch = input.ownBranch !== undefined ? Boolean(input.ownBranch) : Boolean(settings.ownBranch);
+  // A new session in a git project gets an isolated branch worktree under ~/.shed/worktrees (hidden from ~/Shed Workspaces and project pickers).
+  const wantBranch = input.ownBranch !== undefined ? Boolean(input.ownBranch) : settings.ownBranch !== false;
   const ownBranch = !route.session && !route.handoffFrom && cwd && wantBranch ? await sessionWorktree(cwd, input.prompt) : null;
   if (ownBranch) cwd = ownBranch.path;
   if (route.session?.liveState === 'working' && !['codex', 'claude'].includes(route.session.harness) && !(route.session.harness === 'antigravity' && route.session.tty)) {
@@ -1931,7 +1931,7 @@ async function createTask(input) {
 }
 function meInfo(req) {
   const status = remoteStatus();
-  return { ok:true, local:isLocalRequest(req), lanEnabled, pendingDevices:isLocalRequest(req) ? devices().filter(d => d.status === 'pending' && Date.now() - Date.parse(d.createdAt) < 86400000).map(d => publicDevice(d)) : [], phoneConnectedAt:settings.phoneConnectedAt || null, available, hostname:os.hostname(), phoneUrl:lanEnabled ? `http://${lanAddress()}:${port}` : '', remoteUrl:status.url, remote:status, defaultSkip:defaultSkipPrefs(settings.defaultSkip), ownBranch:Boolean(settings.ownBranch) };
+  return { ok:true, local:isLocalRequest(req), lanEnabled, pendingDevices:isLocalRequest(req) ? devices().filter(d => d.status === 'pending' && Date.now() - Date.parse(d.createdAt) < 86400000).map(d => publicDevice(d)) : [], phoneConnectedAt:settings.phoneConnectedAt || null, available, hostname:os.hostname(), phoneUrl:lanEnabled ? `http://${lanAddress()}:${port}` : '', remoteUrl:status.url, remote:status, defaultSkip:defaultSkipPrefs(settings.defaultSkip), ownBranch:settings.ownBranch !== false };
 }
 // Static files are kept in memory with an ETag and ready-compressed copies (rebuilt when a file changes on disk), so a
 // phone that already has the app gets a 304 with no body, and one that doesn't gets a small download.
@@ -2532,8 +2532,8 @@ const server = http.createServer(async (req, res) => {
       autoCloseIdle().catch(error => console.error(`Auto-close failed: ${error.message}`));
       return send(res, 200, { prefs:settings.autoClose });
     }
-    if (pathname === '/api/branches' && req.method === 'GET') return send(res, 200, { ownBranch:Boolean(settings.ownBranch) });
-    if (pathname === '/api/branches' && req.method === 'POST') { const input = await body(req); settings = { ...settings, ownBranch:Boolean(input.ownBranch) }; saveSettings(); return send(res, 200, { ownBranch:settings.ownBranch }); }
+    if (pathname === '/api/branches' && req.method === 'GET') return send(res, 200, { ownBranch:settings.ownBranch !== false });
+    if (pathname === '/api/branches' && req.method === 'POST') { const input = await body(req); settings = { ...settings, ownBranch:input.ownBranch !== false }; saveSettings(); return send(res, 200, { ownBranch:settings.ownBranch }); }
     // Worktree management: list Shed-managed branch worktrees, remove one, or clean up all merged worktrees in one tap.
     if (pathname === '/api/worktrees' && req.method === 'GET') return send(res, 200, { worktrees:await listWorktrees() });
     if (pathname === '/api/worktrees/remove' && req.method === 'POST') {
@@ -2571,7 +2571,7 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/api/issues' && req.method === 'GET') {
       const query = new URL(req.url, 'http://x').searchParams;
       const cwd = String(query.get('cwd') || '');
-      const allowed = cwd && sessions().some(s => s.cwd === cwd) && fs.existsSync(cwd);
+      const allowed = cwd && sessions().some(s => s.cwd === cwd || s.project === cwd) && fs.existsSync(cwd);
       if (!allowed) return send(res, 400, { error:'Pick an existing git project first.' });
       return send(res, 200, await listIssues(cwd, { fresh:query.get('fresh') === '1' }));
     }
@@ -2640,7 +2640,7 @@ const server = http.createServer(async (req, res) => {
       const notReady = chosen.filter(h => health[h]?.state !== 'ready');
       if (notReady.length) return send(res, 400, { error:`Not ready: ${notReady.join(', ')}.` });
       const attachmentIds = Array.isArray(input.attachments) ? input.attachments.filter(id => typeof id === 'string' && UPLOAD_ID.test(id)).slice(0, 10) : [];
-      const baseCwdInput = typeof input.cwd === 'string' && sessions().some(s => s.cwd === input.cwd) ? input.cwd : '';
+      const baseCwdInput = typeof input.cwd === 'string' && sessions().some(s => s.cwd === input.cwd || s.project === input.cwd) ? input.cwd : '';
       let baseCwd = baseCwdInput;
       if (input.newWorkspace) {
         const name = String(input.newWorkspace).trim();
@@ -3269,7 +3269,7 @@ const server = http.createServer(async (req, res) => {
       const { route, cwd } = await routeInput(input, true);
       const selectedHarness = route.session?.harness || route.harness;
       const model = await decideModel(input.prompt, selectedHarness, modelConfig(selectedHarness, settings.modelRouting), { preview:true, override:input.model || '', session:route.session });
-      const ranked = rankSessions(input.prompt, sessions().filter(s => !s.hidden && (!cwd || s.cwd === cwd) && (s.harness !== 'gemini' || Boolean(s.cwd)) && (input.harness && input.harness !== 'auto' ? s.harness === input.harness : harnessHealth()[s.harness]?.state === 'ready')), input.harness || 'auto').slice(0, 3);
+      const ranked = rankSessions(input.prompt, sessions().filter(s => !s.hidden && (!cwd || s.cwd === cwd || s.project === cwd) && (s.harness !== 'gemini' || Boolean(s.cwd)) && (input.harness && input.harness !== 'auto' ? s.harness === input.harness : harnessHealth()[s.harness]?.state === 'ready')), input.harness || 'auto').slice(0, 3);
       return send(res, 200, { route: { session: route.session && publicSession(route.session), harness:selectedHarness, reason: route.reason, confidence: route.confidence, source: 'local preview', model:model.model, modelReason:model.reason }, suggestions: ranked.map(x => ({ session: publicSession(x.session), score: x.score, reason: x.reason })) });
     }
     if (pathname === '/api/followup-preview' && req.method === 'POST') {

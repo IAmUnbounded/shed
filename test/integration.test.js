@@ -319,20 +319,22 @@ test('discovers a desktop session and resumes it through the task API', async ()
     assert.ok(fs.statSync(firstAuto.cwd).isDirectory());
     assert.equal(fs.existsSync(freshTask.cwd), true);
 
-    // Intentionally picking an existing git repo folder opens it directly (ownBranch is opt-in, off by default).
+    // New sessions in a git repo create hidden worktrees under ~/.shed/worktrees (never visible under ~/Shed Workspaces/branches),
+    // while passing ownBranch:false works directly in the repo folder.
     const branchesDefault = await (await fetch(`${base}/api/branches`, { headers })).json();
-    assert.equal(branchesDefault.ownBranch, false, 'ownBranch defaults to false');
-    const directRes = await fetch(`${base}/api/tasks`, { method:'POST', headers, body:JSON.stringify({ prompt:'status ?', harness:'codex', cwd:project, newSession:true }) });
-    assert.equal(directRes.status, 201);
-    const directTask = (await directRes.json()).task;
-    assert.equal(directTask.cwd, project, 'picking an existing git repo opens that exact folder by default');
-    assert.equal(directTask.branch, undefined);
-    // Opting in explicitly with ownBranch:true creates an isolated git worktree under ~/Shed Workspaces/branches.
-    const branchedRes = await fetch(`${base}/api/tasks`, { method:'POST', headers, body:JSON.stringify({ prompt:'try refactor', harness:'codex', cwd:project, newSession:true, ownBranch:true }) });
+    assert.equal(branchesDefault.ownBranch, true, 'ownBranch stays enabled by default');
+    const branchedRes = await fetch(`${base}/api/tasks`, { method:'POST', headers, body:JSON.stringify({ prompt:'try refactor', harness:'codex', cwd:project, newSession:true }) });
     assert.equal(branchedRes.status, 201);
     const branchedTask = (await branchedRes.json()).task;
-    assert.match(branchedTask.cwd, /Shed Workspaces\/branches\//);
+    assert.match(branchedTask.cwd, /\.shed\/worktrees\//, 'worktree is hidden in ~/.shed/worktrees');
+    assert.equal(branchedTask.project, fs.realpathSync(project));
     assert.match(branchedTask.branch || '', /^shed\//);
+    assert.equal(fs.existsSync(path.join(home, 'Shed Workspaces', 'branches')), false, 'no visible branches folder created in Shed Workspaces');
+    const directRes = await fetch(`${base}/api/tasks`, { method:'POST', headers, body:JSON.stringify({ prompt:'status ?', harness:'codex', cwd:project, newSession:true, ownBranch:false }) });
+    assert.equal(directRes.status, 201);
+    const directTask = (await directRes.json()).task;
+    assert.equal(directTask.cwd, project, 'ownBranch:false opens the chosen folder directly');
+    assert.equal(directTask.branch, undefined);
 
     // Antigravity: resume an existing session with model + skipPermissions, and start a fresh session capturing conversation_id.
     const agyResumeRes = await fetch(`${base}/api/tasks`, { method:'POST', headers, body:JSON.stringify({ prompt:'Finish verifying the lunar dashboard', sessionId:`antigravity:${agyId}`, model:'gemini-4-neon-high', skipPermissions:true }) });

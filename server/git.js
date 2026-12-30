@@ -283,6 +283,49 @@ export async function failedCheckLogs(cwd, { maxLines = 120 } = {}) {
   return { pr, failed, logs };
 }
 
+// Shed stores isolated session worktrees in a hidden folder (~/.shed/worktrees) so they never clutter
+// ~/Shed Workspaces or look like new project folders. Legacy ~/Shed Workspaces/branches checkouts remain supported.
+function worktreeRoots(home = os.homedir()) {
+  const realFn = fs.realpathSync.native || fs.realpathSync;
+  const raw = [path.join(home, '.shed', 'worktrees'), path.join(home, 'Shed Workspaces', 'branches')];
+  const out = [];
+  for (const dir of raw) {
+    const resolved = (() => { try { return realFn(dir); } catch { return path.resolve(dir); } })();
+    if (!out.includes(resolved)) out.push(resolved);
+  }
+  return out;
+}
+export function isWorktreePath(cwd, { home = os.homedir() } = {}) {
+  if (!cwd) return false;
+  const realFn = fs.realpathSync.native || fs.realpathSync;
+  const resolved = (() => { try { return realFn(cwd); } catch { return path.resolve(cwd); } })();
+  return worktreeRoots(home).some(base => resolved.startsWith(base + path.sep));
+}
+const worktreeProjectCache = new Map();
+// Synchronously resolves a Shed worktree back to its main repository root by reading its 1-line `.git` pointer file.
+export function worktreeProject(cwd, { home = os.homedir() } = {}) {
+  if (!cwd || !isWorktreePath(cwd, { home })) return '';
+  const hit = worktreeProjectCache.get(cwd);
+  if (hit && Date.now() - hit.at < 30000) return hit.project;
+  let project = '';
+  try {
+    const gitFile = path.join(cwd, '.git');
+    if (fs.statSync(gitFile).isFile()) {
+      const m = fs.readFileSync(gitFile, 'utf8').match(/^gitdir:\s*(.+)$/m);
+      if (m) {
+        const gitDir = path.resolve(cwd, m[1].trim());
+        const idx = gitDir.lastIndexOf(`${path.sep}.git${path.sep}worktrees${path.sep}`);
+        if (idx > 0) {
+          const candidate = gitDir.slice(0, idx);
+          if (fs.existsSync(candidate)) project = candidate;
+        }
+      }
+    }
+  } catch {}
+  worktreeProjectCache.set(cwd, { project, at: Date.now() });
+  return project;
+}
+
 // A new session in a git project gets a branch of its own in its own checkout (git worktree), so agents working on
 // the same repository at the same time never change each other's files. Branched from the project's current commit.
 export async function sessionWorktree(projectDir, label, { home = os.homedir(), suffix = '', runHooks = true, runSetupCommands = process.env.SHED_TRUST_WORKTREE_HOOKS === '1' } = {}) {
@@ -300,7 +343,7 @@ export async function sessionWorktree(projectDir, label, { home = os.homedir(), 
   const baseSlug = words.join('-').slice(0, cleanSuffix ? 30 : 40).replace(/^-+|-+$/g, '') || 'session';
   const slug = cleanSuffix ? `${baseSlug}-${cleanSuffix}` : baseSlug;
   const repo = path.basename(root).replace(/[^\w.-]/g, '-');
-  const base = path.join(home, 'Shed Workspaces', 'branches');
+  const base = path.join(home, '.shed', 'worktrees');
   fs.mkdirSync(base, { recursive:true });
   let name = slug, folder;
   for (let n = 2; ; n++) {
@@ -331,13 +374,18 @@ async function linkedWorktreeContext(cwd) {
   return { root, mainRepo, branch:branchRes, baseBranch };
 }
 
-// Lists Shed-managed worktrees under ~/Shed Workspaces/branches with dirty/ahead/merged status.
+// Lists Shed-managed worktrees under ~/.shed/worktrees (and legacy ~/Shed Workspaces/branches) with dirty/ahead/merged status.
 export async function listWorktrees({ home = os.homedir() } = {}) {
-  const base = path.join(home, 'Shed Workspaces', 'branches');
-  if (!fs.existsSync(base)) return [];
-  let entries = [];
-  try { entries = fs.readdirSync(base, { withFileTypes:true }).filter(d => d.isDirectory()).map(d => path.join(base, d.name)); }
-  catch { return []; }
+  const entries = [];
+  for (const base of worktreeRoots(home)) {
+    if (!fs.existsSync(base)) continue;
+    try {
+      for (const d of fs.readdirSync(base, { withFileTypes:true })) {
+        if (d.isDirectory()) entries.push(path.join(base, d.name));
+      }
+    } catch {}
+  }
+  if (!entries.length) return [];
   const out = [];
   await Promise.all(entries.map(async dir => {
     try {
@@ -373,17 +421,18 @@ export async function listWorktrees({ home = os.homedir() } = {}) {
   return out.sort((a, b) => Date.parse(b.head?.date || 0) - Date.parse(a.head?.date || 0));
 }
 
-// Removes a Shed-managed worktree under ~/Shed Workspaces/branches, running optional teardown hooks first.
+// Removes a Shed-managed worktree under ~/.shed/worktrees (or legacy ~/Shed Workspaces/branches), running optional teardown hooks first.
 export async function removeWorktree(worktreePath, { force = false, deleteBranch = true, runHooks = true, runSetupCommands = process.env.SHED_TRUST_WORKTREE_HOOKS === '1', home = os.homedir() } = {}) {
   const realFn = fs.realpathSync.native || fs.realpathSync;
-  const branchesBase = (() => { try { return realFn(path.join(home, 'Shed Workspaces', 'branches')); } catch { return path.resolve(home, 'Shed Workspaces', 'branches'); } })();
+  const rootsAllowed = worktreeRoots(home);
+  const insideAllowed = p => rootsAllowed.some(base => p.startsWith(base + path.sep));
   let resolved;
   try { resolved = realFn(worktreePath); } catch { resolved = path.resolve(worktreePath); }
-  if (!resolved.startsWith(branchesBase + path.sep)) throw new Error('Only Shed branch worktrees under Shed Workspaces/branches can be removed here.');
+  if (!insideAllowed(resolved)) throw new Error('Only Shed branch worktrees can be removed here.');
   const ctx = await linkedWorktreeContext(resolved);
   if (!ctx) throw new Error('That folder is not a linked git worktree.');
   const wtRoot = (() => { try { return realFn(ctx.root); } catch { return path.resolve(ctx.root); } })();
-  if (wtRoot !== resolved || !wtRoot.startsWith(branchesBase + path.sep)) throw new Error('Only the worktree root folder can be removed.');
+  if (wtRoot !== resolved || !insideAllowed(wtRoot)) throw new Error('Only the worktree root folder can be removed.');
   if (!force) {
     const state = await changes(wtRoot);
     if (state.files.length) throw new Error(`This worktree has ${state.files.length} uncommitted change${state.files.length === 1 ? '' : 's'}. Commit, discard, or force-remove it.`);
@@ -391,7 +440,7 @@ export async function removeWorktree(worktreePath, { force = false, deleteBranch
   const teardown = runHooks ? await runWorktreeTeardown(ctx.mainRepo, wtRoot, ctx.branch, { runSetupCommands }) : null;
   await git(ctx.mainRepo, ['worktree', 'remove', ...(force ? ['--force'] : []), '--', wtRoot], { timeout:60000 });
   await git(ctx.mainRepo, ['worktree', 'prune'], { okCodes:[0, 1], timeout:15000 });
-  roots.delete(wtRoot); recent.delete(wtRoot);
+  roots.delete(wtRoot); recent.delete(wtRoot); worktreeProjectCache.delete(wtRoot); worktreeProjectCache.delete(worktreePath);
   let branchDeleted = false;
   if (deleteBranch && ctx.branch && ctx.branch.startsWith('shed/')) {
     const del = await git(ctx.mainRepo, ['branch', force ? '-D' : '-d', '--', ctx.branch], { okCodes:[0, 1] });
