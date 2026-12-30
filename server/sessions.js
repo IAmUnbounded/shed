@@ -235,15 +235,16 @@ function querySqlite(dbFile, sql, params = []) {
   if (DatabaseSync) {
     let db;
     try {
-      db = new DatabaseSync(dbFile, { readOnly:true });
+      db = new DatabaseSync(dbFile, { readOnly:true, timeout:2000 });
       return db.prepare(sql).all(...params);
-    } catch { return []; }
+    } catch { return null; }
     finally { try { db?.close(); } catch {} }
   }
   const bound = sql.replace(/\?/g, () => `'${String(params.shift() ?? '').replace(/'/g, "''")}'`);
-  const result = spawnSync('/usr/bin/sqlite3', ['-readonly', '-json', dbFile, bound], { encoding:'utf8', timeout:5000, maxBuffer:6 * 1024 * 1024 });
-  if (result.status !== 0 || !result.stdout.trim()) return [];
-  try { return JSON.parse(result.stdout); } catch { return []; }
+  const result = spawnSync('/usr/bin/sqlite3', ['-readonly', '-json', '-cmd', '.timeout 2000', dbFile, bound], { encoding:'utf8', timeout:5000, maxBuffer:6 * 1024 * 1024 });
+  if (result.status !== 0) return null;
+  if (!result.stdout.trim()) return [];
+  try { return JSON.parse(result.stdout); } catch { return null; }
 }
 const antigravityDbCache = new Map();
 function antigravitySummaryData(dbFile) {
@@ -254,10 +255,13 @@ function antigravitySummaryData(dbFile) {
   const key = `${stat.mtimeMs}:${stat.size}${walKey}`;
   const hit = antigravityDbCache.get(dbFile);
   if (hit && hit.key === key) return hit.data;
-  const cols = querySqlite(dbFile, 'PRAGMA table_info(conversation_summaries)').map(c => c.name);
-  if (!cols.length) return hit?.data || { rows:[], subagents:new Set() };
+  const colRows = querySqlite(dbFile, 'PRAGMA table_info(conversation_summaries)');
+  if (!colRows || !colRows.length) return hit?.data || { rows:[], subagents:new Set() };
+  const cols = colRows.map(c => c.name);
   const appCol = cols.includes('app_data_dir') ? ', app_data_dir' : '';
   const all = querySqlite(dbFile, `SELECT conversation_id, title, preview, step_count, last_modified_time, workspace_uris, status, parent_conversation_id, nesting_depth${appCol} FROM conversation_summaries`);
+  // Never poison the cache with an empty list when SQLite is temporarily locked (SQLITE_BUSY during WAL checkpoint).
+  if (all === null) return hit?.data || { rows:[], subagents:new Set() };
   const rows = [], subagents = new Set();
   for (const row of all) {
     if (!row.conversation_id) continue;
@@ -353,15 +357,34 @@ export function discoverAntigravitySessions(dirs = roots.antigravity) {
 }
 
 // Parsing a transcript reads up to 384 KB of it, and there are hundreds; reuse the result until the file changes.
+// If a live transcript is momentarily mid-write and fails to parse, keep the last good parsed entry instead of dropping it.
 const parsed = new Map();
 function parseCached(file, parse) {
   const stat = fs.statSync(file);
   const key = `${stat.mtimeMs}:${stat.size}`;
   const hit = parsed.get(file);
   if (hit && hit.key === key) return hit.item;
-  const item = parse(file);
-  parsed.set(file, { key, item });
-  return item;
+  try {
+    const item = parse(file);
+    if (!item && hit?.item) return hit.item;
+    parsed.set(file, { key, item });
+    return item;
+  } catch (error) {
+    if (hit?.item) return hit.item;
+    throw error;
+  }
+}
+
+let lastGoodAntigravity = [];
+
+function remapMigratedCwd(cwd) {
+  if (!cwd || fs.existsSync(cwd)) return cwd;
+  const m = cwd.match(/^\/Users\/[^/]+(\/.*)?$/);
+  if (m) {
+    const candidate = path.join(home, m[1] || "");
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return cwd;
 }
 
 export function discoverSessions() {
@@ -375,11 +398,15 @@ export function discoverSessions() {
   for (const [file, parse] of inputs) {
     try { const item = parseCached(file, parse); if (item) sessions.push(item); } catch { /* Ignore incomplete live files. */ }
   }
-  try { sessions.push(...discoverAntigravitySessions()); } catch {}
+  try {
+    const ag = discoverAntigravitySessions();
+    if (ag.length || !lastGoodAntigravity.length) lastGoodAntigravity = ag;
+    sessions.push(...(ag.length ? ag : lastGoodAntigravity));
+  } catch { sessions.push(...lastGoodAntigravity); }
   try { sessions.push(...opencodeCached()); } catch {}
   const live = liveSessionStates(sessions);
   return sessions.filter(session => !(session.title.startsWith('Untitled ') && !session.cwd))
-    .map(session => ({ ...session, liveState:live.get(session.id)?.liveState || 'history', tty:live.get(session.id)?.tty || '', livePid:live.get(session.id)?.livePid || session.livePid || null, permissions:live.get(session.id)?.permissions || session.permissions || '' }))
+    .map(session => ({ ...session, cwd: remapMigratedCwd(session.cwd), liveState:live.get(session.id)?.liveState || 'history', tty:live.get(session.id)?.tty || '', livePid:live.get(session.id)?.livePid || session.livePid || null, permissions:live.get(session.id)?.permissions || session.permissions || '' }))
     .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
 }
 

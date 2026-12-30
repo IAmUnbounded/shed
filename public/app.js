@@ -27,7 +27,7 @@ let loadedVersion = document.querySelector('meta[name="shed-version"]')?.content
 // The app's files are kept on the phone by the service worker (sw.js) so it opens without waiting for the tunnel.
 // When the Mac runs a newer Shed, every file is fetched fresh first, all of them, then stored together, then the page
 // reloads, so a reload never mixes old and new files.
-const SHELL_CACHE = 'shed-shell-v19', SHELL_FILES = ['/', '/app.js', '/markdown.js', '/voice.js', '/devices.js', '/factories.js', '/ask.js', '/styles.css', '/theme.css', '/logo.svg', '/manifest.webmanifest'];
+const SHELL_CACHE = 'shed-shell-v20', SHELL_FILES = ['/', '/app.js', '/markdown.js', '/voice.js', '/devices.js', '/factories.js', '/ask.js', '/styles.css', '/theme.css', '/logo.svg', '/manifest.webmanifest'];
 async function reloadFresh() {
   try {
     if (window.caches) {
@@ -61,16 +61,17 @@ document.getElementById('update-reload')?.addEventListener('click', () => reload
 // page silently hanging. The banner clears on the next request that gets through.
 function setOffline(offline) { document.getElementById('reconnecting')?.classList.toggle('hidden', !offline); }
 async function api(url, options = {}) {
+  const { quiet = false, timeout, ...fetchOptions } = options;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), options.timeout || 20000);
+  const timer = setTimeout(() => controller.abort(), timeout || 20000);
   let res;
-  try { res = await fetch(url, { credentials:'same-origin', headers:{ 'Content-Type':'application/json' }, signal:controller.signal, ...options }); }
-  catch (error) { setOffline(true); throw new Error(error.name === 'AbortError' ? 'Your Mac is taking too long to answer. Try again in a moment.' : 'Cannot reach your Mac right now. Shed may be restarting.'); }
+  try { res = await fetch(url, { credentials:'same-origin', headers:{ 'Content-Type':'application/json' }, signal:controller.signal, ...fetchOptions }); }
+  catch (error) { if (!quiet) setOffline(true); throw new Error(error.name === 'AbortError' ? 'Your Mac is taking too long to answer. Try again in a moment.' : 'Cannot reach your Mac right now. Shed may be restarting.'); }
   finally { clearTimeout(timer); }
   let data;
   try { data = await res.json(); }
-  catch { setOffline(res.status >= 500); throw new Error(res.status >= 500 ? 'Cannot reach your Mac right now. Shed may be restarting.' : 'Unexpected response from your Mac.'); }
-  setOffline(false);
+  catch { if (!quiet) setOffline(res.status >= 500); throw new Error(res.status >= 500 ? 'Cannot reach your Mac right now. Shed may be restarting.' : 'Unexpected response from your Mac.'); }
+  if (!quiet) setOffline(false);
   noticeVersion(res.headers.get('X-Shed-Version'));
   if (!res.ok) throw Object.assign(new Error(data.error || 'Request failed'), { data });
   return data;
@@ -664,15 +665,31 @@ async function switchDevice(session) {
     state.switching = ''; if (!here()) syncSwitch(true); else { state.switchTo = null; syncSwitch(); }
   } catch (error) { state.switching = ''; showFeedback(error.message); if (here()) syncSwitch(); }
 }
+const peerMisses = new Map();
 async function loadRemoteSessions() {
   if (document.hidden || state.remoteLoading) return;
   state.remoteLoading = true;
   try {
-    const mesh = await api('/api/mesh', { timeout:20000 });
-    const peers = (mesh.peers || []).filter(p => p.shed && p.online !== false);
+    const mesh = await api('/api/mesh', { timeout:20000, quiet:true });
+    const allPeers = mesh.peers || [];
+    const activePeers = allPeers.filter(p => p.shed && p.online !== false);
+    const activeNames = new Set(activePeers.map(p => p.name));
+    for (const p of activePeers) peerMisses.delete(p.name);
+    // Keep a previously-known online peer for up to 2 missed polls so a brief hello() timeout does not wipe its sessions.
+    const carriedPeers = (state.peers || []).filter(prev => {
+      if (activeNames.has(prev.name)) return false;
+      const now = allPeers.find(x => x.name === prev.name);
+      if (!now || now.online === false || now.refused) { peerMisses.delete(prev.name); return false; }
+      const misses = (peerMisses.get(prev.name) || 0) + 1;
+      peerMisses.set(prev.name, misses);
+      return misses <= 2;
+    });
+    const peers = [...activePeers, ...carriedPeers];
     const peersChanged = JSON.stringify(peers.map(p => p.name)) !== JSON.stringify(state.peers.map(p => p.name));
     state.peers = peers;
-    const lists = await Promise.all(peers.map(p => api(`/api/mesh/d/${encodeURIComponent(p.name)}/sessions`, { timeout:20000 }).then(r => (r.sessions || []).map(x => ({ ...x, id:`${p.name}:${x.id}`, remoteId:x.id, device:p.name, remote:true }))).catch(() => (state.remoteSessions || []).filter(x => x.device === p.name))));
+    const lists = await Promise.all(peers.map(p => activeNames.has(p.name)
+      ? api(`/api/mesh/d/${encodeURIComponent(p.name)}/sessions`, { timeout:20000, quiet:true }).then(r => (r.sessions || []).map(x => ({ ...x, id:`${p.name}:${x.id}`, remoteId:x.id, device:p.name, remote:true }))).catch(() => (state.remoteSessions || []).filter(x => x.device === p.name))
+      : Promise.resolve((state.remoteSessions || []).filter(x => x.device === p.name))));
     const next = lists.flat();
     if (JSON.stringify(next) !== JSON.stringify(state.remoteSessions || []) || peersChanged) { state.remoteSessions = next; render(); }
   } catch { /* Devices off or Tailscale down: keep what was shown. */ }
@@ -741,7 +758,29 @@ function renderSessionList() {
 function renderActivity() {
   $('#activity-list').innerHTML = state.tasks.length ? state.tasks.map(t => `<div class="activity-item" data-task="${escapeHtml(t.id)}">${symbol(t.harness)}<div class="activity-main"><strong>${escapeHtml(t.title)}</strong><small>${escapeHtml(displayProject(t))} · ${escapeHtml(t.model || 'default model')} (${escapeHtml(t.modelSource || 'harness-default')}) · ${escapeHtml(t.routeSource || 'local')} route · ${relative(t.createdAt)}</small></div><span class="badge ${escapeHtml(t.status)}">${escapeHtml(t.status)}</span></div>`).join('') : '<div class="empty-panel"><span class="empty-symbol">◷</span><div><strong>No tasks yet</strong><p>Sessions you start through Shed will appear here.</p></div></div>';
 }
-async function refresh() { if (document.hidden) return; try { const [s,t,c] = await Promise.all([api(`/api/sessions?v=${state.v.sessions || ''}`), api(`/api/tasks?v=${state.v.tasks || ''}`), api(`/api/comparisons?v=${state.v.comparisons || ''}`)]); let changed = false; if (!s.same) { state.sessions = s.sessions; state.v.sessions = s.v; changed = true; } if (!t.same) { state.tasks = t.tasks; state.exchanges = t.exchanges || []; state.v.tasks = t.v; changed = true; } if (!c.same) { state.comparisons = c.comparisons || []; state.v.comparisons = c.v; changed = true; } if (changed) { renderProjects(); render(); } if (state.selectedTask) openTask(state.selectedTask, true); if (state.selectedSession) openSession(state.selectedSession.id, true); if (state.selectedComparison) openComparison(state.selectedComparison, true); } catch (error) { if (error.message === 'Authentication required.') showAuth(); } }
+let refreshInFlight = false, refreshQueued = false, refreshSeq = 0;
+async function refresh() {
+  if (document.hidden) return;
+  if (refreshInFlight) { refreshQueued = true; return; }
+  refreshInFlight = true;
+  const seq = ++refreshSeq;
+  try {
+    const [s,t,c] = await Promise.all([api(`/api/sessions?v=${state.v.sessions || ''}`), api(`/api/tasks?v=${state.v.tasks || ''}`), api(`/api/comparisons?v=${state.v.comparisons || ''}`)]);
+    if (seq !== refreshSeq) return;
+    let changed = false;
+    if (!s.same) { state.sessions = s.sessions; state.v.sessions = s.v; changed = true; }
+    if (!t.same) { state.tasks = t.tasks; state.exchanges = t.exchanges || []; state.v.tasks = t.v; changed = true; }
+    if (!c.same) { state.comparisons = c.comparisons || []; state.v.comparisons = c.v; changed = true; }
+    if (changed) { renderProjects(); render(); }
+    if (state.selectedTask) openTask(state.selectedTask, true);
+    if (state.selectedSession) openSession(state.selectedSession.id, true);
+    if (state.selectedComparison) openComparison(state.selectedComparison, true);
+  } catch (error) { if (error.message === 'Authentication required.') showAuth(); }
+  finally {
+    refreshInFlight = false;
+    if (refreshQueued) { refreshQueued = false; refresh(); }
+  }
+}
 // Live status: the Mac pushes Typing / Waiting / Needs your OK, device approvals and remote status changes as they happen.
 // Tracks server heartbeats so waking a phone from sleep immediately detects a dropped stream and reconnects cleanly.
 let lastEventAt = 0;

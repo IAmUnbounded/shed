@@ -161,9 +161,11 @@ export function antigravityLivePids(files, processes = null, argsPids = null) {
 
 export function antigravityConversationForPid(pid) {
   if (!pid) return '';
-  const files = openFiles([pid]);
+  const snap = procs();
+  const pidPaths = snap?.filesByPid?.get(pid);
+  const paths = pidPaths || [...openFiles([pid]).keys()];
   let chosen = '', bestPriority = 0;
-  for (const [filePath] of files) {
+  for (const filePath of paths) {
     const match = filePath.match(/[/\\]antigravity-cli[/\\](presence|conversations|brain)[/\\]([^/\\]+)$/);
     if (!match) continue;
     let id = '', priority = 0;
@@ -173,7 +175,7 @@ export function antigravityConversationForPid(pid) {
     if (id && priority > bestPriority) { chosen = id; bestPriority = priority; }
   }
   if (chosen) return chosen;
-  const cached = procs()?.byPid.get(pid);
+  const cached = snap?.byPid.get(pid);
   if (cached) return cached.args.match(/--conversation(?:=|\s+)([0-9a-f-]{8,64})/i)?.[1] || '';
   const result = spawnSync('/bin/ps', ['-o', 'args=', '-p', String(pid)], { encoding:'utf8', timeout:2000 });
   return (result.stdout || '').match(/--conversation(?:=|\s+)([0-9a-f-]{8,64})/i)?.[1] || '';
@@ -204,9 +206,17 @@ function agentPids() {
 function openFiles(pids) {
   if (!pids.length) return new Map();
   const snap = procs();
-  if (snap && pids.every(pid => snap.filesFor.has(pid))) {
+  if (snap) {
     const wanted = new Set(pids);
-    return new Map([...snap.files].filter(([, pid]) => wanted.has(pid)));
+    const out = new Map();
+    if (snap.filesByPid) {
+      for (const pid of pids) {
+        for (const p of snap.filesByPid.get(pid) || []) out.set(p, pid);
+      }
+    } else {
+      for (const [p, pid] of snap.files) if (wanted.has(pid)) out.set(p, pid);
+    }
+    if (pids.every(pid => snap.filesFor.has(pid)) || out.size > 0) return out;
   }
   const result = spawnSync('/usr/sbin/lsof', ['-nP', '-F', 'pn', '-p', pids.join(',')], { encoding:'utf8', timeout:5000, maxBuffer:8 * 1024 * 1024 });
   return parseOpenFiles(result.stdout || '');

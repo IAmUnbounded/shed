@@ -98,12 +98,12 @@ export function createMesh(ctx) {
   // --- What this device answers, both to its own pages and to other devices ------------------------------------------
   const sessionSummary = s => ({ ...ctx.publicSession(s), ...(ctx.canEnd ? { canEnd:Boolean(ctx.canEnd(s)) } : {}), device:undefined });
   function localSessions() {
-    const all = ctx.sessions(true).filter(s => !s.hidden);
+    const all = ctx.sessions().filter(s => !s.hidden);
     const live = all.filter(s => s.liveState !== 'history');
-    return [...live, ...all.filter(s => s.liveState === 'history').slice(0, 40)].map(sessionSummary);
+    return [...live, ...all.filter(s => s.liveState === 'history').slice(0, 120)].map(sessionSummary);
   }
   function localSession(id) {
-    const session = ctx.sessions().find(s => s.id === id);
+    const session = ctx.sessions().find(s => s.id === id) || ctx.sessions(true).find(s => s.id === id);
     if (!session) throw err('Session not found.', 404);
     return { session:sessionSummary(session), messages:ctx.sessionMessages(session).slice(-80) };
   }

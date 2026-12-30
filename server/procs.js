@@ -50,6 +50,20 @@ export function parseOpenFiles(output) {
   return files;
 }
 
+export function parseOpenFilesByPid(output) {
+  const byPid = new Map();
+  let pid = null;
+  for (const line of String(output || '').split('\n')) {
+    if (line.startsWith('p')) pid = Number(line.slice(1));
+    if (line.startsWith('n') && pid && path.isAbsolute(line.slice(1))) {
+      let list = byPid.get(pid);
+      if (!list) { list = []; byPid.set(pid, list); }
+      list.push(line.slice(1));
+    }
+  }
+  return byPid;
+}
+
 // `isAgent(basename)` says which processes' open files are worth listing (lsof is the slow part).
 export function watchAgents(isAgent) { agentFilter = isAgent; }
 
@@ -64,8 +78,27 @@ export function refreshProcs() {
     const byPid = parsePsArgs(args, parsePsInfo(info));
     const agentPids = [...byPid.values()].filter(row => agentFilter(path.basename(row.comm).toLowerCase())).map(row => row.pid);
     const rawFiles = agentPids.length ? await run('/usr/sbin/lsof', ['-nP', '-F', 'pn', '-p', agentPids.join(',')], 8000) : '';
-    const files = rawFiles ? parseOpenFiles(rawFiles) : new Map();
-    snapshot = { at:Date.now(), byPid, files, filesFor:new Set(rawFiles ? agentPids : []) };
+    let files, filesByPid, filesFor;
+    if (!agentPids.length) {
+      files = new Map();
+      filesByPid = new Map();
+      filesFor = new Set();
+    } else if (rawFiles) {
+      files = parseOpenFiles(rawFiles);
+      filesByPid = parseOpenFilesByPid(rawFiles);
+      filesFor = new Set(agentPids);
+    } else if (snapshot) {
+      // lsof hiccuped or timed out on a busy Mac: retain still-alive open-file mappings instead of wiping them.
+      const alive = new Set(agentPids);
+      files = new Map([...snapshot.files].filter(([, pid]) => alive.has(pid)));
+      filesByPid = new Map([...(snapshot.filesByPid || [])].filter(([pid]) => alive.has(pid)));
+      filesFor = new Set([...snapshot.filesFor].filter(pid => alive.has(pid)));
+    } else {
+      files = new Map();
+      filesByPid = new Map();
+      filesFor = new Set();
+    }
+    snapshot = { at:Date.now(), byPid, files, filesByPid, filesFor };
     return snapshot;
   })().finally(() => { refreshing = null; });
   return refreshing;

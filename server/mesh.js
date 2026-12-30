@@ -346,9 +346,9 @@ export function peerRequest(peer, route, { method = 'GET', json, stream, headers
 const helloCache = new Map();
 export async function hello(peer, { fresh = false } = {}) {
   const hit = helloCache.get(peer.ip);
-  if (!fresh && hit && Date.now() - hit.at < (hit.value ? 30000 : 15000)) return hit.value;
+  if (!fresh && hit && Date.now() - hit.at < (hit.value ? 30000 : 5000)) return hit.value;
   let value = null;
-  try { value = await peerRequest(peer, '/mesh/v1/hello', { timeout:2000 }); } catch (error) { value = error.status === 403 ? { refused:error.message } : null; }
+  try { value = await peerRequest(peer, '/mesh/v1/hello', { timeout:4500 }); } catch (error) { value = error.status === 403 ? { refused:error.message } : null; }
   helloCache.set(peer.ip, { at:Date.now(), value });
   return value;
 }
