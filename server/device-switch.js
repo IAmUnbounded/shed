@@ -58,7 +58,7 @@ export function deviceSwitch({ mesh, sessions, endOwn, roots = () => [os.homedir
       cwd = pathStyle(homeOf(to)).join(homeOf(to), 'Shed Workspaces', name);
     }
     step(`Starting on ${to.name}…`);
-    const res = await peerRequest(to, '/mesh/v1/tasks', { method:'POST', json:{ prompt, harness, model:String(input.model || ''), mode:input.mode === 'plan' ? 'plan' : 'build', cwd, ...(input.skipPermissions !== undefined ? { skipPermissions:Boolean(input.skipPermissions) } : {}) }, timeout:60000 });
+    const res = await peerRequest(to, '/mesh/v1/tasks', { method:'POST', json:{ prompt, harness, model:String(input.model || ''), mode:input.mode === 'plan' ? 'plan' : 'build', cwd, ...(input.ownBranch !== undefined ? { ownBranch:Boolean(input.ownBranch) } : {}), ...(input.skipPermissions !== undefined ? { skipPermissions:Boolean(input.skipPermissions) } : {}) }, timeout:60000 });
     return { device:to.name, self:false, sessionId:res.task?.sessionId || '', taskId:res.task?.id || '' };
   }
 

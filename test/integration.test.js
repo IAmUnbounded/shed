@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 
 async function freePort() {
   const server = net.createServer();
@@ -26,6 +26,12 @@ test('discovers a desktop session and resumes it through the task API', async ()
   const home = path.join(dir, 'home'), bin = path.join(dir, 'bin'), project = path.join(dir, 'project');
   fs.mkdirSync(path.join(home, '.codex', 'sessions', '2026', '09', '23'), { recursive: true });
   fs.mkdirSync(bin); fs.mkdirSync(project);
+  execFileSync('git', ['init', '-q'], { cwd: project });
+  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: project });
+  execFileSync('git', ['config', 'user.name', 'Test'], { cwd: project });
+  fs.writeFileSync(path.join(project, 'README.md'), 'hello\n');
+  execFileSync('git', ['add', 'README.md'], { cwd: project });
+  execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: project });
   const sessionId = '11111111-2222-4333-8444-555555555555';
   fs.writeFileSync(path.join(home, '.codex', 'sessions', '2026', '09', '23', `rollout-${sessionId}.jsonl`), [
     JSON.stringify({ type:'session_meta', payload:{ id:sessionId, cwd:project } }),
@@ -312,6 +318,21 @@ test('discovers a desktop session and resumes it through the task API', async ()
     assert.equal(secondAuto.cwd, path.join(home, 'Shed Workspaces', 'fix-flaky-login-test-2'));
     assert.ok(fs.statSync(firstAuto.cwd).isDirectory());
     assert.equal(fs.existsSync(freshTask.cwd), true);
+
+    // Intentionally picking an existing git repo folder opens it directly (ownBranch is opt-in, off by default).
+    const branchesDefault = await (await fetch(`${base}/api/branches`, { headers })).json();
+    assert.equal(branchesDefault.ownBranch, false, 'ownBranch defaults to false');
+    const directRes = await fetch(`${base}/api/tasks`, { method:'POST', headers, body:JSON.stringify({ prompt:'status ?', harness:'codex', cwd:project, newSession:true }) });
+    assert.equal(directRes.status, 201);
+    const directTask = (await directRes.json()).task;
+    assert.equal(directTask.cwd, project, 'picking an existing git repo opens that exact folder by default');
+    assert.equal(directTask.branch, undefined);
+    // Opting in explicitly with ownBranch:true creates an isolated git worktree under ~/Shed Workspaces/branches.
+    const branchedRes = await fetch(`${base}/api/tasks`, { method:'POST', headers, body:JSON.stringify({ prompt:'try refactor', harness:'codex', cwd:project, newSession:true, ownBranch:true }) });
+    assert.equal(branchedRes.status, 201);
+    const branchedTask = (await branchedRes.json()).task;
+    assert.match(branchedTask.cwd, /Shed Workspaces\/branches\//);
+    assert.match(branchedTask.branch || '', /^shed\//);
 
     // Antigravity: resume an existing session with model + skipPermissions, and start a fresh session capturing conversation_id.
     const agyResumeRes = await fetch(`${base}/api/tasks`, { method:'POST', headers, body:JSON.stringify({ prompt:'Finish verifying the lunar dashboard', sessionId:`antigravity:${agyId}`, model:'gemini-4-neon-high', skipPermissions:true }) });

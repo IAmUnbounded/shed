@@ -289,7 +289,7 @@ export function normalizeBlueprint(input, existing = null) {
 
   const defaultCwdRaw = String(input?.defaultCwd ?? existing?.defaultCwd ?? '').trim().slice(0, 400);
   const defaultCwd = defaultCwdRaw && path.isAbsolute(defaultCwdRaw) ? defaultCwdRaw : '';
-  const ownBranch = input?.ownBranch !== undefined ? Boolean(input.ownBranch) : existing?.ownBranch !== undefined ? Boolean(existing.ownBranch) : true;
+  const ownBranch = input?.ownBranch !== undefined ? Boolean(input.ownBranch) : existing?.ownBranch !== undefined ? Boolean(existing.ownBranch) : false;
   const now = new Date().toISOString();
   return {
     id: existing?.id || `fac-${crypto.randomUUID().slice(0, 8)}`,
@@ -508,7 +508,7 @@ export function factoryStore(dataDir, factoriesDir) {
         name: `${orig.name} (Copy)`.slice(0, 80),
         description: orig.description,
         defaultCwd: orig.defaultCwd || '',
-        ownBranch: orig.ownBranch !== false,
+        ownBranch: Boolean(orig.ownBranch),
         nodes: orig.nodes.map(n => ({ ...n })),
         edges: orig.edges.map(e => ({ ...e })),
       });
@@ -801,7 +801,7 @@ export function factorySummary(factory, store) {
     name: factory.name,
     description: factory.description || '',
     defaultCwd: factory.defaultCwd || '',
-    ownBranch: factory.ownBranch !== false,
+    ownBranch: Boolean(factory.ownBranch),
     nodes: factory.nodes || [],
     edges: factory.edges || [],
     storageCount: files.length,

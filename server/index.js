@@ -939,9 +939,9 @@ async function launchFactoryRun(factory, input) {
   let runCwd = baseCwd;
   let branch = '';
   let project = baseCwd;
-  const wantOwnBranch = input.ownBranch !== undefined ? Boolean(input.ownBranch) : factory.ownBranch !== false;
+  const wantOwnBranch = input.ownBranch !== undefined ? Boolean(input.ownBranch) : Boolean(factory.ownBranch) && Boolean(settings.ownBranch);
   const isGitRepo = Boolean(await repoRoot(baseCwd).catch(() => null));
-  if (isGitRepo && wantOwnBranch && settings.ownBranch !== false) {
+  if (isGitRepo && wantOwnBranch) {
     const wt = await sessionWorktree(baseCwd, `${factory.name} ${effectivePrompt}`).catch(() => null);
     if (wt) { runCwd = wt.path; branch = wt.branch; project = wt.project; }
   }
@@ -1897,8 +1897,9 @@ async function createTask(input) {
   if (typeof input.prompt !== 'string' || !input.prompt.trim()) return { status:400, value:{ error: 'Write a message first.' } };
   let { input:planned, route, cwd, model } = await planTask(input);
   input = planned;
-  // A new session in a git project works on a branch of its own, in its own checkout (continuations/handoffs stay in the original folder).
-  const ownBranch = !route.session && !route.handoffFrom && cwd && input.ownBranch !== false && settings.ownBranch !== false ? await sessionWorktree(cwd, input.prompt) : null;
+  // Only isolate a new session into a branch worktree when explicitly opted in (per-session or Settings → Branches & worktrees).
+  const wantBranch = input.ownBranch !== undefined ? Boolean(input.ownBranch) : Boolean(settings.ownBranch);
+  const ownBranch = !route.session && !route.handoffFrom && cwd && wantBranch ? await sessionWorktree(cwd, input.prompt) : null;
   if (ownBranch) cwd = ownBranch.path;
   if (route.session?.liveState === 'working' && !['codex', 'claude'].includes(route.session.harness) && !(route.session.harness === 'antigravity' && route.session.tty)) {
     if (input.queueIfBusy) {
@@ -1930,7 +1931,7 @@ async function createTask(input) {
 }
 function meInfo(req) {
   const status = remoteStatus();
-  return { ok:true, local:isLocalRequest(req), lanEnabled, pendingDevices:isLocalRequest(req) ? devices().filter(d => d.status === 'pending' && Date.now() - Date.parse(d.createdAt) < 86400000).map(d => publicDevice(d)) : [], phoneConnectedAt:settings.phoneConnectedAt || null, available, hostname:os.hostname(), phoneUrl:lanEnabled ? `http://${lanAddress()}:${port}` : '', remoteUrl:status.url, remote:status, defaultSkip:defaultSkipPrefs(settings.defaultSkip) };
+  return { ok:true, local:isLocalRequest(req), lanEnabled, pendingDevices:isLocalRequest(req) ? devices().filter(d => d.status === 'pending' && Date.now() - Date.parse(d.createdAt) < 86400000).map(d => publicDevice(d)) : [], phoneConnectedAt:settings.phoneConnectedAt || null, available, hostname:os.hostname(), phoneUrl:lanEnabled ? `http://${lanAddress()}:${port}` : '', remoteUrl:status.url, remote:status, defaultSkip:defaultSkipPrefs(settings.defaultSkip), ownBranch:Boolean(settings.ownBranch) };
 }
 // Static files are kept in memory with an ETag and ready-compressed copies (rebuilt when a file changes on disk), so a
 // phone that already has the app gets a 304 with no body, and one that doesn't gets a small download.
@@ -2531,8 +2532,8 @@ const server = http.createServer(async (req, res) => {
       autoCloseIdle().catch(error => console.error(`Auto-close failed: ${error.message}`));
       return send(res, 200, { prefs:settings.autoClose });
     }
-    if (pathname === '/api/branches' && req.method === 'GET') return send(res, 200, { ownBranch:settings.ownBranch !== false });
-    if (pathname === '/api/branches' && req.method === 'POST') { const input = await body(req); settings = { ...settings, ownBranch:input.ownBranch !== false }; saveSettings(); return send(res, 200, { ownBranch:settings.ownBranch }); }
+    if (pathname === '/api/branches' && req.method === 'GET') return send(res, 200, { ownBranch:Boolean(settings.ownBranch) });
+    if (pathname === '/api/branches' && req.method === 'POST') { const input = await body(req); settings = { ...settings, ownBranch:Boolean(input.ownBranch) }; saveSettings(); return send(res, 200, { ownBranch:settings.ownBranch }); }
     // Worktree management: list Shed-managed branch worktrees, remove one, or clean up all merged worktrees in one tap.
     if (pathname === '/api/worktrees' && req.method === 'GET') return send(res, 200, { worktrees:await listWorktrees() });
     if (pathname === '/api/worktrees/remove' && req.method === 'POST') {

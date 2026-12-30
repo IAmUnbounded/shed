@@ -115,7 +115,7 @@ export function createMesh(ctx) {
       sessionId:typeof input.sessionId === 'string' ? input.sessionId : undefined,
       harness:typeof input.harness === 'string' ? input.harness : 'auto', model:typeof input.model === 'string' ? input.model : '',
       mode:input.mode === 'plan' ? 'plan' : 'build', followup:'stay', ...(input.skipPermissions !== undefined ? { skipPermissions:Boolean(input.skipPermissions) } : {}), // left out: this device's own default
-      newSession:!input.sessionId, ownBranch:input.ownBranch !== false, queueIfBusy:true,
+      newSession:!input.sessionId, ...(input.ownBranch !== undefined ? { ownBranch:Boolean(input.ownBranch) } : {}), queueIfBusy:true,
     };
     if (typeof input.cwd === 'string' && input.cwd.trim() && !input.sessionId) {
       const { abs } = checkPath(input.cwd, { roots:store.roots() });
