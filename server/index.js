@@ -190,6 +190,11 @@ function sessions(force = false) {
     const revived = list.filter(s => s.liveState !== 'history' && hidden.has(s.id));
     if (revived.length) { for (const s of revived) hidden.delete(s.id); settings = { ...settings, hiddenSessions:[...hidden] }; saveSettings(); }
     const clutter = cleanupSuggestions(list.filter(s => !hidden.has(s.id)));
+    const prevAgLive = cached.sessions.filter(s => s.harness === 'antigravity' && s.liveState !== 'history').length;
+    const nextAgLive = list.filter(s => s.harness === 'antigravity' && s.liveState !== 'history').length;
+    if (prevAgLive >= 3 && prevAgLive - nextAgLive >= 3) {
+      console.log(`Live Antigravity drop: ${prevAgLive} -> ${nextAgLive} (total agy=${list.filter(s => s.harness === 'antigravity').length}, force=${force})`);
+    }
     cached = { at: Date.now(), sources:sessionSourcesVersion(), sessions: list.map(s => { const project = worktreeProject(s.cwd); return { ...s, ...(project ? { project, worktree:true } : {}), hidden:hidden.has(s.id), cleanup:clutter.get(s.id) || '' }; }) };
   }
   return cached.sessions;

@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { discoverAntigravitySessions } from '../server/sessions.js';
-import { parseOpenFilesByPid } from '../server/procs.js';
+import { parseOpenFilesByPid, mergeOpenFilesSnapshot } from '../server/procs.js';
 import { createMesh } from '../server/mesh-api.js';
 import { meshStore } from '../server/mesh.js';
 
@@ -29,6 +29,26 @@ test('parseOpenFilesByPid preserves per-PID paths even when multiple PIDs open t
     '/Users/a/.gemini/antigravity-cli/conversation_summaries.db',
     '/Users/a/.gemini/antigravity-cli/presence/conv-b.lock',
   ]);
+});
+
+test('mergeOpenFilesSnapshot retains still-alive PIDs when lsof times out or returns partial output', () => {
+  const prev = {
+    filesByPid: new Map([
+      [101, ['/a/presence/conv-a.lock']],
+      [202, ['/a/presence/conv-b.lock']],
+      [303, ['/a/presence/dead.lock']],
+    ]),
+  };
+  // Killed/timed-out lsof with truncated stdout must NOT overwrite PID 202 with empty!
+  const timedOut = mergeOpenFilesSnapshot(prev, [101, 202], { ok:false, killed:true, stdout:'p101\nn/a/presence/conv-a.lock\n' });
+  assert.deepEqual(timedOut.filesByPid.get(101), ['/a/presence/conv-a.lock']);
+  assert.deepEqual(timedOut.filesByPid.get(202), ['/a/presence/conv-b.lock']);
+  assert.equal(timedOut.filesByPid.has(303), false, 'dead PIDs are pruned');
+
+  // Non-zero partial lsof (e.g. another PID exited mid-scan) merges new PID 101 while keeping still-alive PID 202.
+  const partial = mergeOpenFilesSnapshot(prev, [101, 202], { ok:false, killed:false, stdout:'p101\nn/a/presence/conv-a2.lock\n' });
+  assert.deepEqual(partial.filesByPid.get(101), ['/a/presence/conv-a2.lock']);
+  assert.deepEqual(partial.filesByPid.get(202), ['/a/presence/conv-b.lock']);
 });
 
 test('discoverAntigravitySessions retains last good DB rows instead of poisoning cache on SQLite error', () => {

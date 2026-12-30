@@ -130,7 +130,7 @@ export function parseAntigravityArgs(output) {
 function antigravityArgsPids() {
   const snap = procs();
   if (snap) return parseAntigravityArgs([...snap.byPid.values()].map(row => `${row.pid} ${row.args}`).join('\n'));
-  const result = spawnSync('/bin/ps', ['-axo', 'pid=,args='], { encoding:'utf8', timeout:2000, maxBuffer:2 * 1024 * 1024 });
+  const result = spawnSync('/bin/ps', ['-axww', '-o', 'pid=,args='], { encoding:'utf8', timeout:5000, maxBuffer:16 * 1024 * 1024 });
   return result.status === 0 ? parseAntigravityArgs(result.stdout) : new Map();
 }
 
@@ -191,7 +191,7 @@ function agentPids() {
     }
     return processes;
   }
-  const result = spawnSync('/bin/ps', ['-axo', 'pid=,comm='], { encoding:'utf8', timeout:3000, maxBuffer:2 * 1024 * 1024 });
+  const result = spawnSync('/bin/ps', ['-axww', '-o', 'pid=,comm='], { encoding:'utf8', timeout:5000, maxBuffer:16 * 1024 * 1024 });
   if (result.status !== 0) return new Map();
   const processes = new Map();
   for (const line of result.stdout.split('\n')) {

@@ -8,15 +8,19 @@ import { execFile, spawnSync } from 'node:child_process';
 // for status; checks that guard typing into a terminal still ask `ps` directly.
 
 const REFRESH_MS = 2000;
-const STALE_MS = 30000;
+const STALE_MS = 60000;
 
-let snapshot = null; // { at, byPid: Map<pid, {pid, tty, startMs, comm, args}>, files: Map<path, pid>, filesFor: Set<pid> }
+let snapshot = null; // { at, byPid: Map<pid, {pid, tty, startMs, comm, args}>, files: Map<path, pid>, filesByPid: Map<pid, string[]>, filesFor: Set<pid> }
 let refreshing = null;
 let agentFilter = () => false;
 
-function run(file, args, timeout, maxBuffer = 8 * 1024 * 1024) {
+function run(file, args, timeout, maxBuffer = 16 * 1024 * 1024) {
   return new Promise(resolve => {
-    execFile(file, args, { encoding:'utf8', timeout, maxBuffer }, (error, stdout) => resolve(error && !stdout ? '' : String(stdout || '')));
+    execFile(file, args, { encoding:'utf8', timeout, maxBuffer }, (error, stdout) => resolve({
+      ok: !error,
+      killed: Boolean(error?.killed || error?.signal || error?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'),
+      stdout: String(stdout || ''),
+    }));
   });
 }
 
@@ -67,37 +71,53 @@ export function parseOpenFilesByPid(output) {
 // `isAgent(basename)` says which processes' open files are worth listing (lsof is the slow part).
 export function watchAgents(isAgent) { agentFilter = isAgent; }
 
+export function mergeOpenFilesSnapshot(prevSnapshot, agentPids, lsofResult) {
+  if (!agentPids.length) return { files:new Map(), filesByPid:new Map(), filesFor:new Set() };
+  const alive = new Set(agentPids);
+  const filesByPid = new Map();
+  // Seed from previous snapshot for still-alive PIDs whenever lsof was killed, errored, or partial.
+  const keepPrev = !lsofResult?.ok || lsofResult?.killed || !lsofResult?.stdout;
+  if (keepPrev && prevSnapshot?.filesByPid) {
+    for (const [pid, paths] of prevSnapshot.filesByPid) {
+      if (alive.has(pid)) filesByPid.set(pid, paths);
+    }
+  }
+  if (lsofResult && !lsofResult.killed && lsofResult.stdout) {
+    const parsedByPid = parseOpenFilesByPid(lsofResult.stdout);
+    for (const [pid, paths] of parsedByPid) {
+      if (alive.has(pid)) filesByPid.set(pid, paths);
+    }
+  }
+  const files = new Map();
+  for (const [pid, paths] of filesByPid) {
+    for (const p of paths) files.set(p, pid);
+  }
+  const filesFor = lsofResult?.ok && !lsofResult.killed ? new Set(agentPids) : new Set(filesByPid.keys());
+  return { files, filesByPid, filesFor };
+}
+
 export function refreshProcs() {
   if (refreshing) return refreshing;
   refreshing = (async () => {
     const [info, args] = await Promise.all([
-      run('/bin/ps', ['-axww', '-o', 'pid=,tty=,lstart=,comm='], 5000),
-      run('/bin/ps', ['-axww', '-o', 'pid=,args='], 5000),
+      run('/bin/ps', ['-axww', '-o', 'pid=,tty=,lstart=,comm='], 10000),
+      run('/bin/ps', ['-axww', '-o', 'pid=,args='], 10000),
     ]);
-    if (!info) return snapshot;
-    const byPid = parsePsArgs(args, parsePsInfo(info));
-    const agentPids = [...byPid.values()].filter(row => agentFilter(path.basename(row.comm).toLowerCase())).map(row => row.pid);
-    const rawFiles = agentPids.length ? await run('/usr/sbin/lsof', ['-nP', '-F', 'pn', '-p', agentPids.join(',')], 8000) : '';
-    let files, filesByPid, filesFor;
-    if (!agentPids.length) {
-      files = new Map();
-      filesByPid = new Map();
-      filesFor = new Set();
-    } else if (rawFiles) {
-      files = parseOpenFiles(rawFiles);
-      filesByPid = parseOpenFilesByPid(rawFiles);
-      filesFor = new Set(agentPids);
-    } else if (snapshot) {
-      // lsof hiccuped or timed out on a busy Mac: retain still-alive open-file mappings instead of wiping them.
-      const alive = new Set(agentPids);
-      files = new Map([...snapshot.files].filter(([, pid]) => alive.has(pid)));
-      filesByPid = new Map([...(snapshot.filesByPid || [])].filter(([pid]) => alive.has(pid)));
-      filesFor = new Set([...snapshot.filesFor].filter(pid => alive.has(pid)));
-    } else {
-      files = new Map();
-      filesByPid = new Map();
-      filesFor = new Set();
+    // Never replace the process table with a timed-out or failed (truncated) ps output.
+    if (!info.ok || info.killed || !info.stdout.trim()) return snapshot;
+    const byPid = parsePsInfo(info.stdout);
+    if (!byPid.size) return snapshot;
+    if (args.ok && !args.killed && args.stdout) {
+      parsePsArgs(args.stdout, byPid);
+    } else if (snapshot?.byPid) {
+      for (const [pid, row] of byPid) {
+        const prev = snapshot.byPid.get(pid);
+        if (prev?.args) row.args = prev.args;
+      }
     }
+    const agentPids = [...byPid.values()].filter(row => agentFilter(path.basename(row.comm).toLowerCase())).map(row => row.pid);
+    const lsofResult = agentPids.length ? await run('/usr/sbin/lsof', ['-nP', '-F', 'pn', '-p', agentPids.join(',')], 12000) : { ok:true, killed:false, stdout:'' };
+    const { files, filesByPid, filesFor } = mergeOpenFilesSnapshot(snapshot, agentPids, lsofResult);
     snapshot = { at:Date.now(), byPid, files, filesByPid, filesFor };
     return snapshot;
   })().finally(() => { refreshing = null; });
