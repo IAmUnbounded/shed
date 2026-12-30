@@ -13,7 +13,7 @@ import { refusal, depthFor, messagePrompt, describe, MAX_DEPTH, HOURLY_LIMIT } f
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // What a Windows (or Linux) device needs to run the Shed agent: only the mesh code, no npm packages.
-export const AGENT_FILES = ['package.json', 'server/mesh-agent.js', 'server/agy.js', 'server/agy-helper.js', 'server/mesh-api.js', 'server/mesh.js', 'server/exchanges.js', 'server/remote.js', 'server/files.js', 'server/git.js', 'server/worktree-config.js', 'bin/shed', 'bin/install-windows.ps1'];
+export const AGENT_FILES = ['package.json', 'server/mesh-agent.js', 'server/agy.js', 'server/agy-helper.js', 'server/terminal-log.js', 'server/mesh-api.js', 'server/mesh.js', 'server/exchanges.js', 'server/remote.js', 'server/files.js', 'server/git.js', 'server/worktree-config.js', 'bin/shed', 'bin/install-windows.ps1'];
 const HARNESS_PREFIX = /^(claude|codex|gemini|pi|opencode|antigravity):/;
 const DEVICE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const err = (message, status = 400) => Object.assign(new Error(message), { status });
@@ -96,7 +96,7 @@ export function createMesh(ctx) {
   }
 
   // --- What this device answers, both to its own pages and to other devices ------------------------------------------
-  const sessionSummary = s => ({ ...ctx.publicSession(s), device:undefined });
+  const sessionSummary = s => ({ ...ctx.publicSession(s), ...(ctx.canEnd ? { canEnd:Boolean(ctx.canEnd(s)) } : {}), device:undefined });
   function localSessions() {
     const all = ctx.sessions(true).filter(s => !s.hidden);
     const live = all.filter(s => s.liveState !== 'history');
@@ -391,7 +391,7 @@ export function createMesh(ctx) {
         res.writeHead(200, { 'Content-Type':'application/x-tar', 'Cache-Control':'no-store' });
         return child.stdout.pipe(res);
       }
-      const extra = p.match(/^\/mesh\/v1\/s\/([^/]+)\/(files|file|changes|diff|end)$/);
+      const extra = p.match(/^\/mesh\/v1\/s\/([^/]+)\/(files|file|changes|diff|end|terminal)$/);
       if (extra) return await sessionExtra(req, res, decodeURIComponent(extra[1]), extra[2], url.searchParams);
       if (p === '/mesh/v1/sessions' && req.method === 'GET') return json(res, 200, { sessions:localSessions() });
       if (p.startsWith('/mesh/v1/sessions/') && req.method === 'GET') return json(res, 200, localSession(decodeURIComponent(p.slice('/mesh/v1/sessions/'.length))));
@@ -464,12 +464,26 @@ export function createMesh(ctx) {
   // Each /api/mesh/d/<device>/... call is answered here for this device, or relayed to that device's Shed.
   // The same Files, Changes and End session the Mac's own pages have, for a session on this device, asked by another.
   async function sessionExtra(req, res, id, kind, query) {
-    const session = ctx.sessions().find(s => s.id === id);
+    let session = ctx.sessions().find(s => s.id === id);
+    if (!session || (kind === 'terminal' && !session.tty && ctx.kind !== 'agent')) session = ctx.sessions(true).find(s => s.id === id) || session;
     if (!session) throw err('Session not found.', 404);
     if (kind === 'end') {
       if (req.method !== 'POST') throw err('Not allowed.', 405);
       if (!ctx.endSession) throw err('End it on that device.', 405);
       return json(res, 200, await ctx.endSession(session));
+    }
+    if (kind === 'terminal') {
+      if (req.method === 'GET') {
+        if (!ctx.readSessionTerminal) throw err('Terminal view is not available on this device.', 404);
+        return json(res, 200, await ctx.readSessionTerminal(session, { askOnly:query.get('ask') === '1' }));
+      }
+      if (req.method === 'POST') {
+        if (!ctx.writeSessionTerminal) throw err('Terminal input is not available on this device.', 405);
+        const result = await ctx.writeSessionTerminal(session, await readJson(req));
+        const status = result?.status || 200;
+        return json(res, status, result?.value !== undefined ? result.value : result);
+      }
+      throw err('Not allowed.', 405);
     }
     if (req.method !== 'GET') throw err('Not allowed.', 405);
     if (!session.cwd || !fs.existsSync(session.cwd)) throw err('This session has no project folder on this device.', 404);
@@ -512,6 +526,12 @@ export function createMesh(ctx) {
     res.on('close', () => r.stream.destroy());
     if (req.method === 'HEAD') { r.stream.destroy(); return res.end(); }
     r.stream.pipe(res);
+  }
+  async function peerSessionJson(device, id, kind, search = '', { method = 'GET', json: bodyJson, timeout = 30000 } = {}) {
+    const target = await requireShed(device);
+    if (target.self) throw err('That session is on this device.', 400);
+    const route = `/mesh/v1/s/${encodeURIComponent(id)}/${kind}${search || ''}`;
+    return peerRequest(target, route, { method, json:bodyJson, timeout });
   }
   async function onDevice(name, local, remote) {
     const device = await requireShed(name);
@@ -610,5 +630,5 @@ export function createMesh(ctx) {
     } catch (error) { return send(res, error.status && error.status < 600 ? error.status : 400, { error:error.message || 'Failed.' }); }
   }
 
-  return { start, devices, resolve, requireShed, pushLocal, proxySession, uiRoute, agentRoute, forwardAsk, forwardExchange, splitDevice, transfer, handoffPush, runPipe, listener, peerRoute, ensureListening };
+  return { start, devices, resolve, requireShed, pushLocal, proxySession, peerSessionJson, sessionExtra, uiRoute, agentRoute, forwardAsk, forwardExchange, splitDevice, transfer, handoffPush, runPipe, listener, peerRoute, ensureListening };
 }

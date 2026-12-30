@@ -1579,9 +1579,11 @@ const endOwnLocal = async session => {
   if (!result.stopped) throw new Error('close its Terminal window on the Mac.');
   return { ok:true, ended:true };
 };
+const canEndSession = session => Boolean(session && session.liveState !== 'history' && (session.tty || ['claude', 'codex'].includes(session.harness) || tasks.some(t => t.sessionId === session.id && active.has(t.id))));
 const mesh = createMesh({
   store:meshSettings, label, shedCli, talkers:TALKERS, exchanges,
-  sessions, publicSession, sessionMessages, endSession:endOwnLocal, createTask, sendExchange, refreshQueuedTasks, syncExchanges, broadcast,
+  sessions, publicSession, canEnd:canEndSession, sessionMessages, endSession:endOwnLocal, createTask, sendExchange, refreshQueuedTasks, syncExchanges, broadcast,
+  readSessionTerminal:readLocalSessionTerminal, writeSessionTerminal:writeLocalSessionTerminal,
   task:id => tasks.find(t => t.id === id), publicTask, markTask:(id, patch) => { const t = tasks.find(x => x.id === id); if (t) updateTask(t, patch); },
   cancelTask,
   readyHarnesses:() => Object.entries(harnessHealth() || {}).filter(([name, h]) => h.state === 'ready' && available[name]).map(([name]) => name),
@@ -1630,7 +1632,29 @@ function questionReading(text, harness) {
   return { question, ...(waiting ? { tail:text.split('\n').map(line => line.trim()).filter(line => line && !/^[─━╌▔]+$/.test(line)).slice(-6).join('\n') } : {}) };
 }
 // A terminal reading: the screen text and the question on it. `?ask=1` leaves the text out, for the chat's frequent checks.
-const terminalReading = (req, tty, text, harness) => ({ tty, ...(new URL(req.url, 'http://x').searchParams.get('ask') ? {} : { text }), ...questionReading(text, harness) });
+const terminalReading = (req, tty, text, harness) => ({ tty, terminalKind:'tty', interactive:true, canStop:true, ...(new URL(req.url, 'http://x').searchParams.get('ask') ? {} : { text }), ...questionReading(text, harness) });
+async function readLocalSessionTerminal(session, { askOnly = false } = {}) {
+  if (!session?.tty) throw Object.assign(new Error('This session is not open in a Terminal tab.'), { status:404 });
+  const text = await readTerminalAsync(session.tty);
+  if (text === null) throw Object.assign(new Error('That Terminal tab is no longer open.'), { status:404 });
+  return { tty:session.tty, terminalKind:'tty', interactive:true, canStop:true, ...(askOnly ? {} : { text }), ...questionReading(text, session.harness) };
+}
+async function writeLocalSessionTerminal(session, input) {
+  if (!session?.tty) throw Object.assign(new Error('This session is not open in a Terminal tab.'), { status:404 });
+  if (!agentInForeground(session.tty, cliProcessNames(session.harness))) {
+    return { status:409, value:{ error:`${session.harness} is no longer running in that Terminal tab.` } };
+  }
+  if (input.key !== undefined || input.option !== undefined) {
+    const result = input.key !== undefined ? await answerQuestion(session.tty, input, { agent:cliProcessNames(session.harness) }) : await chooseOption(session.tty, input);
+    if (result.status === 200) sessions(true);
+    return { status:result.status, value:{ ...(result.error ? { error:result.error } : { ok:true }), question:result.question ?? null } };
+  }
+  if (!CONTROL_KEYS.includes(input.text)) {
+    return { status:400, value:{ error:'Only the terminal control keys can be sent here. Send messages from the message box.' } };
+  }
+  await typeIntoTerminalAsync(session.tty, input.text);
+  return { status:200, value:{ ok:true } };
+}
 // Types an answer or an option from the chat; null when the request is something else (a control key).
 async function answerTerminal(res, tty, input, agent) {
   if (input.key === undefined && input.option === undefined) return false;
@@ -2930,7 +2954,30 @@ const server = http.createServer(async (req, res) => {
       settings = { ...settings, notify:{ finished:input.finished !== false, asking:input.asking !== false } }; saveSettings();
       return send(res, 200, { prefs:notifyPrefs() });
     }
-    // A session on another device ("<device>:<harness>:<id>"): its files, changes and End session come from that device.
+    // A session on another device ("<device>:<harness>:<id>"): its terminal, files, changes and End session come from that device.
+    const remoteTerminal = pathname.match(/^\/api\/sessions\/([^/]+)\/terminal$/);
+    if (remoteTerminal && mesh.splitDevice(decodeURIComponent(remoteTerminal[1])).device) {
+      const { device, id } = mesh.splitDevice(decodeURIComponent(remoteTerminal[1]));
+      try {
+        if (req.method === 'GET') {
+          const askOnly = new URL(req.url, 'http://x').searchParams.get('ask') === '1';
+          const data = await mesh.peerSessionJson(device, id, 'terminal', askOnly ? '?ask=1' : '', { timeout:15000 });
+          return sendVersioned(req, res, data);
+        }
+        if (req.method === 'POST') {
+          const input = await body(req);
+          const data = await mesh.peerSessionJson(device, id, 'terminal', '', { method:'POST', json:input, timeout:30000 });
+          return send(res, 200, data);
+        }
+        return send(res, 405, { error:'Not allowed.' });
+      } catch (error) {
+        const status = error.status && error.status < 600 ? error.status : 502;
+        if (status === 404 && error.message === 'Not found.') {
+          return send(res, 501, { error:`Update Shed on ${device} to view its terminal.` });
+        }
+        return send(res, status, error.data && typeof error.data === 'object' ? error.data : { error:error.message });
+      }
+    }
     const remoteExtra = pathname.match(/^\/api\/sessions\/([^/]+)\/(files|file|changes|diff|end)$/);
     if (remoteExtra && mesh.splitDevice(decodeURIComponent(remoteExtra[1])).device) {
       const { device, id } = mesh.splitDevice(decodeURIComponent(remoteExtra[1]));
@@ -3260,7 +3307,7 @@ const server = http.createServer(async (req, res) => {
       const id = decodeURIComponent(pathname.slice('/api/sessions/'.length));
       const session = sessions().find(s => s.id === id);
       // Whether the drawer offers "End session": something Shed can stop is running for it.
-      const canEnd = Boolean(session && session.liveState !== 'history' && (session.tty || ['claude', 'codex'].includes(session.harness) || tasks.some(t => t.sessionId === session.id && active.has(t.id))));
+      const canEnd = canEndSession(session);
       return session ? sendVersioned(req, res, { session:{ ...publicSession(session), canEnd }, messages: sessionMessages(session) }) : send(res, 404, { error: 'Session not found.' });
     }
     if (pathname === '/api/route' && req.method === 'POST') {

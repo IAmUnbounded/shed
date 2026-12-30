@@ -27,7 +27,7 @@ let loadedVersion = document.querySelector('meta[name="shed-version"]')?.content
 // The app's files are kept on the phone by the service worker (sw.js) so it opens without waiting for the tunnel.
 // When the Mac runs a newer Shed, every file is fetched fresh first, all of them, then stored together, then the page
 // reloads, so a reload never mixes old and new files.
-const SHELL_CACHE = 'shed-shell-v18', SHELL_FILES = ['/', '/app.js', '/markdown.js', '/voice.js', '/devices.js', '/factories.js', '/ask.js', '/styles.css', '/theme.css', '/logo.svg', '/manifest.webmanifest'];
+const SHELL_CACHE = 'shed-shell-v19', SHELL_FILES = ['/', '/app.js', '/markdown.js', '/voice.js', '/devices.js', '/factories.js', '/ask.js', '/styles.css', '/theme.css', '/logo.svg', '/manifest.webmanifest'];
 async function reloadFresh() {
   try {
     if (window.caches) {
@@ -1779,13 +1779,44 @@ $('#branch-settings')?.addEventListener('click', async e => {
     } catch (error) { showFeedback(error.message); rm.disabled = false; }
   }
 });
-// The terminal pane shows either a session's terminal or a harness sign-in window.
+const sessionHasTerminal = s => Boolean(s && (s.tty || s.hasTerminal || s.terminalKind));
+// The terminal pane shows a session's terminal (local or on another device), a task's terminal, or a sign-in window.
 function terminalTarget() {
-  if (state.login) return { key:`login:${state.login.harness}`, tty:state.login.tty, url:`/api/harnesses/${state.login.harness}/terminal` };
+  if (state.login) return { key:`login:${state.login.harness}`, tty:state.login.tty, interactive:true, canStop:true, url:`/api/harnesses/${state.login.harness}/terminal` };
   const task = state.selectedTask && state.tasks.find(t => t.id === state.selectedTask);
-  if (task?.tty) return { key:`task:${task.id}`, tty:task.tty, url:`/api/tasks/${encodeURIComponent(task.id)}/terminal` };
+  if (task?.tty) return { key:`task:${task.id}`, tty:task.tty, interactive:true, canStop:true, url:`/api/tasks/${encodeURIComponent(task.id)}/terminal` };
   const session = state.selectedSession;
-  return session?.tty ? { key:session.id, tty:session.tty, url:`/api/sessions/${encodeURIComponent(session.id)}/terminal` } : null;
+  if (!sessionHasTerminal(session)) return null;
+  return {
+    key:session.id,
+    tty:session.tty || '',
+    device:session.remote ? session.device : '',
+    remote:Boolean(session.remote),
+    remoteId:session.remote ? session.remoteId : '',
+    interactive:session.remote ? Boolean(session.tty) : true,
+    canStop:session.remote ? Boolean(session.tty || session.canEnd || session.liveState === 'working') : true,
+    terminalKind:session.terminalKind || (session.tty ? 'tty' : 'log'),
+    url:`/api/sessions/${encodeURIComponent(session.id)}/terminal`,
+  };
+}
+function syncTerminalControls(target, data = null) {
+  const interactive = data?.interactive !== undefined ? Boolean(data.interactive) : target.interactive !== false;
+  const canStop = data?.canStop !== undefined ? Boolean(data.canStop) : target.canStop !== false;
+  $('#drawer-terminal').classList.toggle('terminal-log-mode', !interactive);
+  $('#terminal-controls').classList.toggle('hidden', !interactive && !canStop);
+  $$('#terminal-controls button[data-key]').forEach(btn => {
+    const isStop = btn.dataset.key === '\u0003';
+    btn.classList.toggle('hidden', interactive ? false : !(isStop && canStop));
+  });
+}
+function terminalCaptionFor(target, data = null) {
+  const tty = data?.tty || target.tty;
+  const interactive = data?.interactive !== undefined ? Boolean(data.interactive) : target.interactive !== false;
+  if (target.remote) {
+    if (tty && interactive) return `Live · ${tty.replace('/dev/', '')} on ${target.device} · updates every 2s`;
+    return `${data?.running ? 'Live output' : 'Session terminal log'} · ${target.device} (headless) · updates every 2s`;
+  }
+  return `Live · ${tty.replace('/dev/', '')} on the Mac · updates every 2s`;
 }
 // Terminal apps pad lines to the window width and wrap long text themselves (continuation lines indented by two
 // spaces). On a phone that wraps twice, so padding is trimmed, wrapped paragraphs are rejoined and long rules shortened.
@@ -1805,19 +1836,25 @@ async function loadTerminal(reset = false) {
   if (document.hidden) return;
   const target = terminalTarget(), view = $('#terminal-view'), scroller = $('#terminal-scroll');
   if (!target || state.pane !== 'terminal' || $('#detail-drawer').classList.contains('hidden')) return;
-  if (reset) { view.textContent = 'Reading the terminal…'; }
-  if (!state.login) $('#terminal-caption').textContent = `Live · ${target.tty.replace("/dev/", "")} on the Mac · updates every 2s`;
+  if (!reset && state.terminalLoading === target.key) return;
+  if (reset) { view.textContent = target.remote ? `Reading terminal on ${target.device}…` : 'Reading the terminal…'; }
+  syncTerminalControls(target);
+  if (!state.login) $('#terminal-caption').textContent = terminalCaptionFor(target);
+  state.terminalLoading = target.key;
   try {
-    const data = await api(`${target.url}?v=${reset ? '' : state.terminalV?.[target.key] || ''}`);
+    const data = await api(`${target.url}?v=${reset ? '' : state.terminalV?.[target.key] || ''}`, target.remote ? { timeout:15000 } : undefined);
     if (terminalTarget()?.key !== target.key || data.same) return;
     state.terminalV = { [target.key]:data.v };
-    const { text } = data;
+    syncTerminalControls(target, data);
+    if (!state.login) $('#terminal-caption').textContent = terminalCaptionFor(target, data);
+    const text = String(data.text || '');
     const atBottom = reset || scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 60;
     // A wide desktop drawer shows the terminal exactly as laid out; a phone gets the reflowed version.
     view.textContent = wideTerminal.matches ? text.split('\n').map(line => line.replace(/\s+$/, '')).join('\n').replace(/\n{3,}/g, '\n\n') : tidyTerminal(text);
 
     if (atBottom) scroller.scrollTop = scroller.scrollHeight;
   } catch (error) { state.terminalV = null; view.textContent = error.message; }
+  finally { if (state.terminalLoading === target.key) state.terminalLoading = ''; }
 }
 function openDrawer() { $('#detail-drawer').classList.remove('hidden'); $('#drawer-backdrop').classList.remove('hidden'); }
 function closeDrawer() { $('#detail-drawer').classList.remove('wide'); state.selectedSession = null; state.selectedTask = null; state.selectedComparison = null; state.login = null; $('#detail-drawer').classList.remove('login-mode'); $('#detail-drawer').classList.add('hidden'); $('#drawer-backdrop').classList.add('hidden'); }
@@ -1912,15 +1949,15 @@ async function openSession(id, silent = false, force = false) {
     }
   } catch (error) { if (!silent) showFeedback(error.message); }
 }
-// A session on another device: the same chat screen, read from that device's Shed. Replies run there (headless on a
-// Windows or Linux agent). Terminal, files, changes and ending it are Mac-only, so those controls are hidden.
+// A session on another device: the same chat screen, read from that device's Shed. Replies run there (in Terminal on
+// another Mac, or headless on a Windows/Linux agent). Terminal, files, changes and ending come from that device.
 async function openRemoteSession(remote, silent = false) {
   try {
     const data = await api(`/api/mesh/d/${encodeURIComponent(remote.device)}/sessions/${encodeURIComponent(remote.remoteId)}`, { timeout:20000 });
     if (silent && state.selectedSession?.id !== remote.id) return;
     const session = { ...data.session, id:remote.id, remoteId:remote.remoteId, device:remote.device, remote:true };
     const messages = data.messages || [];
-    const print = JSON.stringify([session.liveState, messages.length, messages.at(-1)?.text?.length]);
+    const print = JSON.stringify([session.liveState, session.tty || '', Boolean(session.hasTerminal), session.terminalKind || '', Boolean(session.canEnd), messages.length, messages.at(-1)?.text?.length]);
     if (silent && state.remotePrint === print) return;
     state.remotePrint = print;
     const content = $('#drawer-content');
@@ -1933,14 +1970,13 @@ async function openRemoteSession(remote, silent = false) {
     if (!silent) $('#followup-skip').checked = false;
     $('#end-session').textContent = 'End session';
     $('#end-session').classList.toggle('hidden', !session.canEnd);
-    // Files and Changes come from that device. Its Terminal cannot be shown: Shed's agent there runs in the background,
-    // outside your desktop, so it cannot read a terminal window open on that device.
-    $('#drawer-tabs').classList.toggle('hidden', !session.cwd);
-    $('#drawer-tabs [data-pane=terminal]').classList.add('hidden');
+    const hasTerminal = sessionHasTerminal(session);
+    $('#drawer-tabs').classList.toggle('hidden', !hasTerminal && !session.cwd);
+    $('#drawer-tabs [data-pane=terminal]').classList.toggle('hidden', !hasTerminal);
     $('#drawer-tabs [data-pane=files]').classList.toggle('hidden', !session.cwd);
     $('#drawer-tabs [data-pane=changes]').classList.toggle('hidden', !session.cwd);
     $('#drawer-voice-btn')?.classList.add('hidden');
-    const status = session.liveState === 'history' ? 'HISTORY' : session.liveState === 'working' ? 'WORKING NOW' : `OPEN ON ${session.device.toUpperCase()}`;
+    const status = session.liveState === 'history' ? 'HISTORY' : session.liveState === 'working' ? 'WORKING NOW' : session.liveState === 'asking' ? 'NEEDS YOUR OK' : `OPEN ON ${session.device.toUpperCase()}`;
     $('#drawer-harness').innerHTML = `${symbol(session.harness)} <span style="vertical-align:middle;margin-left:7px">${escapeHtml(session.harness.toUpperCase())} · ${escapeHtml(status)}</span>`;
     const changed = setDrawerContent(`<header class="chat-head"><h2 class="drawer-title">${escapeHtml(displayProject(session) || 'Untitled project')}</h2><p class="chat-topic" title="${escapeHtml(session.title)}">${escapeHtml(topicLine(session.title))}</p><div class="drawer-path">On ${escapeHtml(session.device)} · ${escapeHtml(session.project || session.cwd || 'Unknown folder')} · updated ${relative(session.updatedAt)}</div></header>${messages.length ? messages.map((m, idx) => messageHtml(m, session, idx)).join('') : '<div class="table-empty">No messages found in this session record.</div>'}`, !silent);
     syncVoiceWithSession(session, messages);
@@ -1950,12 +1986,12 @@ async function openRemoteSession(remote, silent = false) {
       delete $('#drawer-changes').dataset.drawn; $('#drawer-changes').innerHTML = '';
       $('#changes-count').classList.add('hidden'); showPane('conversation');
       if (session.cwd) { loadChanges(true); fetchFiles(`/api/sessions/${encodeURIComponent(session.id)}`).then(() => { state.remotePrint = ''; openRemoteSession(session, true); }); }
-    } else if (state.pane === 'terminal') showPane('conversation');
+    } else if (!hasTerminal && state.pane === 'terminal') showPane('conversation');
     $('.drawer-composer').classList.remove('hidden');
     $('#followup-send').disabled = false;
     $('#followup-send').textContent = session.liveState === 'working' ? 'Queue ↗' : 'Send ↗';
     $('#followup-prompt').disabled = false;
-    $('#followup-prompt').placeholder = `Reply; it runs on ${session.device} in the background…`;
+    $('#followup-prompt').placeholder = session.tty ? `Message ${harnessNames[session.harness] || session.harness} on ${session.device}…` : `Reply; it runs on ${session.device} in the background…`;
     syncSwitch(!silent);
     if (silent) { if (changed && stickToBottom) content.scrollTop = content.scrollHeight; }
     else { openDrawer(); state.pinBottom = true; const toBottom = () => { if (state.selectedSession?.id === session.id) content.scrollTop = content.scrollHeight; }; requestAnimationFrame(toBottom); [350, 1000].forEach(ms => setTimeout(toBottom, ms)); }
@@ -2069,7 +2105,8 @@ setInterval(() => loadTerminal(), 1000);
 const askCard = createAskCard($('#ask-card'), {
   api, escapeHtml, showFeedback,
   target:() => {
-    if ($('#detail-drawer').classList.contains('hidden') || !['conversation', 'terminal'].includes(state.pane) || state.selectedSession?.remote) return null;
+    if ($('#detail-drawer').classList.contains('hidden') || !['conversation', 'terminal'].includes(state.pane)) return null;
+    if (state.selectedSession?.remote && !state.selectedSession.tty) return null;
     const to = terminalTarget(), task = state.tasks.find(t => t.id === state.selectedTask), harness = state.login?.harness || state.selectedSession?.harness || task?.harness;
     return to && { ...to, name:harnessNames[harness] || harness, sessionId:state.login ? '' : state.selectedSession?.id || task?.sessionId || '' };
   },
@@ -2078,10 +2115,15 @@ const askCard = createAskCard($('#ask-card'), {
     $('#detail-drawer').classList.toggle('is-asking', open);
     if (open && state.pinBottom) requestAnimationFrame(() => { const c = $('#drawer-content'); c.scrollTop = c.scrollHeight; });
   },
-  onAnswered:to => { loadTerminal(); [600, 2500].forEach(ms => setTimeout(() => { if (state.selectedSession && state.selectedSession.id === to.sessionId) { refresh(); openSession(to.sessionId, true); } }, ms)); },
+  onAnswered:to => { loadTerminal(); [600, 2500].forEach(ms => setTimeout(() => { if (state.selectedSession && state.selectedSession.id === to.sessionId) { if (to.remote) { state.remotePrint = ''; openRemoteSession(state.selectedSession, true); } else { refresh(); openSession(to.sessionId, true); } } }, ms)); },
 });
 // "No, do this instead": a normal message into the same session, sent once the agent has taken the No.
 async function sendAfterNo(text, to) {
+  if (to.remote && to.device && to.remoteId) {
+    await api(`/api/mesh/d/${encodeURIComponent(to.device)}/tasks`, { method:'POST', body:JSON.stringify({ prompt:text, sessionId:to.remoteId }), timeout:70000 });
+    state.remotePrint = '';
+    return;
+  }
   const { task } = await api('/api/tasks', { method:'POST', body:JSON.stringify({ prompt:text, sessionId:to.sessionId, followup:'stay', harness:'auto', model:'', newSession:false }) });
   if (task) { state.pending.push({ taskId:task.id, sessionId:to.sessionId, text, at:Date.now() }); state.pinBottom = true; }
 }
@@ -2092,7 +2134,13 @@ async function sendTerminalLine() {
   try {
     // A session line is a tracked follow-up; a sign-in window just gets the text typed in.
     if (state.login) await api(target.url, { method:'POST', body:JSON.stringify({ text:prompt }) });
-    else {
+    else if (state.selectedSession?.remote) {
+      const session = state.selectedSession;
+      const res = await api(`/api/mesh/d/${encodeURIComponent(session.device)}/tasks`, { method:'POST', body:JSON.stringify({ prompt, sessionId:session.remoteId }), timeout:70000 });
+      showFeedback(res.queued ? `Queued on ${session.device}.` : `Sent to ${session.device}.`);
+      state.remotePrint = '';
+      setTimeout(() => { if (state.selectedSession?.id === session.id) openRemoteSession(session, true); }, 1200);
+    } else {
       // In a new session's own view the session may not be known yet (for example while it asks to trust the folder).
       const sessionId = state.selectedSession?.id || state.tasks.find(t => t.id === state.selectedTask)?.sessionId;
       if (!sessionId) throw new Error(askCard.open ? 'Answer the question first.' : 'This session is still starting. Try again in a moment.');
@@ -2139,7 +2187,14 @@ $('#end-session').addEventListener('click', async () => {
 $('#terminal-controls').addEventListener('click', async e => {
   const button = e.target.closest('[data-key]'), target = terminalTarget();
   if (!button || !target) return;
-  try { await api(target.url, { method:'POST', body:JSON.stringify({ text:button.dataset.key }) }); setTimeout(() => loadTerminal(), 600); }
+  try {
+    await api(target.url, { method:'POST', body:JSON.stringify({ text:button.dataset.key }) });
+    setTimeout(() => loadTerminal(), 600);
+    if (target.remote && state.selectedSession?.id === target.key) {
+      state.remotePrint = '';
+      setTimeout(() => state.selectedSession?.id === target.key && openRemoteSession(state.selectedSession, true), 900);
+    }
+  }
   catch (error) { showFeedback(error.message); }
 });
 // Connecting another device: QR code, copyable pairing link, and 6-digit one-time pairing code.

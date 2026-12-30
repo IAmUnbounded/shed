@@ -332,7 +332,7 @@ export function peerRequest(peer, route, { method = 'GET', json, stream, headers
       res.on('end', () => {
         let data = {};
         try { data = text ? JSON.parse(text) : {}; } catch { data = { error:text.slice(0, 300) }; }
-        if (res.statusCode >= 400) return reject(Object.assign(new Error(data.error || `${peer.name} answered ${res.statusCode}.`), { status:res.statusCode >= 500 ? 502 : res.statusCode }));
+        if (res.statusCode >= 400) return reject(Object.assign(new Error(data.error || `${peer.name} answered ${res.statusCode}.`), { status:res.statusCode >= 500 ? 502 : res.statusCode, data }));
         resolve(data);
       });
     });

@@ -8,7 +8,7 @@ Shows and continues agent sessions on this Mac and on other devices of the tailn
 Plain Node (ES modules, no build step, no framework). Two dependencies (`qrcode`, `web-push`).
 - `server/index.js`: HTTP API, task planning and starting, factory runs
 - `server/factories.js`: factory blueprints, storage, prompts. `server/factory-remote.js`: factory agents on another device
-- `server/mesh.js`, `mesh-api.js`: devices over Tailscale (port 4380). `mesh-agent.js`: headless agent for Windows/Linux. `agy.js`, `agy-helper.js`: Antigravity there
+- `server/mesh.js`, `mesh-api.js`: devices over Tailscale (port 4380). `mesh-agent.js`: headless agent for Windows/Linux (`terminal-log.js` formats live streams and transcripts). `agy.js`, `agy-helper.js`: Antigravity there
 - `server/device-switch.js`: jobs that start a session on another device or move a conversation there (`/api/mesh/jobs`)
 - `server/terminal.js`: types into and reads Terminal.app. `menu.js` reads the question on an agent's screen (`readQuestion`), `answer.js` types the answer, `public/ask.js` is the card that shows it
 - `public/`: `app.js`, `factories.js`, `devices.js`, `theme.css`
@@ -22,6 +22,7 @@ Plain Node (ES modules, no build step, no framework). Two dependencies (`qrcode`
 ## Current state
 - Factories: Team tab with device, harness, model and skip permissions per agent; same controls in the Run dialog and on live agents. Live runs include a `Files` tab (`/api/factory-runs/:id/files`) and clickable chat file chips matching normal session chat.
 - Command center and Sessions have a device picker (All, this Mac, each other device running Shed). Picking one also makes new sessions start there; the composers have their own Device choice too.
+- Remote sessions from other devices support the Terminal tab (`/mesh/v1/s/:id/terminal` proxied via `/api/sessions/<device>:<id>/terminal`): full Shed Mac peers mirror their live Terminal.app screen, control keys (`Stop`, `Mode`, `Enter`), prompt line, and in-chat question cards; headless Windows/Linux agents (`mesh-agent.js`) stream live run output (`claude --output-format stream-json --verbose`, `codex exec --json`, `agy` stream-json) and transcript tool/command logs (`server/terminal-log.js`) with `Stop` support.
 - An open conversation can switch device from its message box ("On mac" menu). Claude resumes with its full history; other harnesses start a new session that reads the old one. Not possible yet: attaching files when starting on or switching to another device, and switching between two devices that are both not this Mac when the project has to be copied.
 - An agent's question (approval, choice, form, plan) is a card in the chat, in place of the message box while it is open; also in the Terminal tab, sign-in windows and for a factory's lead. Codex 0.180+ asks without stopping: those questions are messages with tappable options, read from its history.
 - Skip permissions is offered everywhere an agent is started.

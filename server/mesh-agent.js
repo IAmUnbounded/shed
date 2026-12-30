@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { meshStore, tailnet } from './mesh.js';
 import { createMesh } from './mesh-api.js';
 import { killTree, agyReader, startAgy, startThroughHelper, checkAgy, helperReady, agySessions, agyMessages } from './agy.js';
+import { createRunLog, readTranscriptTerminal } from './terminal-log.js';
 import { exchangeStore, refusal, depthFor, messagePrompt, describe } from './exchanges.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -109,6 +110,19 @@ function claudeRunning() {
   return live;
 }
 let cache = { at:0, list:[] };
+const taskLogs = new Map();
+const runLogs = new Map();
+function pruneLogs(map, limit = 40) {
+  while (map.size > limit) map.delete(map.keys().next().value);
+}
+function attachRunLog(task, runLog) {
+  taskLogs.set(task.id, runLog);
+  pruneLogs(taskLogs);
+  if (task.sessionId) {
+    runLogs.set(task.sessionId, runLog);
+    pruneLogs(runLogs);
+  }
+}
 function sessions(force = false) {
   if (!force && Date.now() - cache.at < 5000) return cache.list;
   const list = [];
@@ -123,7 +137,7 @@ function sessions(force = false) {
     : live.has(s.id) ? live.get(s.id).state
     : s.harness === 'codex' && Date.now() - Date.parse(s.updatedAt) < 3600000 ? 'open'
     : 'history';
-  cache = { at:Date.now(), list:list.map(s => ({ ...s, liveState:state(s), pid:live.get(s.id)?.pid || 0, canEnd:busy.has(s.id) || live.has(s.id) })).sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)) };
+  cache = { at:Date.now(), list:list.map(s => ({ ...s, liveState:state(s), pid:live.get(s.id)?.pid || 0, canEnd:busy.has(s.id) || live.has(s.id), terminalKind:'log', hasTerminal:Boolean(s.file || runLogs.has(s.id) || busy.has(s.id)) })).sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)) };
   return cache.list;
 }
 const publicSession = ({ file, nativeId, pid, ...rest }) => rest;
@@ -191,13 +205,23 @@ function finishTask(task, { failed, output, error, sessionId }) {
 }
 function runAntigravity(task, session) {
   const reader = agyReader(), { seen } = reader;
+  const runLog = createRunLog({ harness:'antigravity', prompt:task.prompt, cwd:task.cwd, device:os.hostname() });
+  attachRunLog(task, runLog);
   const job = { prompt:task.agentPrompt || task.prompt, cwd:task.cwd, model:task.model, conversation:session?.nativeId || '', skipPermissions:task.skipPermissions };
   const events = {
-    onData:d => { reader.push(d); if (seen.conversation && !task.sessionId) { task.sessionId = `antigravity:${seen.conversation}`; saveTasks(); } },
+    onData:d => {
+      runLog.pushStdout(d);
+      reader.push(d);
+      if (seen.conversation && !task.sessionId) { task.sessionId = `antigravity:${seen.conversation}`; saveTasks(); attachRunLog(task, runLog); }
+    },
     done:({ code, stderr }) => {
       reader.end();
+      if (stderr) runLog.pushStderr(stderr);
       const sessionId = task.sessionId || (seen.conversation ? `antigravity:${seen.conversation}` : null);
+      if (sessionId) { task.sessionId = sessionId; attachRunLog(task, runLog); }
       const failed = code !== 0 || (seen.status !== '' && seen.status !== 'SUCCESS');
+      const status = task.status === 'cancelling' ? 'cancelled' : failed ? 'failed' : 'completed';
+      runLog.finish({ status, error:failed ? (seen.error || stderr || `Exited with code ${code}.`) : '' });
       finishTask(task, { failed, output:seen.output.trim(), error:seen.error || stderr || `Exited with code ${code}.`, sessionId });
     },
   };
@@ -208,27 +232,33 @@ function runAntigravity(task, session) {
 function run(task, session) {
   const { harness } = task;
   if (harness === 'antigravity') return runAntigravity(task, session);
+  const runLog = createRunLog({ harness, prompt:task.prompt, cwd:task.cwd, device:os.hostname() });
+  attachRunLog(task, runLog);
   const model = task.model && MODEL.test(task.model) ? ['--model', task.model] : [];
   const args = harness === 'claude'
-    ? ['-p', '--output-format', 'json', ...model, ...(session ? ['--resume', session.nativeId] : []), ...(task.skipPermissions ? ['--dangerously-skip-permissions'] : ['--permission-mode', 'acceptEdits'])]
+    ? ['-p', '--output-format', 'stream-json', '--verbose', ...model, ...(session ? ['--resume', session.nativeId] : []), ...(task.skipPermissions ? ['--dangerously-skip-permissions'] : ['--permission-mode', 'acceptEdits'])]
     : session ? ['exec', 'resume', '--json', '--skip-git-repo-check', ...model, ...(task.skipPermissions ? ['--dangerously-bypass-approvals-and-sandbox'] : ['--full-auto']), session.nativeId, '-']
     : ['exec', '--json', '--skip-git-repo-check', ...model, ...(task.skipPermissions ? ['--dangerously-bypass-approvals-and-sandbox'] : ['--full-auto']), '-'];
   let child;
   try { child = launch(installed[harness], args, task.cwd); }
-  catch (error) { Object.assign(task, { status:'failed', error:error.message, updatedAt:new Date().toISOString() }); saveTasks(); return; }
+  catch (error) { runLog.finish({ status:'failed', error:error.message }); Object.assign(task, { status:'failed', error:error.message, updatedAt:new Date().toISOString() }); saveTasks(); return; }
   running.set(task.id, { kill:() => killTree(child.pid) });
   let out = '', errText = '';
   child.stdout.on('data', d => {
     out += d;
+    runLog.pushStdout(d);
     if (harness === 'codex') {
       const id = out.match(/"thread_id"\s*:\s*"([0-9a-f-]{36})"/i)?.[1];
-      if (id && !task.sessionId) { task.sessionId = `codex:${id}`; saveTasks(); }
+      if (id && !task.sessionId) { task.sessionId = `codex:${id}`; saveTasks(); attachRunLog(task, runLog); }
+    } else if (harness === 'claude' && !task.sessionId) {
+      const id = out.match(/"session_id"\s*:\s*"([0-9a-f-]{36})"/i)?.[1];
+      if (id) { task.sessionId = `claude:${id}`; saveTasks(); attachRunLog(task, runLog); }
     }
   });
-  child.stderr.on('data', d => { errText = (errText + d).slice(-8000); });
+  child.stderr.on('data', d => { errText = (errText + d).slice(-8000); runLog.pushStderr(d); });
   child.stdin.on('error', () => {});
   child.stdin.end(task.agentPrompt || task.prompt);
-  child.on('error', error => { errText += error.message; });
+  child.on('error', error => { errText += error.message; runLog.pushStderr(error.message); });
   child.on('close', code => {
     let output = '', sessionId = task.sessionId, failed = code !== 0;
     if (harness === 'claude') {
@@ -241,6 +271,9 @@ function run(task, session) {
         if ((x.type === 'item.completed' && item.type === 'agent_message') || item.type === 'agent_message') output = item.text || item.message || output;
       }
     }
+    if (sessionId) { task.sessionId = sessionId; attachRunLog(task, runLog); }
+    const status = task.status === 'cancelling' ? 'cancelled' : failed ? 'failed' : 'completed';
+    runLog.finish({ status, error:failed ? (errText.trim() || output || `Exited with code ${code}.`) : '' });
     finishTask(task, { failed, output, error:errText.trim() || output || `Exited with code ${code}.`, sessionId });
   });
 }
@@ -285,11 +318,39 @@ async function sendExchange({ kind, from, to, message, agentPrompt, target, dept
 }
 setInterval(() => exchanges.sync(id => tasks.find(t => t.id === id)), 3000).unref();
 
+async function readSessionTerminal(session, { askOnly = false } = {}) {
+  const activeTask = tasks.find(t => t.status === 'running' && t.sessionId === session.id);
+  const runLog = (activeTask && taskLogs.get(activeTask.id)) || runLogs.get(session.id) || null;
+  const canStop = Boolean(activeTask || session.pid);
+  if (askOnly) return { tty:'', terminalKind:'log', interactive:false, canStop, running:Boolean(activeTask), question:null };
+  const transcript = readTranscriptTerminal(session);
+  const liveText = runLog ? runLog.text() : '';
+  let text = '';
+  if (runLog?.running) {
+    text = transcript ? `${transcript}\n\n─── Live headless run ───\n\n${liveText}` : liveText;
+  } else if (transcript) {
+    text = transcript;
+  } else if (liveText) {
+    text = liveText;
+  } else {
+    text = 'No terminal output recorded for this session yet.';
+  }
+  return { tty:'', terminalKind:'log', interactive:false, canStop, running:Boolean(activeTask), text, question:null };
+}
+async function writeSessionTerminal(session, input) {
+  if (input?.text === '\u0003') {
+    await endSession(session);
+    return { status:200, value:{ ok:true, stopped:true } };
+  }
+  return { status:409, value:{ error:'This device runs headless. Send a message from the prompt line, or tap Stop to interrupt a running task.' } };
+}
+
 // --- The mesh -----------------------------------------------------------------------------------------------------------
 const shedCli = win ? 'shed' : `node ${JSON.stringify(path.join(root, 'bin', 'shed'))}`;
 const mesh = createMesh({
   kind:'agent', store:meshStore(dataDir), label, shedCli, talkers:HARNESSES, exchanges,
   sessions, publicSession, sessionMessages, endSession, createTask, cancelTask, sendExchange, refreshQueuedTasks:() => {}, syncExchanges:() => exchanges.sync(id => tasks.find(t => t.id === id)), broadcast:() => {},
+  readSessionTerminal, writeSessionTerminal,
   task:id => tasks.find(t => t.id === id), publicTask, markTask:(id, patch) => { const t = tasks.find(x => x.id === id); if (t) { Object.assign(t, patch); saveTasks(); } },
   readyHarnesses:() => HARNESSES.filter(ready),
 });
