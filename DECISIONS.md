@@ -1,3 +1,6 @@
+## 2026-12-30 — Background Terminal reads go through the one long-lived helper, and a helper that keeps failing is retried slowly
+Why: launching `osascript` per read (~270/min) likely led macOS to kill WindowServer, which ended every Terminal session. Never add a polling path that starts `osascript` each time.  Instead of: restarting a crashing helper on every read.
+
 ## 2026-12-29 — Non-host (device) sessions expose Terminal over the mesh: live Terminal.app on Mac peers, live stream + transcript logs on headless agents
 Why: users opening sessions from another Mac on the tailnet should get the same live Terminal mirror, control keys, prompt line, and in-chat question cards as local sessions, while headless Windows/Linux agents (`mesh-agent.js`) have no Terminal.app PTY to read so they stream formatted CLI output (`stream-json` / `--json` + stderr) and JSONL tool/command activity logs (`server/terminal-log.js`) with `Stop` cancellation. Both share `/mesh/v1/s/:id/terminal` proxied through `/api/sessions/<device>:<id>/terminal` with versioned polling (`?v=`).  Instead of: hiding the Terminal tab for all remote sessions.
 
