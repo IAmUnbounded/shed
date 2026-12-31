@@ -37,7 +37,8 @@ function handle(req) {
   if (req.op === 'open') { const tab = T.doScript(req.command); return tab.tty(); }
   throw new Error('Unknown request.');
 }
-const nlData = $.NSData.dataWithBytesLength('\n', 1);
+// dataWithBytesLength crashes osascript when given a JavaScript string, and NSRange fields arrive as strings.
+const nlData = $('\n').dataUsingEncoding($.NSUTF8StringEncoding);
 const pending = $.NSMutableData.data;
 while (true) {
   const data = input.availableData;
@@ -45,9 +46,9 @@ while (true) {
   pending.appendData(data);
   for (;;) {
     const range = pending.rangeOfDataOptionsRange(nlData, 0, $.NSMakeRange(0, pending.length));
-    if (range.location === $.NSNotFound) break;
+    if (Number(range.length) === 0) break;
     const lineData = pending.subdataWithRange($.NSMakeRange(0, range.location));
-    pending.replaceBytesInRangeWithBytesLength($.NSMakeRange(0, range.location + 1), null, 0);
+    pending.replaceBytesInRangeWithBytesLength($.NSMakeRange(0, Number(range.location) + 1), null, 0);
     const decoded = $.NSString.alloc.initWithDataEncoding(lineData, $.NSUTF8StringEncoding);
     if (!decoded || decoded.isNil()) continue;
     let req;
@@ -60,8 +61,17 @@ while (true) {
 
 let worker = null, nextId = 0;
 const waiting = new Map();
+// A helper that keeps dying before it answers anything is not restarted for every read: each osascript launch costs
+// macOS's WindowServer a connection, and a storm of them can end the whole login session.
+let failures = 0, retryAt = 0;
+function failedToAnswer(child) {
+  if (child.answered) return;
+  failures++;
+  if (failures >= 3) retryAt = Date.now() + Math.min(600000, 30000 * 2 ** (failures - 3));
+  if (failures === 3) console.error('The Terminal helper keeps stopping before it answers; retrying it less often.');
+}
 function start() {
-  const child = spawn('/usr/bin/osascript', ['-l', 'JavaScript', '-e', SOURCE], { stdio:['pipe', 'pipe', 'pipe'] });
+  const child = spawn(process.env.SHED_OSASCRIPT || '/usr/bin/osascript', ['-l', 'JavaScript', '-e', SOURCE], { stdio:['pipe', 'pipe', 'pipe'] });
   let buffer = '', errors = '';
   child.stdout.setEncoding('utf8');
   child.stderr.setEncoding('utf8');
@@ -71,6 +81,7 @@ function start() {
     while ((end = buffer.indexOf('\n')) >= 0) {
       const line = buffer.slice(0, end); buffer = buffer.slice(end + 1);
       let msg; try { msg = JSON.parse(line); } catch { continue; }
+      child.answered = true; failures = 0; retryAt = 0;
       const entry = waiting.get(msg.id);
       if (!entry) continue;
       waiting.delete(msg.id); clearTimeout(entry.timer);
@@ -79,7 +90,7 @@ function start() {
   });
   child.stderr.on('data', chunk => { errors = (errors + chunk).slice(-2000); });
   const fail = reason => {
-    if (worker === child) worker = null;
+    if (worker === child) { worker = null; failedToAnswer(child); }
     for (const [id, entry] of waiting) if (entry.child === child) { waiting.delete(id); clearTimeout(entry.timer); entry.reject(new Error(reason)); }
   };
   child.on('exit', () => fail(errors.trim() || 'The Terminal helper stopped.'));
@@ -92,12 +103,15 @@ function start() {
 // Sends one request. A request that takes too long kills the helper (the next call starts a fresh one), so a hung
 // Apple event can never block Terminal access for good.
 export function terminalCall(op, args = {}, { timeoutMs = 10000 } = {}) {
-  if (!worker || worker.exitCode !== null) worker = start();
+  if (!worker || worker.exitCode !== null) {
+    if (Date.now() < retryAt) return Promise.reject(new Error('The Terminal helper is paused after repeated failures.'));
+    worker = start();
+  }
   const child = worker, id = ++nextId;
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       waiting.delete(id); child.kill();
-      if (worker === child) worker = null;
+      if (worker === child) { worker = null; failedToAnswer(child); }
       reject(new Error('Terminal took too long to answer.'));
     }, timeoutMs);
     waiting.set(id, { resolve, reject, timer, child });
