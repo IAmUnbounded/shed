@@ -1,3 +1,6 @@
+## 2026-12-31 — Terminal tab lookup uses stable window IDs and skips non-terminal or disappearing windows
+Why: Terminal can expose a window with no ID or tabs; iterating every window's tabs made all approvals targeting later windows fail with `-1728`. Reads, typing and cleanup now skip missing IDs and tolerate missing objects, while preserving other errors. The helper reads each window's TTYs by ID and rechecks the target TTY. Instead of: positional window references or pairing separate bulk window-ID and TTY snapshots by index.
+
 ## 2026-12-30 — Background Terminal reads go through the one long-lived helper, and a helper that keeps failing is retried slowly
 Why: launching `osascript` per read (~270/min) likely led macOS to kill WindowServer, which ended every Terminal session. Never add a polling path that starts `osascript` each time.  Instead of: restarting a crashing helper on every read.
 

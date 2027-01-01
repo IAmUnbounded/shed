@@ -37,6 +37,7 @@ Plain Node (ES modules, no build step, no framework). Two dependencies (`qrcode`
 - Isolated git worktrees live hidden in `~/.shed/worktrees/` (never creating visible folders in `~/Shed Workspaces/`), sessions map back to their real repo (`session.project`), and project pickers/labels never list worktree folders as separate projects (`ownBranch` stays on by default with a per-session `New branch` toggle in the composer; legacy `~/Shed Workspaces/branches/` checkouts remain supported for cleanup).
 - Not tried yet: Gemini `--yolo` and OpenCode `--auto` from Shed (neither was signed in on 2026-12-26).
 - Terminal reads go through one long-lived helper (`server/terminal-worker.js`), fixed 2026-12-30. It had crashed at every start since `b7643d2`, so each read launched `osascript` twice (~270/min); macOS killed WindowServer for holding too many mach ports during such a burst, which logged the user out and ended every Terminal agent (the port leak per launch is inferred, not measured). A helper that dies 3 times without answering is now retried only after 30 s, growing to 10 min; reads use one-off `osascript` meanwhile.
+- Terminal approvals/read/close skip windows with missing IDs and tolerate windows/tabs disappearing during lookup (2026-12-31). This fixes the reproduced `Can't get every tab of item 29 of every window (-1728)` approval failure. Both AppleScript and the read helper use stable window IDs. `npm test`: 180 passed; opt-in `SHED_TEST_TERMINAL=1 node --test test/terminal.test.js` also passed with the problematic window present.
 - Known issue: "Live Antigravity drop" lines in `.jev-data/server.log` continued after `caa4599`; cause not yet known.
 
 ## Next steps
@@ -46,6 +47,7 @@ Plain Node (ES modules, no build step, no framework). Two dependencies (`qrcode`
 - Allow attachments when starting on or switching to another device.
 
 ## Gotchas
+- Terminal's `windows` collection can include an entry with no ID or tabs. Enumerate window IDs, skip missing IDs, and handle `-1728` per window/tab; never assume every window has tabs or align separate bulk ID/TTY lists by position.
 - All Terminal agents ending in the same second usually means Terminal or the login session went away, not Shed or the agent. Check `log show` for `WindowServerExited` and compare the start time of `WindowServer` with the boot time.
 - AppleScript always presses Return after typing. In a multi-choice question Return ticks a row in Claude but sends the whole form in Antigravity (Space ticks there), and a long typed answer lands as a paste that needs a second Return. Real screens of all of these are in `test/answer.test.js`; update them when a harness changes its layout.
 - A Shed started for testing closes idle sessions like the live one does. Put `{"autoClose":{"enabled":false}}` in its data folder's `settings.json` first.

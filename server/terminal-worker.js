@@ -12,11 +12,20 @@ const where = new Map();
 function reply(value) { output.writeData($(JSON.stringify(value) + '\n').dataUsingEncoding($.NSUTF8StringEncoding)); }
 // Finished tabs keep their old tty name, which macOS reuses for new windows, so a tab only counts while it has processes.
 function locate(tty) {
-  const ids = T.windows.id(), ttys = T.windows.tabs.tty();
-  for (let w = 0; w < ttys.length; w++) for (let t = 0; t < ttys[w].length; t++) {
-    if (ttys[w][t] !== tty) continue;
-    const tab = T.windows.byId(ids[w]).tabs[t], props = tab.properties();
-    if (props.processes.length > 0) { where.set(tty, { id:ids[w], index:t }); return { tab, props }; }
+  // Non-terminal windows can have a missing id and no tabs. Read each real window by id so a close/reorder
+  // between Apple events cannot misalign a bulk list of window ids with a separate bulk list of tab ttys.
+  for (const id of T.windows.id()) {
+    if (id == null) continue;
+    try {
+      const win = T.windows.byId(id), ttys = win.tabs.tty();
+      for (let t = 0; t < ttys.length; t++) {
+        if (ttys[t] !== tty) continue;
+        try {
+          const tab = win.tabs[t], props = tab.properties();
+          if (props.tty === tty && props.processes.length > 0) { where.set(tty, { id, index:t }); return { tab, props }; }
+        } catch (e) { if (e.errorNumber !== -1728) throw e; }
+      }
+    } catch (e) { if (e.errorNumber !== -1728) throw e; }
   }
   where.delete(tty);
   return null;
@@ -27,7 +36,7 @@ function findTab(tty) {
     try {
       const tab = T.windows.byId(known.id).tabs[known.index], props = tab.properties();
       if (props.tty === tty && props.processes.length > 0) return { tab, props };
-    } catch (e) { /* The window closed; look again. */ }
+    } catch (e) { if (e.errorNumber !== -1728) throw e; /* The window closed; look again. */ }
   }
   return locate(tty);
 }

@@ -102,11 +102,24 @@ function osascript(script, args) {
 const findTab = `
 on findTab(ttyName)
   tell application "Terminal"
-    repeat with w in windows
-      repeat with t in tabs of w
-        -- Finished tabs keep their old tty name, which macOS reuses for new windows.
-        if tty of t is ttyName and (count of processes of t) > 0 then return t
-      end repeat
+    -- Some non-terminal windows have no id or tabs. Window positions also change as windows close.
+    set windowIDs to id of every window
+    repeat with wid in windowIDs
+      if contents of wid is not missing value then
+        try
+          set w to window id (contents of wid)
+          repeat with t in tabs of w
+            try
+              -- Finished tabs keep their old tty name, which macOS reuses for new windows.
+              if tty of t is ttyName and (count of processes of t) > 0 then return contents of t
+            on error msg number code
+              if code is not -1728 then error msg number code
+            end try
+          end repeat
+        on error msg number code
+          if code is not -1728 then error msg number code
+        end try
+      end if
     end repeat
   end tell
   return missing value
@@ -283,16 +296,28 @@ export async function closeTerminalTab(tty) {
   const result = await osascriptAsync(`on run argv
   set found to false
   tell application "Terminal"
-    repeat with w in windows
-      repeat with t in tabs of w
-        if tty of t is (item 1 of argv) then set found to true
-      end repeat
-      if (count of tabs of w) is 1 then
-        set t to tab 1 of w
-        if tty of t is (item 1 of argv) and (count of processes of t) is 0 then
-          close w
-          return "closed"
-        end if
+    set windowIDs to id of every window
+    repeat with wid in windowIDs
+      if contents of wid is not missing value then
+        try
+          set w to window id (contents of wid)
+          repeat with t in tabs of w
+            try
+              if tty of t is (item 1 of argv) then set found to true
+            on error msg number code
+              if code is not -1728 then error msg number code
+            end try
+          end repeat
+          if (count of tabs of w) is 1 then
+            set t to tab 1 of w
+            if tty of t is (item 1 of argv) and (count of processes of t) is 0 then
+              close w
+              return "closed"
+            end if
+          end if
+        on error msg number code
+          if code is not -1728 then error msg number code
+        end try
       end if
     end repeat
   end tell
